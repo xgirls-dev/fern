@@ -8,7 +8,6 @@ const query = new URLSearchParams(window.location.search);
 const apiBaseUrl = (
   query.get("api") || localStorage.getItem("fern-browser-test-api") || ""
 ).replace(/\/$/, "");
-const selectedCustomImageFolder = query.get("customImageFolder");
 
 if (!apiBaseUrl) {
   document.querySelector<HTMLElement>("#root")!.innerHTML =
@@ -81,7 +80,7 @@ const browserStudio: StudioApi = {
   pickLoraFiles: async () => [],
   pickTextModelFolder: async () => null,
   pickGgufFiles: async () => [],
-  pickCustomImageModelFolder: async () => selectedCustomImageFolder,
+  pickCustomImageModel: async (kind) => query.get(kind === "gguf" ? "customImageFile" : "customImageFolder"),
   saveImageAs: async () => null,
   writeImageFile: async () => "",
   saveChatTranscript: async () => false,

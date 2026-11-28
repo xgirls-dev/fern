@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
+import { chooseSelectOption } from "./select-option.mjs";
 
 const { page, state, errors, dir, close } = await fixture({ threadCount: 100 });
 const button = (name) => page.getByRole("button", { name, exact: true });
@@ -8,7 +9,8 @@ const newThread = async (name) => { await page.locator(".sidebar-new-menu > butt
 const longName = "A custom image model with a very long repository name that should stay readable in the picker";
 try {
   state.installedModels = [{ id: "9b", label: "Klein 9B" }, { id: "4b", label: "Klein 4B" }, { id: "custom-long", label: longName, family: "sdxl" }, { id: "tame-pony-v25-sdxl", label: "Tame Pony · SDXL" }];
-  await page.route("**/api/models", (route) => route.fulfill({ json: { models: state.installedModels.map((model) => ({ ...model, installed: true, bytes: 4e9, downloaded: 4e9, state: "installed" })), customImageDownload: { status: "idle" } } }));
+  const modelLibraryResponse = () => ({ models: state.installedModels.map((model) => ({ ...model, installed: true, bytes: 4e9, downloaded: 4e9, state: "installed" })), customImageDownload: { status: "idle" } });
+  await page.route("**/api/models", (route) => route.fulfill({ json: modelLibraryResponse() }));
   await page.reload();
   await page.locator("#prompt").waitFor();
   await expect(page.locator(".sidebar-new-button")).toHaveCount(1);
@@ -60,7 +62,27 @@ try {
   await page.screenshot({ path: `${dir}/models-image-panel.png` });
   await expect(page.getByLabel("Hugging Face repository")).toBeHidden();
   await page.getByText("Add custom model", { exact: true }).click();
-  await expect(page.getByLabel("Custom image model family")).toBeVisible();
+  const family = page.getByRole("combobox", { name: "Custom image model family" });
+  await expect(family).toBeVisible();
+  await expect(button("Add local folder")).toBeVisible();
+  await chooseSelectOption(family, "Stable Diffusion XL · GGUF");
+  await expect(page.getByLabel("Hugging Face repository")).toHaveCount(0);
+  const checkpoint = "C:/Downloads/pony-diffusion-v6-xl-Q8_0.gguf";
+  const gguf = { id: "custom-gguf-pony", label: "pony-diffusion-v6-xl-Q8_0", family: "sdxl-gguf" };
+  await page.evaluate((path) => {
+    window.studio.pickCustomImageModel = async (kind) => kind === "gguf" ? path : null;
+  }, checkpoint);
+  let selectedModel;
+  await page.route("**/api/models/custom/add", (route) => {
+    selectedModel = route.request().postDataJSON();
+    state.installedModels.push(gguf);
+    return route.fulfill({ json: modelLibraryResponse() });
+  });
+  await page.screenshot({ path: `${dir}/models-gguf-file-picker.png` });
+  await button("Add GGUF file").click();
+  const ggufCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: gguf.label }) });
+  await expect(ggufCard.getByRole("status")).toHaveText("Installed · local GGUF linked");
+  assert.deepEqual(selectedModel, { path: checkpoint, family: "sdxl-gguf" });
   await button("Text").click();
   await page.getByRole("heading", { name: "Text models", exact: true }).waitFor();
   await expect(button("Add local model")).toBeVisible();

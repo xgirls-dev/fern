@@ -51,7 +51,7 @@ export interface StudioApi {
   pickLoraFiles: () => Promise<string[]>;
   pickTextModelFolder: () => Promise<string | null>;
   pickGgufFiles: () => Promise<string[]>;
-  pickCustomImageModelFolder: () => Promise<string | null>;
+  pickCustomImageModel: (kind: "folder" | "gguf") => Promise<string | null>;
   saveImageAs: (defaultName: string) => Promise<string | null>;
   writeImageFile: (targetPath: string, sourceUrl: string) => Promise<string>;
   saveChatTranscript: (title: string, markdown: string) => Promise<boolean>;

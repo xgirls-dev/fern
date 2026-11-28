@@ -3534,7 +3534,7 @@ class Handler(BaseHTTPRequestHandler):
                 path = body.get("path")
                 family = body.get("family")
                 if not isinstance(path, str) or not isinstance(family, str):
-                    raise ValueError("Choose an export folder and supported model family.")
+                    raise ValueError("Choose a local model and a supported model family.")
                 if family in GGUF_FAMILIES and not intel_media_supported():
                     raise ValueError(INTEL_MEDIA_PLATFORM_NOTE)
                 custom_image_registry.MODEL_REGISTRY.add(path, family)

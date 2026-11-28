@@ -32,11 +32,29 @@ def is_gguf_id(model_id: str | None) -> bool:
     return isinstance(model_id, str) and model_id.startswith("custom-gguf-")
 
 
-def inspect_gguf(folder: Path, family: str) -> dict[str, Any]:
+def gguf_model_role(family: str) -> str:
+    return "diffusion" if family == "sdxl-gguf-split" else "checkpoint"
+
+
+def inspect_gguf(folder: Path, family: str, model: Path | None = None) -> dict[str, Any]:
+    entries = list(folder.iterdir())
+    if model is None:
+        models = [
+            path for path in entries if path.is_file()
+            and path.suffix.lower() == ".gguf" and path.stem.casefold() not in GGUF_COMPANIONS
+        ]
+        if not models:
+            raise ValueError("No SDXL .gguf checkpoint was found in this folder. Select the model file in Models.")
+        if len(models) > 1:
+            raise ValueError("This folder has multiple .gguf files. Select the SDXL model file in Models.")
+        model = models[0]
+    if model.suffix.lower() != ".gguf" or model.stem.casefold() in GGUF_COMPANIONS:
+        raise ValueError("Choose the SDXL .gguf model file.")
+
     assets = {}
     for role in GGUF_COMPANIONS:
         matches = [
-            path for path in folder.iterdir()
+            path for path in entries
             if path.stem.casefold() == role and path.suffix.lower() in (".gguf", ".safetensors")
         ]
         if len(matches) > 1:
@@ -45,14 +63,7 @@ def inspect_gguf(folder: Path, family: str) -> dict[str, Any]:
             assets[role] = matches[0]
         elif family == "sdxl-gguf-split":
             raise ValueError(f"The split SDXL model is missing {role}.gguf or {role}.safetensors.")
-    models = [
-        path for path in folder.iterdir()
-        if path.suffix.lower() == ".gguf" and path.stem.casefold() not in GGUF_COMPANIONS
-    ]
-    if len(models) != 1:
-        raise ValueError("Choose a folder containing one SDXL model .gguf file.")
-    model = models[0]
-    assets["diffusion" if family == "sdxl-gguf-split" else "checkpoint"] = model
+    assets[gguf_model_role(family)] = model
     for path in assets.values():
         if path.is_symlink() or not path.is_file() or path.stat().st_size <= 0:
             raise ValueError(f"The linked GGUF model file is missing or unreadable: {path.name}.")
@@ -61,7 +72,7 @@ def inspect_gguf(folder: Path, family: str) -> dict[str, Any]:
             architecture = metadata.get("general.architecture")
             if path == model and architecture and architecture not in ("sdxl", "stable-diffusion", "stable_diffusion"):
                 raise ValueError(f"The selected GGUF declares {architecture}, which is not an SDXL diffusion model.")
-    identity = os.path.normcase(str(folder)).encode("utf-8")
+    identity = os.path.normcase(str(model)).encode("utf-8")
     return {
         "id": "custom-gguf-" + hashlib.sha256(identity).hexdigest()[:16],
         "label": re.sub(r"[\r\n\t]+", " ", model.stem).strip()[:100] or "Custom SDXL model",
@@ -74,14 +85,20 @@ def inspect_gguf(folder: Path, family: str) -> dict[str, Any]:
 def inspect_model(path: str | Path, family: str) -> dict[str, Any]:
     if family not in FAMILIES:
         raise ValueError("Choose a supported custom image model family.")
+    if family in GGUF_FAMILIES:
+        selected = Path(path).expanduser()
+        if selected.is_dir():
+            return inspect_gguf(selected.resolve(strict=True), family)
+        if not selected.is_file():
+            raise ValueError("The selected model file is missing or cannot be read. Choose the .gguf file again.")
+        folder = selected.parent.resolve(strict=True)
+        return inspect_gguf(folder, family, folder / selected.name)
     try:
         folder = Path(path).expanduser().resolve(strict=True)
     except OSError as error:
         raise ValueError("The model folder is missing or cannot be read. Choose the model folder again.") from error
     if not folder.is_dir():
         raise ValueError("Choose a folder containing the custom image model.")
-    if family in GGUF_FAMILIES:
-        return inspect_gguf(folder, family)
     index_path = folder / "model_index.json"
     if not index_path.is_file() or index_path.stat().st_size <= 0:
         raise ValueError("This folder is missing model_index.json. Select the OpenVINO GenAI export folder itself.")
@@ -149,7 +166,7 @@ class CustomImageRegistry:
     ) -> dict[str, Any]:
         with self._lock:
             if family in GGUF_FAMILIES and source_type != "local":
-                raise ValueError("Link GGUF diffusion models from a local folder.")
+                raise ValueError("Link GGUF diffusion models from a local file.")
             model = inspect_model(path, family)
             if source_type not in ("local", "huggingface"):
                 raise ValueError("The custom model source is not supported.")
@@ -162,6 +179,19 @@ class CustomImageRegistry:
                 model["repoId"] = repo_id
             models = self._read()
             existing = next((index for index, item in enumerate(models) if item.get("id") == model["id"]), None)
+            if existing is None and family in GGUF_FAMILIES:
+                # Earlier versions keyed GGUF models by folder. Keep their saved thread selections.
+                filename = os.path.normcase(model["assets"][gguf_model_role(family)])
+                for index, item in enumerate(models):
+                    assets = item.get("assets")
+                    if not isinstance(assets, dict):
+                        continue
+                    previous = assets.get(gguf_model_role(item.get("family", "")))
+                    if (is_gguf_id(item["id"]) and os.path.normcase(item["path"]) == os.path.normcase(model["path"])
+                            and isinstance(previous, str) and os.path.normcase(previous) == filename):
+                        existing = index
+                        model["id"] = item["id"]
+                        break
             if existing is None:
                 models.append(model)
             else:
@@ -187,7 +217,16 @@ class CustomImageRegistry:
         if item is None:
             return None
         try:
-            if isinstance(item.get("irFiles"), list) and item["irFiles"]:
+            if is_gguf_id(model_id):
+                folder = Path(item["path"]).resolve(strict=True)
+                filename = item["assets"][gguf_model_role(item["family"])]
+                if not isinstance(filename, str) or Path(filename).name != filename:
+                    raise ValueError("The saved GGUF file path is invalid. Select the model file again in Models.")
+                inspected = inspect_gguf(folder, item["family"], folder / filename)
+                if inspected["assets"] != item["assets"]:
+                    raise ValueError("The linked GGUF companions changed. Select the model file again in Models.")
+                inspected["id"] = model_id
+            elif isinstance(item.get("irFiles"), list) and item["irFiles"]:
                 folder = Path(item["path"]).resolve(strict=True)
                 paths = [(folder / relative).resolve(strict=True) for relative in item["irFiles"]]
                 if not folder.is_dir() or any(not path.is_relative_to(folder) or not path.is_file() or path.stat().st_size <= 0 for path in paths):
@@ -198,8 +237,6 @@ class CustomImageRegistry:
                 inspected = {**item, "label": item.get("label") or re.sub(r"[\r\n\t]+", " ", folder.name).strip()[:100] or "Custom image model"}
             else:
                 inspected = inspect_model(item["path"], item["family"])
-                if is_gguf_id(model_id) and inspected["assets"] != item.get("assets"):
-                    raise ValueError("The linked GGUF model or companions changed. Add the folder again in Models.")
             family = FAMILIES[item["family"]]
             return {**item, **inspected, "familyLabel": family["label"], "defaultSteps": family["steps"], "defaultGuidance": family["guidance"], "defaultWidth": family["width"], "defaultHeight": family["height"], "installed": True, "state": "installed", "downloaded": inspected["bytes"], "runtimeReady": True, "supportsReferenceImage": is_gguf_id(model_id)}
         except (KeyError, OSError, TypeError, ValueError) as error:

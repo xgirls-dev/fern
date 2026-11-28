@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import hashlib
+import json
 import struct
 import tempfile
 import time
@@ -172,7 +173,7 @@ class CustomImageModelTests(unittest.TestCase):
                 registry.add(str(root), "sdxl-gguf-split")
             for name in ("clip_l", "clip_g", "vae"):
                 (root / f"{name}.safetensors").write_bytes(b"fixture")
-            item = registry.add(str(root), "sdxl-gguf-split")
+            item = registry.add(str(model), "sdxl-gguf-split")
             reopened = custom_image_registry.CustomImageRegistry(registry_path)
             self.assertEqual(reopened.get(item["id"])["assets"]["diffusion"], model.name)
             self.assertTrue(reopened.get(item["id"])["supportsReferenceImage"])
@@ -183,6 +184,36 @@ class CustomImageModelTests(unittest.TestCase):
             reopened.remove(item["id"])
             self.assertTrue(model.is_file())
             self.assertTrue((root / "clip_l.safetensors").is_file())
+
+    def test_complete_gguf_file_import_keeps_existing_links_and_distinguishes_variants(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry_path = root / "registry.json"
+            registry = custom_image_registry.CustomImageRegistry(registry_path)
+            first = root / "pony-diffusion-v6-xl-Q8_0.gguf"
+            second = root / "pony-diffusion-v6-xl-Q4_0.gguf"
+            gguf = b"GGUF" + struct.pack("<IQQ", 3, 1, 0)
+            first.write_bytes(gguf)
+            registry.add(str(root), "sdxl-gguf")
+            saved = json.loads(registry_path.read_text(encoding="utf-8"))
+            legacy_id = "custom-gguf-existing-link"
+            saved["models"][0]["id"] = legacy_id
+            registry_path.write_text(json.dumps(saved), encoding="utf-8")
+
+            second.write_bytes(gguf)
+            with self.assertRaisesRegex(ValueError, "multiple .gguf files"):
+                registry.add(str(root), "sdxl-gguf")
+            self.assertEqual(registry.add(str(first), "sdxl-gguf")["id"], legacy_id)
+            new_link = registry.add(str(second), "sdxl-gguf")
+            self.assertNotEqual(new_link["id"], legacy_id)
+
+            reopened = custom_image_registry.CustomImageRegistry(registry_path)
+            entries = reopened.snapshot()
+            self.assertEqual([entry["assets"]["checkpoint"] for entry in entries], [first.name, second.name])
+            self.assertTrue(all(entry["installed"] for entry in entries))
+            first.unlink()
+            self.assertEqual(reopened.get(legacy_id)["state"], "repair-needed")
+            self.assertTrue(reopened.get(new_link["id"])["installed"])
 
     def test_hugging_face_download_stages_validates_and_registers_export(self):
         with tempfile.TemporaryDirectory() as directory:

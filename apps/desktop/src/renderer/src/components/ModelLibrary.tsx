@@ -93,6 +93,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
   const [customRepo, setCustomRepo] = useState("");
   const [customDownload, setCustomDownload] = useState<CustomImageDownload>({ status: "idle" });
   const [addingCustom, setAddingCustom] = useState(false);
+  const [customAddError, setCustomAddError] = useState("");
   const [startingDownload, setStartingDownload] = useState(false);
   const customDetails = useRef<HTMLDetailsElement>(null);
   const encoderDetails = useRef(new Map<string, HTMLDetailsElement>());
@@ -181,9 +182,9 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
   const actionsUnavailable = busy || Boolean(error);
   const addCustomModel = async () => {
     setAddingCustom(true);
-    setActionError("");
+    setCustomAddError("");
     try {
-      const path = await window.studio.pickCustomImageModelFolder();
+      const path = await window.studio.pickCustomImageModel(customGguf ? "gguf" : "folder");
       if (!path) return;
       const response = await fetch(`${getApiBaseUrl()}/api/models/custom/add`, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -196,7 +197,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
       setModels(data.models);
       setError("");
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not add this model.");
+      setCustomAddError(error instanceof Error ? error.message : "Could not add this model.");
     } finally {
       setAddingCustom(false);
     }
@@ -270,11 +271,10 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
         <label>
           <span>Model family</span>
           <Select aria-label="Custom image model family" value={customFamily} disabled={addingCustom || startingDownload || downloading || busy}
-            options={[...CUSTOM_IMAGE_FAMILIES, ...(window.studio.platform === "win32" ? CUSTOM_GGUF_FAMILIES : [])].map(([value, label]) => ({ value, label }))} onChange={setCustomFamily} />
+            options={[...CUSTOM_IMAGE_FAMILIES, ...(window.studio.platform === "win32" ? CUSTOM_GGUF_FAMILIES : [])].map(([value, label]) => ({ value, label }))}
+            onChange={(family) => { setCustomFamily(family); setCustomAddError(""); }} />
         </label>
-        {customGguf ? <p>{customFamily === "sdxl-gguf-split"
-          ? "Choose a folder with one SDXL diffusion GGUF and the clip_l, clip_g, and vae companion files in GGUF or safetensors format."
-          : "Choose a folder with one complete SDXL GGUF checkpoint."} Inference uses Intel Vulkan.</p> : <div className="model-library-hub-repo">
+        {!customGguf ? <div className="model-library-hub-repo">
           <label htmlFor="custom-model-repository">Hugging Face repository</label>
           <div className="model-library-download-row">
             <Input id="custom-model-repository" name="repository" autoComplete="off" spellCheck={false} placeholder="owner/model or Hugging Face URL…" value={customRepo} disabled={startingDownload || downloading || busy} onChange={(event) => setCustomRepo(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && customRepo.trim() && !startingDownload && !downloading && !busy && !addingCustom && !error) void downloadCustomModel(); }} />
@@ -284,11 +284,20 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
               <Button variant="primary" disabled={!customRepo.trim() || startingDownload || addingCustom || downloading || busy || Boolean(error)} onClick={() => void downloadCustomModel()}>{startingDownload ? "Starting…" : "Download"}</Button>
             )}
           </div>
-        </div>}
+        </div> : null}
         <div className="model-library-local-source">
-          <div><strong>{customGguf ? "Link an SDXL model" : "Already have an export?"}</strong><p>Link a local folder without copying its files.</p></div>
-          <Button disabled={addingCustom || startingDownload || downloading || busy || Boolean(error)} onClick={() => void addCustomModel()}>{addingCustom ? "Validating…" : "Add local folder"}</Button>
+          <div>
+            <strong>{customGguf ? "Link an SDXL model" : "Already have an export?"}</strong>
+            <p>{customFamily === "sdxl-gguf-split"
+              ? "Keep clip_l, clip_g, and vae (.gguf or .safetensors) beside the diffusion file. Uses Intel Vulkan."
+              : customGguf ? "Links a complete checkpoint in place. Uses Intel Vulkan."
+                : "Link a local folder without copying its files."}</p>
+          </div>
+          <Button disabled={addingCustom || startingDownload || downloading || busy || Boolean(error)} onClick={() => void addCustomModel()}>
+            {addingCustom ? "Validating…" : customGguf ? "Add GGUF file" : "Add local folder"}
+          </Button>
         </div>
+        {customAddError ? <ErrorMessage>{customAddError}</ErrorMessage> : null}
         {customDownload.status !== "idle" ? (
           <div className="model-library-download-status" role="status" aria-live="polite">
             <span>{customDownload.phase || customDownload.status}{customDownload.repoId ? ` · ${customDownload.repoId}` : ""}</span>
@@ -322,7 +331,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
             </ModelCardHeading>
             <p>
               {model.quantization ? model.quantization : model.id.startsWith("custom-")
-              ? `${model.familyLabel ?? model.family ?? "Custom model"} · ${model.sourceType === "huggingface" ? "Hugging Face" : "Local folder"}`
+              ? `${model.familyLabel ?? model.family ?? "Custom model"} · ${model.sourceType === "huggingface" ? "Hugging Face" : model.id.startsWith("custom-gguf-") ? "Local file" : "Local folder"}`
               : model.id === "qwen21-turbo"
               ? "8 steps · INT8"
                 : model.id === "flux3-klein"
@@ -410,7 +419,9 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
                 : model.state === "not-installed"
                 ? "Not installed"
                 : model.state === "installed"
-                  ? model.id.startsWith("custom-")
+                  ? model.id.startsWith("custom-gguf-")
+                    ? "Installed · local GGUF linked"
+                    : model.id.startsWith("custom-")
                     ? model.sourceType === "huggingface" ? "Installed · Hugging Face export downloaded" : "Installed · local OpenVINO export linked"
                     : model.id.startsWith("tame-pony-")
                       ? "Installed · OpenVINO SDXL files present"
