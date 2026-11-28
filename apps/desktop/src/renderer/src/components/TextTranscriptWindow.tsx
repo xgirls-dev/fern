@@ -63,6 +63,10 @@ function pageOf(node: Node | null, container: HTMLElement | null): number | null
   return page && container?.contains(page) ? Number(page.dataset.chatPage) : null;
 }
 
+function transcriptPageAt(container: Element, index: number): Element {
+  return container.children[Math.floor(index / PAGES_PER_GROUP)].children[index % PAGES_PER_GROUP];
+}
+
 const TranscriptPage = memo(function TranscriptPage({ index, first, last, estimate, windowed, cache, renderItem, storedCount, liveReply }: {
   index: number;
   first: string;
@@ -101,10 +105,8 @@ const TranscriptPageGroup = memo(function TranscriptPageGroup({ pages, liveReply
   pages: readonly ReactElement<{ liveReply?: ReactElement }>[];
   liveReply?: ReactElement;
 }) {
-  if (!liveReply) return pages;
-  const children = pages.slice();
-  children[children.length - 1] = cloneElement(children[children.length - 1], { liveReply });
-  return children;
+  const children = liveReply ? [...pages.slice(0, -1), cloneElement(pages[pages.length - 1], { liveReply })] : pages;
+  return <div className="text-transcript-page-group">{children}</div>;
 });
 
 export const TextTranscriptWindow = memo(function TextTranscriptWindow({ threadId, items, revealIndex, restoreIndex, renderItem, liveReply, keepFollowingTail }: {
@@ -170,13 +172,13 @@ export const TextTranscriptWindow = memo(function TextTranscriptWindow({ threadI
 
   useLayoutEffect(() => {
     const observer = pageObserver.current;
-    const pages = root.current?.children;
-    if (!observer || !pages) return;
+    const container = root.current;
+    if (!observer || !container) return;
     // Page elements keep their index keys when the transcript grows or shrinks.
     const observed = observedPages.current;
     for (const page of observed.splice(pageCount)) observer.unobserve(page);
     for (let index = observed.length; index < pageCount; index += 1) {
-      const page = pages[index];
+      const page = transcriptPageAt(container, index);
       observer.observe(page);
       observed.push(page);
     }
@@ -220,8 +222,8 @@ export const TextTranscriptWindow = memo(function TextTranscriptWindow({ threadI
     if (pageCount <= tailPages) return;
 
     const tailFits = (height: number) => {
-      const first = container.children[pageCount - tailPages].getBoundingClientRect();
-      const last = container.children[pageCount - 1].getBoundingClientRect();
+      const first = transcriptPageAt(container, pageCount - tailPages).getBoundingClientRect();
+      const last = transcriptPageAt(container, pageCount - 1).getBoundingClientRect();
       return last.bottom - first.top >= height;
     };
     let height = feed.clientHeight;
