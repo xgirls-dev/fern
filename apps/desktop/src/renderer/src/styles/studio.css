@@ -72,7 +72,8 @@ body {
 .text-conversation[data-following] { overflow-anchor: none; }
 .text-conversation:focus-visible { box-shadow: inset 3px 0 var(--ui-focus-fill); }
 .text-transcript { display: flex; flex: 0 0 auto; flex-direction: column; gap: 16px; min-width: 0; }
-.text-transcript-pages, .text-transcript-page { display: flex; flex: 0 0 auto; flex-direction: column; gap: inherit; min-width: 0; }
+.text-transcript-pages, .text-transcript-page-group, .text-transcript-page { display: flex; flex: 0 0 auto; flex-direction: column; gap: inherit; min-width: 0; }
+.text-transcript-page-group { contain: layout; }
 .text-transcript-page[data-deferred] { overflow-anchor: none; }
 .text-empty-state { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; }
 .text-empty-state h3 { margin: 0; font-size: clamp(24px, 3vw, 30px); font-weight: 500; letter-spacing: -.7px; text-wrap: balance; }

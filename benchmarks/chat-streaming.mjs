@@ -29,7 +29,9 @@ const sendSamples = Number(process.env.FERN_BENCH_SEND_SAMPLES ?? 120);
 assert(scenario !== "send-feedback" || (Number.isInteger(sendSamples) && sendSamples >= 4 && sendSamples <= 500 && sendSamples % 4 === 0),
   "Choose a multiple of four from 4–500 for FERN_BENCH_SEND_SAMPLES.");
 const sampleCount = 100;
-const appendIntervalMs = 50;
+const appendIntervalMs = Number(process.env.FERN_BENCH_STREAM_INTERVAL_MS ?? 50);
+assert(Number.isInteger(appendIntervalMs) && appendIntervalMs > 0 && appendIntervalMs <= 2 ** 31 - 1,
+  "Choose a positive timer interval in milliseconds for FERN_BENCH_STREAM_INTERVAL_MS.");
 const phase = "Waiting for the first token…";
 const markerPattern = "stream-part-[0-9]{3}";
 const jobEvents = new EventEmitter();
@@ -147,6 +149,8 @@ function measureSendFeedback(trigger, method) {
       function start(event) {
         if (method === "enter" && event.key !== "Enter") return;
         const sent = performance.now();
+        const inputDelayMs = Math.max(0, sent - event.timeStamp);
+        const documentFocused = document.hasFocus();
         const feed = element.closest(".text-workspace").querySelector(".text-conversation");
         const hasReply = () => feed.querySelector(".text-message--streaming");
         let domMs;
@@ -157,7 +161,10 @@ function measureSendFeedback(trigger, method) {
         function sample() {
           if (hasReply()) {
             const frameMs = performance.now() - sent;
-            finish({ domMs: domMs ?? frameMs, frameMs });
+            frame = requestAnimationFrame(() => finish({
+              domMs: domMs ?? frameMs, frameMs, inputDelayMs, documentFocused,
+              followingFrameMs: performance.now() - sent,
+            }));
           } else frame = requestAnimationFrame(sample);
         }
         frame = requestAnimationFrame(sample);
@@ -202,6 +209,8 @@ async function replaySendFeedback(composer, send, browser) {
     await timing.dispose();
     assert(!measurement.error, measurement.error);
     assert(Number.isFinite(measurement.frameMs) && measurement.domMs >= 0 && measurement.frameMs >= measurement.domMs);
+    assert(Number.isFinite(measurement.inputDelayMs) && Number.isFinite(measurement.followingFrameMs)
+      && measurement.followingFrameMs >= measurement.frameMs);
 
     const answer = `Worksheet ${number} is ready.`;
     state.textStatus.job = {
@@ -214,16 +223,24 @@ async function replaySendFeedback(composer, send, browser) {
     samples.push({ number, method, ...measurement });
   }
   assert.deepEqual(errors, []);
+  const describeFeedback = (measurements) => ({
+    feedbackMs: summarize(measurements.map(({ frameMs }) => frameMs)),
+    replyDomMs: summarize(measurements.map(({ domMs }) => domMs)),
+    inputDelayMs: summarize(measurements.map(({ inputDelayMs }) => inputDelayMs)),
+    inputToFeedbackMs: summarize(measurements.map(({ inputDelayMs, frameMs }) => inputDelayMs + frameMs)),
+    domToFrameMs: summarize(measurements.map(({ domMs, frameMs }) => frameMs - domMs)),
+    followingFrameMs: summarize(measurements.map(({ followingFrameMs }) => followingFrameMs)),
+    unfocusedSamples: measurements.filter(({ documentFocused }) => !documentFocused).length,
+  });
   const summarizeMethod = (method) => {
-    const family = samples.filter((sample) => sample.method === method);
-    return { samples: family.length, feedbackMs: summarize(family.map(({ frameMs }) => frameMs)),
-      replyDomMs: summarize(family.map(({ domMs }) => domMs)) };
+    const measurements = samples.filter((sample) => sample.method === method);
+    return { samples: measurements.length, ...describeFeedback(measurements) };
   };
   console.log(JSON.stringify({
     revision: revision(), mode, visible, scenario, browser,
     host: { os: os.version(), arch: os.arch(), cpu: os.cpus()[0]?.model, memoryBytes: os.totalmem() },
     fixture: "deterministic server-sent events", historyMessages, count: samples.length,
-    feedbackMs: summarize(samples.map(({ frameMs }) => frameMs)),
+    ...describeFeedback(samples),
     click: summarizeMethod("click"), enter: summarizeMethod("enter"), samples,
   }, null, 2));
 }
