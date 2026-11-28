@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from PIL import Image
@@ -25,6 +26,7 @@ from PIL import Image
 from custom_image_registry import FAMILIES, MODEL_REGISTRY, is_gguf_id
 from model_catalog import INTEL_MEDIA_CATALOG, installed
 from sana_sprint_worker import EVENT as SANA_EVENT, PROGRESS as SANA_PROGRESS
+from storage_manager import active_cache_workspace
 from text_model_download import download_file
 from tts_generation_worker import TtsGenerationWorker
 
@@ -136,7 +138,7 @@ class IntelMedia:
         self.server_adapter: dict[str, str | float] | None = None
         self.server_lora_files = ()
         self.server_model_files = ()
-        self.server_lora_stage = None
+        self.server_workspace = ExitStack()
         self.server_log = None
         self.server_timer = None
         self.lock = threading.RLock()
@@ -327,12 +329,8 @@ class IntelMedia:
         self.server = self.server_model = self.server_origin = self.server_adapter = None
         self.server_lora_files = ()
         self.server_model_files = ()
-        if self.server_lora_stage:
-            self.server_lora_stage.cleanup()
-            self.server_lora_stage = None
-        if self.server_log:
-            self.server_log.unlink(missing_ok=True)
-            self.server_log = None
+        self.server_log = None
+        self.server_workspace.close()
 
     def expire_server(self, server):
         with self.lock:
@@ -357,12 +355,13 @@ class IntelMedia:
             number = port.getsockname()[1]
         self.server_origin = f"http://127.0.0.1:{number}"
         executable = self.runtime / "sd-server.exe"
-        cache = self.root / ".cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        workspace = self.server_workspace.enter_context(
+            active_cache_workspace(self.root / ".cache", prefix="sd-server-")
+        )
         if lora_files:
             log("Preparing LoRAs for Intel Vulkan…")
-            self.server_lora_stage = tempfile.TemporaryDirectory(dir=cache, prefix="sd-loras-")
-            directory = Path(self.server_lora_stage.name)
+            directory = workspace / "loras"
+            directory.mkdir()
             for index, (source, _size, _modified) in enumerate(lora_files, start=1):
                 check_cancel(event)
                 target = directory / f"adapter-{index}.safetensors"
@@ -371,9 +370,8 @@ class IntelMedia:
                 except OSError:
                     shutil.copyfile(source, target)
             args.extend(("--lora-model-dir", str(directory), "--lora-apply-mode", "at_runtime"))
-        fd, log_name = tempfile.mkstemp(prefix="sd-server-", suffix=".log", dir=cache)
-        self.server_log = Path(log_name)
-        with os.fdopen(fd, "wb") as output:
+        self.server_log = workspace / "server.log"
+        with self.server_log.open("wb") as output:
             self.server = subprocess.Popen(
                 [str(executable), *args, "--listen-ip", "127.0.0.1", "--listen-port", str(number)],
                 cwd=self.runtime, stdout=output, stderr=subprocess.STDOUT, creationflags=WINDOW_FLAG,
