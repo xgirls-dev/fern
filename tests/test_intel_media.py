@@ -3,7 +3,9 @@ from io import BytesIO
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PIL import Image
@@ -13,6 +15,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from intel_media import IntelMedia, VIDEO_ID, Z_IMAGE_ID, verify_vulkan_residency
 from model_catalog import INTEL_MEDIA_CATALOG
+import storage_manager
 from video_jobs import VideoJobs
 
 
@@ -79,12 +82,14 @@ class IntelMediaTests(unittest.TestCase):
             spawned = []
             submitted = []
             counts = "(24 / 24)"
+            adapter_paths = []
 
             def spawn(arguments, *, stdout, **kwargs):
                 if "--lora-model-dir" in arguments:
                     prepared = Path(arguments[arguments.index("--lora-model-dir") + 1])
                     self.assertEqual((prepared / "adapter-1.safetensors").read_bytes(), first.read_bytes())
                     self.assertEqual(len(list(prepared.iterdir())), 1)
+                    adapter_paths.append(prepared / "adapter-1.safetensors")
                 stdout.write(b"total params memory size = 100MB (VRAM 100MB, RAM 0.00MB)\n")
                 stdout.flush()
                 process = Mock()
@@ -98,27 +103,51 @@ class IntelMediaTests(unittest.TestCase):
                 if endpoint == "/sdapi/v1/loras":
                     return [{"path": "adapter-1.safetensors"}]
                 self.assertEqual(endpoint, "/sdapi/v1/txt2img")
+                if not adapter_paths[-1].is_file():
+                    raise urllib.error.HTTPError(endpoint, 400, "invalid lora path", {}, None)
                 submitted.append(settings.get("lora"))
                 with worker.server_log.open("a", encoding="utf-8") as log:
                     log.write(f"{counts} LoRA tensors have been applied\n")
                 return response
 
             worker.request = request
-            local = {"path": str(first), "enabled": True, "strength": 0.5}
+            local = {"path": str(first), "enabled": True, "strength": 0.4}
             payload = {"model": Z_IMAGE_ID, "prompt": "A fox.", "seed": 42, "steps": 8, "guidance": 1,
                        "width": 512, "height": 512, "loras": [local, {"path": str(disabled), "enabled": False, "strength": 1}]}
             event = threading.Event()
             with patch("intel_media.subprocess.Popen", side_effect=spawn), patch("intel_media.threading.Timer"):
                 worker.generate_image(payload, root / "first.png", event, Mock())
+                cache = root / ".cache"
+                disposable = cache / "old-thumbnail.blob"
+                disposable.write_bytes(b"disposable")
+                unlink = Path.unlink
+
+                def windows_unlink(path, *args, **kwargs):
+                    if path == worker.server_log:
+                        raise PermissionError("The running server has the log open.")
+                    return unlink(path, *args, **kwargs)
+
+                with (
+                    patch.object(storage_manager.shutil, "disk_usage", return_value=SimpleNamespace(
+                        total=100 * storage_manager.GIB, free=storage_manager.GIB,
+                    )),
+                    patch.object(Path, "unlink", windows_unlink),
+                ):
+                    storage_manager.cleanup_cache(root, cache)
+                self.assertFalse(disposable.exists())
                 local["strength"] = 0.8
                 worker.generate_image(payload, root / "warm.png", event, Mock())
+                worker.generate_image(payload, root / "repeat.png", event, Mock())
                 self.assertEqual(len(spawned), 1)
-                self.assertEqual(submitted, [[{"path": "adapter-1.safetensors", "multiplier": strength}] for strength in (0.5, 0.8)])
+                self.assertEqual(submitted, [
+                    [{"path": "adapter-1.safetensors", "multiplier": strength}]
+                    for strength in (0.4, 0.8, 0.8)
+                ])
                 counts = "(23 / 24)"
                 with self.assertRaisesRegex(RuntimeError, "did not apply completely"):
                     worker.generate_image(payload, root / "partial.png", event, Mock())
                 self.assertFalse((root / "partial.png").exists())
-                self.assertFalse(list((root / ".cache").glob("sd-loras-*")))
+                self.assertFalse(list(cache.glob("sd-server-*")))
 
     def test_video_completion_is_persistent_and_removable(self):
         with tempfile.TemporaryDirectory() as directory:

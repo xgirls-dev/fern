@@ -16,6 +16,26 @@ import storage_manager
 
 
 class StorageManagerTests(unittest.TestCase):
+    def test_cleanup_preserves_an_active_workspace_until_its_owner_closes_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / ".cache"
+            with storage_manager.active_cache_workspace(cache, prefix="server-") as workspace:
+                storage_manager.cleanup_cache(root, cache, force=True)
+                self.assertTrue(workspace.is_dir())
+                adapter = workspace / "adapter.safetensors"
+                adapter.write_bytes(b"live")
+                unrelated = cache / "thumbnail.blob"
+                unrelated.write_bytes(b"discard")
+
+                result = storage_manager.cleanup_cache(root, cache, force=True)
+                self.assertEqual(result["removedFiles"], 1)
+                self.assertFalse(unrelated.exists())
+                self.assertEqual(result["afterBytes"], 4)
+                self.assertEqual(adapter.read_bytes(), b"live")
+
+            self.assertFalse(workspace.exists())
+
     def test_cleanup_removes_expired_cache_and_keeps_recent_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

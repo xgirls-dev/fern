@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 
 GIB = 1024**3
@@ -17,6 +19,26 @@ MIN_FREE_FLOOR_BYTES = 5 * GIB
 MIN_FREE_CEILING_BYTES = 20 * GIB
 
 STORAGE_LOCK = threading.Lock()
+_ACTIVE_CACHE_WORKSPACES: set[Path] = set()
+
+
+@contextmanager
+def active_cache_workspace(cache_dir: Path, *, prefix: str) -> Iterator[Path]:
+    """Protect temporary files from cache eviction until their owner exits."""
+    cache_dir = cache_dir.resolve()
+    with STORAGE_LOCK:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        workspace = tempfile.TemporaryDirectory(dir=cache_dir, prefix=prefix)
+        path = Path(workspace.name)
+        _ACTIVE_CACHE_WORKSPACES.add(path)
+    try:
+        yield path
+    finally:
+        with STORAGE_LOCK:
+            try:
+                workspace.cleanup()
+            finally:
+                _ACTIVE_CACHE_WORKSPACES.discard(path)
 
 
 def _files(root: Path) -> list[Path]:
@@ -39,11 +61,13 @@ def directory_size(root: Path) -> int:
     return _size(_files(root))
 
 
-def _remove_empty_directories(root: Path) -> None:
+def _remove_empty_directories(root: Path, protected: tuple[Path, ...] = ()) -> None:
     if not root.exists():
         return
     directories = (item for item in root.rglob("*") if item.is_dir())
     for path in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+        if any(path.is_relative_to(workspace) for workspace in protected):
+            continue
         try:
             path.rmdir()
         except OSError:
@@ -85,22 +109,25 @@ def cache_policy(root: Path) -> dict[str, int]:
 
 def cleanup_cache(root: Path, cache_dir: Path, *, force: bool = False) -> dict[str, Any]:
     root.mkdir(parents=True, exist_ok=True)
+    cache_dir = cache_dir.resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     with STORAGE_LOCK:
         policy = cache_policy(root)
         files = _files(cache_dir)
+        protected = tuple(_ACTIVE_CACHE_WORKSPACES)
+        evictable = [path for path in files if not any(path.is_relative_to(workspace) for workspace in protected)]
         before_bytes = _size(files)
         removed_bytes = 0
         removed_files = 0
 
         if force:
-            candidates = sorted(files, key=_mtime)
+            candidates = sorted(evictable, key=_mtime)
         else:
             cutoff = time.time() - policy["retentionDays"] * 24 * 60 * 60
             expired = []
             retained = []
-            for path in files:
+            for path in evictable:
                 try:
                     target = expired if path.stat().st_mtime < cutoff else retained
                     target.append(path)
@@ -129,7 +156,7 @@ def cleanup_cache(root: Path, cache_dir: Path, *, force: bool = False) -> dict[s
                 removed_files += 1
                 remaining_bytes = max(0, remaining_bytes - removed)
 
-        _remove_empty_directories(cache_dir)
+        _remove_empty_directories(cache_dir, protected)
         disk = shutil.disk_usage(root)
         return {
             "beforeBytes": before_bytes,
