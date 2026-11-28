@@ -187,6 +187,37 @@ async function verifyMacControls(page) {
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeFocused();
 }
 
+async function verifyGgufFileLink(page, familyPicker) {
+  const folder = path.join(scratchRoot, "fixture-sdxl-gguf");
+  await mkdir(folder);
+  const header = Buffer.alloc(24);
+  header.write("GGUF");
+  header.writeUInt32LE(3, 4);
+  header.writeBigUInt64LE(1n, 8);
+  const checkpoint = path.join(folder, "fern-pony-Q8_0.gguf");
+  await writeFile(checkpoint, header);
+  await writeFile(path.join(folder, "fern-pony-Q4_0.gguf"), header);
+
+  await chooseSelectOption(familyPicker, "Stable Diffusion XL · GGUF");
+  await electronApp.evaluate(({ dialog }, selectedPath) => {
+    dialog.showOpenDialog = async (...args) => {
+      const options = args.at(-1);
+      if (options.properties?.join(",") !== "openFile" || options.filters?.[0]?.extensions?.join(",") !== "gguf") {
+        throw new Error("The GGUF picker must accept a single .gguf file");
+      }
+      return { canceled: false, filePaths: [selectedPath] };
+    };
+  }, checkpoint);
+  await page.getByRole("button", { name: "Add GGUF file", exact: true }).click();
+  const card = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "fern-pony-Q8_0", exact: true }) });
+  await expect(card.getByRole("status")).toHaveText("Installed · local GGUF linked");
+  await expect(page.getByRole("heading", { name: "fern-pony-Q4_0", exact: true })).toHaveCount(0);
+  await card.getByRole("button", { name: "Remove", exact: true }).click();
+  await card.getByRole("button", { name: "Remove model", exact: true }).click();
+  await expect(card).toHaveCount(0);
+  assert.deepEqual(await readFile(checkpoint), header, "Removing a GGUF link must preserve the source model file");
+}
+
 async function verifyOpenVinoControls(page, modelIndexPath, customModelPath, platform) {
   const referencePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
   await page.getByLabel("Reference image file").setInputFiles([{ name: "reference-one.png", mimeType: "image/png", buffer: referencePng }, { name: "reference-two.png", mimeType: "image/png", buffer: referencePng }]);
@@ -212,6 +243,7 @@ async function verifyOpenVinoControls(page, modelIndexPath, customModelPath, pla
   if (platform === "win32") families.push("Stable Diffusion XL · GGUF", "Stable Diffusion XL · split GGUF");
   await expect((await openSelect(familyPicker)).getByRole("option")).toHaveText(families);
   await familyPicker.press("Escape");
+  if (platform === "win32") await verifyGgufFileLink(page, familyPicker);
   await chooseSelectOption(familyPicker, "FLUX.2 Klein");
   await chooseSelectOption(familyPicker, "Stable Diffusion XL");
   const repoInput = page.getByRole("textbox", { name: "Hugging Face repository" });

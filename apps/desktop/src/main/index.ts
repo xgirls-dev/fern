@@ -11,6 +11,7 @@ import {
   nativeTheme,
   screen,
   shell,
+  type OpenDialogOptions,
 } from "electron";
 import { PythonBackend } from "./python-backend";
 import { resolveDataProfile } from "./data-profile";
@@ -564,12 +565,11 @@ function registerIpc(): void {
     return result.canceled ? [] : result.filePaths;
   });
 
-  ipcMain.handle("studio:pick-custom-image-model-folder", async (event) => {
+  ipcMain.handle("studio:pick-custom-image-model", async (event, kind: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-    const options = {
-      title: "Choose an OpenVINO image model export folder",
-      properties: ["openDirectory"] as Array<"openDirectory">,
-    };
+    const options: OpenDialogOptions = kind === "gguf"
+      ? { title: "Choose an SDXL GGUF model", properties: ["openFile"], filters: [{ name: "GGUF", extensions: ["gguf"] }] }
+      : { title: "Choose an OpenVINO image model export folder", properties: ["openDirectory"] };
     const result = window
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options);
