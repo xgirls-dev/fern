@@ -20,6 +20,10 @@ on:
         description: Publish the staged release with this tested Windows installer SHA-256
         type: string
         default: ""
+      only_extra_platforms:
+        description: Build and upload only Linux AppImage and macOS arm64 to an existing release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -28,6 +32,7 @@ jobs:
   windows-installer:
     if: >-
       !inputs.tested_windows_sha256 &&
+      !inputs.only_extra_platforms &&
       (github.event_name != 'push' ||
       startsWith(github.ref_name, 'v') ||
       contains(github.event.head_commit.message, '[publish-release]'))
@@ -132,6 +137,7 @@ jobs:
   omarchy-package:
     if: >-
       !inputs.tested_windows_sha256 &&
+      !inputs.only_extra_platforms &&
       (github.event_name != 'push' ||
       startsWith(github.ref_name, 'v') ||
       contains(github.event.head_commit.message, '[publish-release]'))
@@ -239,7 +245,8 @@ jobs:
           chmod +x "${appimage[0]}"
           extract_dir=$(mktemp -d)
           trap 'rm -rf "$extract_dir"' EXIT
-          (cd "$extract_dir" && "$PWD/${appimage[0]}" --appimage-extract >/dev/null)
+          appimage_abs="$PWD/${appimage[0]}"
+          (cd "$extract_dir" && "$appimage_abs" --appimage-extract >/dev/null)
           python="$extract_dir/squashfs-root/resources/runtime/python-home/bin/python3.12"
           "$python" -B -m unittest discover -s tests -p "test_*.py"
           FERN_E2E_EXECUTABLE="$extract_dir/squashfs-root/fern" FERN_E2E_VISIBLE=1 \
@@ -253,6 +260,10 @@ jobs:
           retention-days: 1
 
   publish-linux-appimage:
+    if: >-
+      always() &&
+      needs.linux-appimage-package.result == 'success' &&
+      (needs.windows-installer.result == 'success' || inputs.only_extra_platforms)
     needs: [windows-installer, linux-appimage-package]
     runs-on: ubuntu-latest
     steps:
@@ -318,6 +329,10 @@ jobs:
           retention-days: 1
 
   publish-macos:
+    if: >-
+      always() &&
+      needs.macos-arm64-package.result == 'success' &&
+      (needs.windows-installer.result == 'success' || inputs.only_extra_platforms)
     needs: [windows-installer, macos-arm64-package]
     runs-on: ubuntu-latest
     steps:
