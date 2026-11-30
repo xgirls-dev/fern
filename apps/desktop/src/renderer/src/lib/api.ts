@@ -6,6 +6,14 @@ import type {
   DeviceId,
 } from "./types";
 import { repairMojibake, repairMojibakeDeep } from "./text";
+import {
+  assertDeveloperServerStatus,
+  assertHardwareInventory,
+  assertMcpServersPayload,
+  assertModelDeckSnapshot,
+  assertStorageStatus,
+  assertSttRuntimeStatus,
+} from "./apiGuards";
 import type { GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextSamplingOverrides } from "./textThreads";
 import type { ChatImageOverrides } from "./chatImageSettings";
 import type { ChatDocument, ChatDocumentPreview, ChatDocumentReference } from "./chatDocuments";
@@ -113,6 +121,14 @@ export async function stopGeneration(): Promise<void> {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!apiBaseUrl && typeof window !== "undefined" && typeof window.studio?.getApiBaseUrl === "function") {
+    try {
+      const resolved = await window.studio.getApiBaseUrl();
+      if (resolved) setApiBaseUrl(resolved);
+    } catch {
+      // Fall through in browser-only fixtures.
+    }
+  }
   const response = await fetch(`${apiBaseUrl}${path}`, init);
   const data = repairMojibakeDeep(
     await response.json().catch(() => ({ error: "Request failed" })),
@@ -123,8 +139,8 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export function fetchStorageStatus(): Promise<StorageStatus> {
-  return requestJson<StorageStatus>("/api/storage/status");
+export async function fetchStorageStatus(): Promise<StorageStatus> {
+  return assertStorageStatus(await requestJson("/api/storage/status"));
 }
 
 export function clearGenerationCache(): Promise<StorageMutationResponse> {
@@ -381,8 +397,24 @@ export function startTextGeneration(payload: {
   sampling?: TextSamplingOverrides;
   maxNewTokens: number;
   seed: number;
+  mcpServers?: string[];
+  mcpAutoApprove?: boolean;
+  jsonSchema?: Record<string, unknown>;
 }): Promise<TextJobAcceptance> {
   return submitTextJob("/api/text/generate", payload);
+}
+
+export function approveChatToolCall(
+  jobId: string,
+  callId: string,
+  decision: "allow" | "always" | "deny",
+): Promise<{ ok: boolean }> {
+  return requestJson("/api/text/tool-approval", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId, callId, decision }),
+    signal: AbortSignal.timeout(8_000),
+  });
 }
 
 export function stopTextGeneration(requestId: string, threadId?: string): Promise<{ textJob?: TextJob; cancelledBeforeStart?: boolean }> {
@@ -457,5 +489,589 @@ export function mutateVideo(action: "generate" | "stop" | "remove", payload?: ob
     signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export interface HardwareGpu {
+  id?: string;
+  vendor: "intel" | "nvidia" | "apple" | string;
+  deviceType: string;
+  name: string;
+  driverVersion?: string | null;
+  dedicatedBytes?: number | null;
+  sharedBytes?: number | null;
+  totalMemoryBytes?: number | null;
+  availableMemoryBytes?: number | null;
+  usedMemoryBytes?: number | null;
+  backends?: string[];
+  integrated?: boolean;
+}
+
+export interface HardwareInventory {
+  platform: string;
+  arch: string;
+  cpu: { logicalCores: number; model: string | null };
+  memory: { totalBytes: number; availableBytes: number };
+  gpus: HardwareGpu[];
+  primaryGpu: HardwareGpu | null;
+  npu: { available: boolean; device: string | null; name: string | null; backend: string | null };
+  residentModel?: { modelId: string; device?: string; backend?: string } | null;
+  idleTtlSeconds?: number;
+  timestamp?: number;
+}
+
+export interface ModelFitEstimate {
+  verdict: "full-gpu" | "partial-offload" | "cpu-only" | "too-large";
+  label: string;
+  estimatedTotalBytes: number;
+  modelBytes: number;
+  kvCacheBytes: number;
+  availableGpuBytes: number | null;
+  availableRamBytes: number | null;
+  recommendedDevice: string;
+  utilizationPct: number;
+}
+
+export interface DeveloperRequestEntry {
+  id: string;
+  timestamp: number;
+  method: string;
+  path: string;
+  model?: string | null;
+  status: number;
+  latencyMs: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  tokensPerSecond?: number;
+  stream?: boolean;
+  error?: string;
+}
+
+export interface DeveloperServerStatus {
+  running: boolean;
+  host: string;
+  port: number;
+  baseUrl: string | null;
+  openaiBaseUrl: string | null;
+  anthropicBaseUrl: string | null;
+  cors: boolean;
+  authEnabled: boolean;
+  startedAt: number | null;
+  requestCount: number;
+  recentRequests: DeveloperRequestEntry[];
+  idleTtlSeconds: number;
+}
+
+export interface HubModelSearchResult {
+  repoId: string;
+  author: string;
+  name: string;
+  downloads: number;
+  likes: number;
+  lastModified: string | null;
+  gated: boolean;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  tags: string[];
+}
+
+export interface HubGgufFile {
+  path: string;
+  filename: string;
+  quant: string;
+  bytes: number;
+  sharded: boolean;
+  fit: ModelFitEstimate;
+}
+
+export interface HubProjectorFile {
+  path: string;
+  filename: string;
+  bytes: number;
+}
+
+export interface HubRepoInspection {
+  repoId: string;
+  contextSize: number;
+  recommendedFile: string | null;
+  recommendedProjector: string | null;
+  files: HubGgufFile[];
+  projectors: HubProjectorFile[];
+}
+
+export interface HubDownloadState {
+  id?: string;
+  status: "idle" | "downloading" | "registering" | "complete" | "cancelled" | "failed";
+  repoId?: string;
+  filename?: string;
+  projectorFilename?: string | null;
+  phase?: string;
+  downloaded?: number;
+  bytes?: number;
+  bytesPerSecond?: number;
+  error?: string | null;
+  modelId?: string | null;
+}
+
+export interface McpServerSummary {
+  name: string;
+  transport: string;
+  command: string;
+  args: string[];
+  envKeys: string[];
+  enabled: boolean;
+}
+
+export interface McpProbeResult {
+  ok: boolean;
+  name: string;
+  latencyMs?: number;
+  serverInfo?: { name?: string; version?: string };
+  tools?: Array<{ name: string; description?: string }>;
+  error?: string;
+}
+
+export async function fetchHardwareInventory(refresh = false, openvino = false): Promise<HardwareInventory> {
+  const qs = `?refresh=${refresh ? "1" : "0"}&openvino=${openvino ? "1" : "0"}`;
+  return assertHardwareInventory(await requestJson(`/api/hardware${qs}`, { signal: AbortSignal.timeout(10_000) }));
+}
+
+export async function fetchDeveloperServer(): Promise<DeveloperServerStatus> {
+  return assertDeveloperServerStatus(await requestJson("/api/developer/server", { signal: AbortSignal.timeout(5000) }));
+}
+
+export function startDeveloperServer(config: { host: string; port: number; cors: boolean; apiKey?: string }): Promise<DeveloperServerStatus> {
+  return requestJson("/api/developer/server/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(config),
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+export function stopDeveloperServer(): Promise<DeveloperServerStatus> {
+  return requestJson("/api/developer/server/stop", { method: "POST", signal: AbortSignal.timeout(10_000) });
+}
+
+export function clearDeveloperLogs(): Promise<DeveloperServerStatus> {
+  return requestJson("/api/developer/server/clear-logs", { method: "POST", signal: AbortSignal.timeout(5000) });
+}
+
+export function setModelIdleTtl(seconds: number): Promise<{ idleTtlSeconds: number }> {
+  return requestJson("/api/developer/ttl", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ seconds }),
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+export function searchHubModels(
+  query: string,
+  limit = 12,
+  format: "gguf" | "openvino" | "mlx" = "gguf",
+): Promise<{ query: string; format?: string; models: HubModelSearchResult[] }> {
+  return requestJson(`/api/hub/search?q=${encodeURIComponent(query)}&limit=${limit}&format=${encodeURIComponent(format)}`, {
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+export function inspectHubRepo(repo: string, context = 8192): Promise<HubRepoInspection> {
+  return requestJson(`/api/hub/repo?repo=${encodeURIComponent(repo)}&context=${context}`, { signal: AbortSignal.timeout(15_000) });
+}
+
+export function fetchHubDownload(): Promise<{ download: HubDownloadState }> {
+  return requestJson("/api/hub/download", { signal: AbortSignal.timeout(5000) });
+}
+
+export function startHubDownload(repoId: string, filename: string, projectorFilename?: string | null): Promise<{ download: HubDownloadState }> {
+  return requestJson("/api/hub/download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repoId, filename, projectorFilename: projectorFilename || null }),
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+export function cancelHubDownload(): Promise<{ download: HubDownloadState }> {
+  return requestJson("/api/hub/download/cancel", { method: "POST", signal: AbortSignal.timeout(5000) });
+}
+
+export async function fetchMcpServers(): Promise<{ servers: McpServerSummary[] }> {
+  return assertMcpServersPayload(await requestJson("/api/mcp/servers", { signal: AbortSignal.timeout(5000) }));
+}
+
+export function saveMcpServer(payload: { name: string; command: string; args: string[]; enabled?: boolean }): Promise<{ server: McpServerSummary; servers: McpServerSummary[] }> {
+  return requestJson("/api/mcp/servers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+export function toggleMcpServer(name: string, enabled: boolean): Promise<{ server: McpServerSummary; servers: McpServerSummary[] }> {
+  return requestJson("/api/mcp/servers/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, enabled }),
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+export function removeMcpServer(name: string): Promise<{ servers: McpServerSummary[] }> {
+  return requestJson("/api/mcp/servers/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+export function testMcpServer(name: string): Promise<McpProbeResult> {
+  return requestJson("/api/mcp/servers/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+export interface McpToolCallResult {
+  ok: boolean;
+  server: string;
+  tool: string;
+  text?: string;
+  isError?: boolean;
+  error?: string;
+  latencyMs?: number;
+}
+
+export interface McpRecipe {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  command: string;
+  args: string[];
+}
+
+export function fetchMcpRecipes(): Promise<{ recipes: McpRecipe[] }> {
+  return requestJson("/api/mcp/recipes", { signal: AbortSignal.timeout(5000) });
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export function searchWebLocal(query: string, maxResults = 5): Promise<{ query: string; results: WebSearchResultItem[] }> {
+  return requestJson("/api/text/web-search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, maxResults }),
+    signal: AbortSignal.timeout(12_000),
+  });
+}
+
+export function fetchUrlMarkdown(url: string): Promise<{ url: string; title: string; markdown: string; chars: number }> {
+  return requestJson("/api/text/fetch-url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+export interface SttRuntimeStatus {
+  ready: boolean;
+  engine: string | null;
+  installing: boolean;
+  installStatus: "idle" | "installing" | "complete" | "failed";
+  installPhase: string | null;
+  installError: string | null;
+}
+
+export async function fetchSttStatus(): Promise<SttRuntimeStatus> {
+  return assertSttRuntimeStatus(await requestJson("/api/stt/status", { signal: AbortSignal.timeout(5000) }));
+}
+
+export function installLocalWhisper(): Promise<SttRuntimeStatus> {
+  return requestJson("/api/stt/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+export function transcribeVoiceAudio(audioBase64: string, mimeType = "audio/webm"): Promise<{ text: string; engine: string; durationMs?: number }> {
+  return requestJson("/api/stt/transcribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ audioBase64, mimeType }),
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+export function callMcpTool(server: string, tool: string, args: Record<string, unknown> = {}): Promise<McpToolCallResult> {
+  return requestJson("/api/mcp/call", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server, tool, arguments: args }),
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
+export interface BenchmarkResult {
+  modelId: string;
+  modelName: string;
+  format: string;
+  device: string;
+  gpuName: string;
+  ttftMs: number;
+  totalMs: number;
+  inputTokens: number;
+  outputTokens: number;
+  tokensPerSecond: number;
+}
+
+export function runModelBenchmark(modelId?: string, maxTokens = 128): Promise<BenchmarkResult> {
+  return requestJson("/api/developer/benchmark", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ modelId: modelId || "", maxTokens }),
+    signal: AbortSignal.timeout(180_000),
+  });
+}
+
+export type DeckSlotId = "slot-a" | "slot-b";
+
+export interface DeckSlotState {
+  slotId: DeckSlotId;
+  label: string;
+  status: "empty" | "loading" | "loaded" | "error";
+  modelId: string | null;
+  modelName: string | null;
+  format: string | null;
+  device: string | null;
+  backend: string | null;
+  contextSize: number;
+  weightsBytes: number;
+  kvCacheBytes: number;
+  estimatedTotalBytes: number;
+  phase: string | null;
+  error: string | null;
+  loadedAt: number | null;
+}
+
+export interface DeckBudget {
+  gpuName: string;
+  gpuVendor: string;
+  gpuDeviceType: string;
+  gpuIntegrated?: boolean;
+  gpuTotalBytes: number;
+  gpuAvailableBytes: number;
+  ramTotalBytes: number;
+  ramAvailableBytes: number;
+  slotABytes: number;
+  slotBBytes: number;
+  usedByModelsBytes: number;
+  remainingGpuBytes: number;
+  utilizationPct: number;
+  overBudget: boolean;
+  loadedCount: number;
+}
+
+export interface DeckCatalogModel {
+  id: string;
+  name: string;
+  format: string;
+  architecture?: string | null;
+  supportsVision: boolean;
+  supportsReasoning: boolean;
+  weightsBytes: number;
+  kvCacheBytes: number;
+  estimatedTotalBytes: number;
+  contextEstimates: Record<string, number>;
+  loadedSlot: DeckSlotId | null;
+  remainingFit: {
+    verdict: "loaded" | "fits-remaining" | "partial-offload" | "needs-eject" | "cpu-only" | "too-large";
+    label: string;
+  };
+}
+
+export interface DeckSpeculativeState {
+  enabled: boolean;
+  draftModelId: string | null;
+  draftModelName: string | null;
+  draftMax: number;
+}
+
+export interface ModelDeckSnapshot {
+  budget: DeckBudget;
+  slots: [DeckSlotState, DeckSlotState];
+  installedModels: DeckCatalogModel[];
+  idleTtlSeconds: number;
+  speculative?: DeckSpeculativeState;
+  timestamp: number;
+}
+
+export function setDeckSpeculative(payload: {
+  enabled: boolean;
+  draftModelId?: string | null;
+  draftMax?: number;
+}): Promise<ModelDeckSnapshot> {
+  return requestJson("/api/deck/speculative", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+export async function fetchModelDeck(refresh = false): Promise<ModelDeckSnapshot> {
+  return assertModelDeckSnapshot(
+    await requestJson(`/api/deck${refresh ? "?refresh=1" : ""}`, {
+      signal: AbortSignal.timeout(8000),
+    }),
+  );
+}
+
+export function loadDeckSlot(payload: {
+  slotId: DeckSlotId;
+  modelId: string;
+  device?: "AUTO" | "GPU" | "CPU";
+  contextSize?: number;
+}): Promise<ModelDeckSnapshot> {
+  return requestJson("/api/deck/load", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+export function ejectDeckSlot(slotId: DeckSlotId | "all"): Promise<ModelDeckSnapshot> {
+  return requestJson("/api/deck/eject", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ slotId }),
+    signal: AbortSignal.timeout(15_000),
+  });
+}
+
+export function swapDeckSlots(): Promise<ModelDeckSnapshot> {
+  return requestJson("/api/deck/swap", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+export interface ArenaLaneRequest {
+  modelId: string;
+  device?: "AUTO" | "GPU" | "CPU";
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  systemPrompt?: string;
+  temperature?: number;
+  topP?: number;
+  maxNewTokens?: number;
+  contextSize?: number;
+  mode?: "instant" | "thinking";
+  sampling?: Record<string, unknown>;
+  loadOptions?: Record<string, unknown>;
+  jsonSchema?: Record<string, unknown>;
+}
+
+export interface ArenaLaneState {
+  slot: "slot-a" | "slot-b";
+  modelId: string;
+  modelName: string;
+  status: "running" | "complete" | "failed" | "stopped";
+  phase: string | null;
+  partialText: string;
+  partialReasoning: string;
+  startedAt: number;
+  firstTokenAt: number | null;
+  finishedAt: number | null;
+  ttftMs: number | null;
+  tokensPerSecond: number | null;
+  metrics: {
+    inputTokens: number;
+    outputTokens: number;
+    generationSeconds: number;
+    tokensPerSecond: number;
+    modelName?: string;
+    device?: string;
+    backend?: string;
+  } | null;
+  error: string | null;
+}
+
+export interface ArenaRunSnapshot {
+  id: string;
+  status: "running" | "complete" | "stopped";
+  startedAt: number;
+  left: ArenaLaneState;
+  right: ArenaLaneState;
+}
+
+export function startParallelArena(
+  left: ArenaLaneRequest,
+  right: ArenaLaneRequest,
+): Promise<{ arena: ArenaRunSnapshot }> {
+  return requestJson("/api/text/arena", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ left, right }),
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+export function fetchArenaSnapshot(runId: string): Promise<{ arena: ArenaRunSnapshot }> {
+  return requestJson(`/api/text/arena/${encodeURIComponent(runId)}`, {
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+export function stopParallelArena(runId: string): Promise<{ arena: ArenaRunSnapshot | null }> {
+  return requestJson("/api/text/arena/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runId }),
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+export interface ProjectWorkspaceFile {
+  path: string;
+  size: number;
+}
+
+export function listProjectFiles(
+  workspacePath: string,
+  query = "",
+  limit = 25,
+): Promise<{ files: ProjectWorkspaceFile[] }> {
+  return requestJson("/api/project/list-files", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workspacePath, query, limit }),
+    signal: AbortSignal.timeout(5000),
+  });
+}
+
+export function readProjectFile(
+  workspacePath: string,
+  path: string,
+): Promise<{ path: string; name: string; content: string; size: number; truncated: boolean }> {
+  return requestJson("/api/project/read-file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workspacePath, path }),
+    signal: AbortSignal.timeout(8000),
   });
 }

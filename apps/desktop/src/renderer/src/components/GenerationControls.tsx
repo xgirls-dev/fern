@@ -1,5 +1,5 @@
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
-import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { Button, Input, Select } from "./ui/controls";
 import {
   useEffect,
@@ -143,7 +143,7 @@ function ControlSection({
           <strong>{title}</strong>
           <small>{summary}</small>
         </span>
-        <ChevronDown size={15} aria-hidden="true" />
+        <ChevronDown size={16} className="ui-caret-flip" data-open={expanded || undefined} aria-hidden="true" />
       </summary>
       <div className="control-section-body">{children}</div>
     </details>

@@ -1,0 +1,105 @@
+.text-mermaid-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.text-mermaid-canvas {
+  padding: 18px 16px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  background: var(--background);
+}
+
+.text-mermaid-canvas svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.text-mermaid-canvas svg * {
+  filter: none !important;
+}
+
+.text-mermaid-source-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.text-mermaid-error {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--secondary-bg);
+}
+
+.text-mermaid-source {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* Code Block 2.0: Unified Diff & Line Numbers */
+.text-code-lines {
+  display: grid;
+  font-family: var(--font-mono);
+}
+
+.text-code-line {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 10px;
+  padding: 0 12px 0 0;
+  min-height: 1.5em;
+}
+
+.text-code-line-no {
+  user-select: none;
+  text-align: right;
+  padding-right: 4px;
+  color: var(--muted-2);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+.text-code-line-text {
+  white-space: pre;
+}
+
+.text-code-block[data-wrapped="true"] .text-code-line-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.text-code-line--add {
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+}
+
+.text-code-line--del {
+  background: color-mix(in srgb, var(--danger-action) 14%, transparent);
+}
+
+.text-code-line--hunk {
+  color: var(--muted);
+  background: var(--secondary-bg);
+}
+
+/* KaTeX math surface integration */
+.text-message-content .katex-display {
+  margin: 0.85em 0;
+  padding: 8px 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--secondary-bg) 55%, transparent);
+}
+
+.text-message-content .katex {
+  font-size: 1.04em;
+  color: var(--foreground);
+}

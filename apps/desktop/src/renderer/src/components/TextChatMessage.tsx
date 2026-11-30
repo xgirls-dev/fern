@@ -1,13 +1,14 @@
 import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
-import Copy from "lucide-react/dist/esm/icons/copy.mjs";
-import GitBranch from "lucide-react/dist/esm/icons/git-branch.mjs";
-import Info from "lucide-react/dist/esm/icons/info.mjs";
-import Pencil from "lucide-react/dist/esm/icons/pencil.mjs";
-import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw.mjs";
-import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
+import { InfoIcon as Info } from "@phosphor-icons/react/dist/csr/Info";
+import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
+import { ArrowCounterClockwiseIcon as RotateCcw } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
+import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import { chatSelectionIntersects } from "../hooks/useTextScroll";
 import { useClipboardCopy } from "../hooks/useClipboardCopy";
+import { useStreamingJob } from "../lib/streamingStore";
 import { resolveAssetUrl } from "../lib/api";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import type { ChatDocumentSource } from "../lib/chatDocuments";
@@ -17,6 +18,7 @@ import { replyVersions, type TextMessage } from "../lib/textThreads";
 import { ChatDocumentSourcePreview, ChatDocumentSources } from "./ChatDocuments";
 import { TextMarkdown } from "./TextMarkdown";
 import { TextMessageMenu, type MessageAction } from "./TextMessageMenu";
+import { ToolCallCards } from "./ToolCallCards";
 import { TooltipIconButton } from "./ui/Tooltip";
 import { Disclosure } from "./ui/Disclosure";
 import { InlineNotice } from "./ui/InlineNotice";
@@ -123,6 +125,7 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
     setDocumentPreview({ replyId: message.id, source, trigger });
   }, [message.id]);
   const [reasoningOpen, setReasoningOpen] = useState(!!initialReasoningOpen);
+  const [reasoningMounted, setReasoningMounted] = useState(!!initialReasoningOpen);
   const menuButton = useRef<HTMLButtonElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const detailsId = useId();
@@ -131,15 +134,24 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   const findSection = findMatch?.savedPromptId ? undefined : findMatch?.section;
   const revealReasoning = findSection === "reasoning";
   const reasoningExpanded = revealReasoning || reasoningOpen;
+  const renderReasoningBody = reasoningExpanded || reasoningMounted;
   const streaming = !!progress;
+  const liveStream = useStreamingJob(message.jobId, streaming);
+  const liveContent = liveStream && liveStream.partialText.length >= message.content.length
+    ? liveStream.partialText
+    : message.content;
+  const liveReasoning = liveStream?.partialReasoning &&
+    liveStream.partialReasoning.length >= (message.reasoning?.length ?? 0)
+    ? liveStream.partialReasoning
+    : message.reasoning;
   const assistant = message.role === "assistant";
   const { bodyRef, reasoningRef, onPointerDown, releaseSelection, holding, shown } = useReplySelection(
-    selectionId ?? message.id, message.content, message.reasoning, streaming, previewWhileStreaming,
+    selectionId ?? message.id, liveContent, liveReasoning, streaming, previewWhileStreaming,
   );
   const { content, reasoning } = shown;
   const hasAnswer = !!content.trim();
   const showingLiveAnswer = progress?.kind === "answer" && hasAnswer && shown.streaming;
-  const reasoningInProgress = progress?.kind === "reasoning" && !!message.reasoning && !previewWhileStreaming;
+  const reasoningInProgress = progress?.kind === "reasoning" && !!reasoning && !previewWhileStreaming;
   const checkingImageInCaption = progress?.kind === "image-check" && !!generatedImage;
   const indicator = progress && <span className="text-thinking text-reply-stage">{progress.label}</span>;
   const stoppedNote = hasAnswer ? "Stopped · Partial response" : message.generatedImage ? "Stopped · Image saved"
@@ -181,11 +193,11 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   const copyControl = useMemo(() => !streaming && !editing && rawContent.trim() ?
     <TooltipIconButton className="text-icon-button" aria-label={copied ? "Copied" : "Copy message"}
       tooltip={copied ? "Copied" : "Copy message"} tooltipSide="bottom" onClick={() => void copy(rawContent)}>
-      {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+      {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
     </TooltipIconButton> : null, [copied, copy, editing, rawContent, streaming]);
   const editControl = useMemo(() => onEdit ? <TooltipIconButton ref={editButton} className="text-icon-button" aria-label="Edit message"
     tooltip={editingAnother ? "Finish or cancel the open prompt edit first" : "Edit message"} tooltipSide="bottom"
-    disabled={editingAnother} onClick={() => onEdit(message)}><Pencil size={15} aria-hidden="true" /></TooltipIconButton>
+    disabled={editingAnother} onClick={() => onEdit(message)}><Pencil size={16} aria-hidden="true" /></TooltipIconButton>
     : null, [editingAnother, message, onEdit]);
   const targetId = contextVersionId ?? message.id;
   useLayoutEffect(() => {
@@ -243,13 +255,30 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
     </ul> : null}
   </div> : null;
 
+  const reasoningDuration = !streaming && message.metrics?.generationSeconds != null
+    ? (message.metrics.generationSeconds < 10
+      ? `${message.metrics.generationSeconds.toFixed(1)}s`
+      : `${Math.round(message.metrics.generationSeconds)}s`)
+    : null;
+  const reasoningLabel = reasoningInProgress
+    ? indicator
+    : reasoningDuration
+      ? <><span>Reasoning</span><span className="text-reasoning-meta"> · {reasoningDuration}</span></>
+      : "Reasoning";
+
   const body = <>
     {message.image && <img className="text-message-image" src={resolveAssetUrl(`/references/${message.image}`)} alt="Attached chat image" />}
     {message.includedImage && <p className="text-context-note">Selected image: {includedImageLabel ?? message.includedImage}</p>}
     {generatedImage}
-    {reasoning && <Disclosure className="text-reasoning" label={reasoningInProgress ? indicator : "Reasoning"}
-      open={reasoningOpen} lockOpen={revealReasoning} onOpenChange={setReasoningOpen}>
-      {reasoningExpanded && <div ref={reasoningRef} onPointerDown={onPointerDown} data-find-target={revealReasoning || undefined}>
+    {assistant && message.toolEvents?.length ? (
+      <ToolCallCards jobId={message.jobId} events={message.toolEvents} />
+    ) : null}
+    {reasoning && <Disclosure className="text-reasoning" label={reasoningLabel}
+      open={reasoningOpen} lockOpen={revealReasoning} onOpenChange={(next) => {
+        if (next) setReasoningMounted(true);
+        setReasoningOpen(next);
+      }}>
+      {renderReasoningBody && <div ref={reasoningRef} onPointerDown={onPointerDown} data-find-target={revealReasoning || undefined}>
         <TextMarkdown content={reasoning} streaming={shown.streaming} stopped={message.status === "stopped"} preserveSelection={holding} />
       </div>}
     </Disclosure>}
@@ -260,13 +289,55 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
         preserveSelection={holding} documentSources={documentSources} onOpenSource={openDocumentSource} /> : content}
       {!showingLiveAnswer && !reasoningInProgress && !checkingImageInCaption && indicator}
     </div>}
+    {assistant && message.webSources?.length ? (
+      <div className="text-web-sources" role="list" aria-label="Web sources">
+        {message.webSources.map((src, idx) => {
+          let safeHref: string | null = null;
+          let host = "";
+          try {
+            const parsed = new URL(src.url);
+            if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+              safeHref = parsed.href;
+              host = parsed.hostname.replace(/^www\./, "");
+            }
+          } catch {
+            safeHref = null;
+          }
+          if (!safeHref) return null;
+          return (
+            <a
+              key={`${safeHref}-${idx}`}
+              role="listitem"
+              className="text-web-source-chip"
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={src.snippet ? `${src.title}\n${src.snippet}` : src.title}
+            >
+              <span className="text-web-source-index">[{idx + 1}]</span>
+              <span className="text-web-source-title">{src.title}</span>
+              {host ? <span className="text-web-source-host">{host}</span> : null}
+            </a>
+          );
+        })}
+      </div>
+    ) : null}
   </>;
 
   return (
     <article className={`text-message text-message--${message.role}${streaming ? " text-message--streaming" : ""}${editing ? " text-message--editing" : ""}`} tabIndex={-1} aria-live={streaming || editing ? "off" : undefined} data-chat-message={targetId} data-find-match={!!findMatch || undefined}
       data-actions-persistent={latest || showDetails || copied || confirmDelete || undefined}
       aria-label={streaming ? "Response in progress" : assistant ? "Model response" : "Your message"}>
-      {assistant && <div className="text-response-author">{previewWhileStreaming ? "Previous reply" : modelName ?? "Assistant"}</div>}
+      {assistant && (
+        <div className="text-response-author">
+          <span>{previewWhileStreaming ? "Previous reply" : modelName ?? "Assistant"}</span>
+          {streaming && liveStream?.tokensPerSecond ? (
+            <span className="text-response-speed" aria-label={`Streaming speed ${liveStream.tokensPerSecond} tokens per second`}>
+              {liveStream.tokensPerSecond.toFixed(1)} tok/s
+            </span>
+          ) : null}
+        </div>
+      )}
       {contextNotice && <div className="text-context-note text-reply-context-note">
         <span>{contextNotice}</span>
         <Button variant="ghost" aria-expanded={showContextDetails} aria-controls={showContextDetails ? detailsId : undefined}
@@ -294,10 +365,10 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
           {copyControl}
           {editControl}
           {onFork && <TooltipIconButton className="text-icon-button" aria-label="Fork chat here"
-            tooltip="Fork chat here" tooltipSide="bottom" disabled={!canFork} onClick={() => onFork(message)}><GitBranch size={15} aria-hidden="true" /></TooltipIconButton>}
+            tooltip="Fork chat here" tooltipSide="bottom" disabled={!canFork} onClick={() => onFork(message)}><GitBranch size={16} aria-hidden="true" /></TooltipIconButton>}
           {onRetry && !showRetry && <TooltipIconButton className="text-icon-button" aria-label="Regenerate response"
             tooltip={canRetry ? "Regenerate response" : "Select a model that can use the last prompt to retry"} tooltipSide="bottom"
-            disabled={!canRetry} onClick={onRetry}><RotateCcw size={15} aria-hidden="true" /></TooltipIconButton>}
+            disabled={!canRetry} onClick={onRetry}><RotateCcw size={16} aria-hidden="true" /></TooltipIconButton>}
           {actions.length > 0 && <TextMessageMenu actions={actions} trigger={menuButton} align={assistant ? "start" : "end"} />}
           {message.metrics && <span className="text-response-speed">{message.metrics.tokensPerSecond.toFixed(1)} tok/s</span>}
         </div>

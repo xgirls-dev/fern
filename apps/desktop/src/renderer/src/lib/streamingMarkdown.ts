@@ -3,7 +3,7 @@ import remend from "remend";
 
 const inlineOptions = {
   linkMode: "text-only",
-  katex: false,
+  katex: true,
   singleTilde: false,
   comparisonOperators: false,
   setextHeadings: false,
@@ -11,13 +11,13 @@ const inlineOptions = {
 } as const;
 
 export function hasStreamingMarkdown(content: string) {
-  return /[*_`~#[\]<>|\\]|(?:^|\n)(?:\t| {4}| {0,3}(?:[-+][ \t]|-{3}|\d+[.)][ \t]))|https?:\/\//.test(content);
+  return /[*_`~#[\]<>|\\$]|(?:^|\n)(?:\t| {4}| {0,3}(?:[-+][ \t]|-{3}|\d+[.)][ \t]))|https?:\/\//.test(content);
 }
 
 export function previewMarkdown(content: string) {
   // Headings and tables still use the streaming parser. Skip inline repair
-  // when there are no emphasis, code, link, or escape delimiters to complete.
-  if (/[*_`~\[\]\\]/.test(content)) return remend(content, inlineOptions);
+  // when there are no emphasis, code, link, math, or escape delimiters to complete.
+  if (/[*_`~\[\]\\$]/.test(content)) return remend(content, inlineOptions);
   return content.endsWith(" ") && !content.endsWith("  ") ? content.slice(0, -1) : content;
 }
 

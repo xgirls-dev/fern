@@ -84,6 +84,10 @@ try {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const browserWindow = await electronApp.browserWindow(page);
   await browserWindow.evaluate((window) => window.webContents.setBackgroundThrottling(false));
+  page.on("requestfailed", (request) => {
+    const failure = request.failure()?.errorText;
+    if (failure && failure !== "net::ERR_ABORTED") console.error(`[requestfailed] ${request.url()} (${failure})`);
+  });
   page.on("console", (message) => {
     if (message.type() === "error") {
       const text = message.text();
@@ -179,7 +183,8 @@ async function verifyMacControls(page) {
   await expect(seedTrigger).toBeFocused();
   await seedTrigger.click();
   await expect(seed).toHaveValue("8726");
-  await button("Models").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await expect(page.getByRole("heading", { name: "Image models", exact: true })).toBeVisible();
   await expect(page.getByText("Add custom model", { exact: true })).toHaveCount(0);
   await page.locator(".sidebar-new-menu").getByRole("button", { name: "New thread", exact: true }).click();
@@ -229,11 +234,12 @@ async function verifyOpenVinoControls(page, modelIndexPath, customModelPath, pla
   await page.getByRole("button", { name: "Remove reference 2", exact: true }).click();
   await page.getByRole("button", { name: "Remove reference 1", exact: true }).click();
 
-  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
   await page.getByRole("heading", { name: "Image models" }).waitFor();
-  const modelsWidth = await page.locator(".models-view").evaluate((view) => ({ page: view.getBoundingClientRect().width, main: view.closest("main").getBoundingClientRect().width }));
-  assert(Math.abs(modelsWidth.page - modelsWidth.main) <= 2, "Model management must fill the main window content area");
+  const modelsWidth = await page.locator(".models-view").evaluate((view) => ({ page: view.getBoundingClientRect().width, pane: view.closest(".settings-pane").getBoundingClientRect().width }));
+  assert(Math.abs(modelsWidth.page - modelsWidth.pane) <= 2, "Model management must fill the settings content pane");
   await page.getByText("Add custom model", { exact: true }).click();
 
   const familyPicker = page.getByRole("combobox", { name: "Custom image model family" });
@@ -300,9 +306,12 @@ async function verifyOpenVinoControls(page, modelIndexPath, customModelPath, pla
   await expect(page.locator("#width")).toHaveAttribute("max", "1536");
   await expect(page.locator("#width")).toHaveAttribute("step", "8");
   await page.getByRole("button", { name: "Close image settings", exact: true }).click();
-  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await page.getByRole("heading", { name: "Image models" }).waitFor();
-  await page.getByText("Add custom model", { exact: true }).click();
+  if (!(await page.getByRole("button", { name: "Add local folder" }).isVisible())) {
+    await page.getByText("Add custom model", { exact: true }).click();
+  }
   await expect(modelCard).toBeVisible();
 
   // Cancel is exercised through the same native-dialog IPC boundary and must

@@ -1,6 +1,6 @@
 import { Select as BaseSelect } from "@base-ui/react/select";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import type { ComponentProps } from "react";
 import { isComposingKey } from "../../lib/keyboard";
 import { Tooltip } from "./Tooltip";

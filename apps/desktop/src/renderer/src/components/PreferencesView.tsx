@@ -1,12 +1,17 @@
-import { useEffect, useRef } from "react";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
-import Command from "lucide-react/dist/esm/icons/command.mjs";
-import Cpu from "lucide-react/dist/esm/icons/cpu.mjs";
-import Moon from "lucide-react/dist/esm/icons/moon.mjs";
-import PanelLeft from "lucide-react/dist/esm/icons/panel-left.mjs";
-import Sun from "lucide-react/dist/esm/icons/sun.mjs";
+import { useEffect, useRef, useState } from "react";
+import { ArrowsClockwiseIcon as RefreshCw } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CommandIcon as Command } from "@phosphor-icons/react/dist/csr/Command";
+import { CpuIcon as Cpu } from "@phosphor-icons/react/dist/csr/Cpu";
+import { MoonIcon as Moon } from "@phosphor-icons/react/dist/csr/Moon";
+import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
+import { SparkleIcon as Sparkle } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { SunIcon as Sun } from "@phosphor-icons/react/dist/csr/Sun";
+import type { AppUpdateState } from "../../../preload/types";
+import { fetchSttStatus, installLocalWhisper, type SttRuntimeStatus } from "../lib/api";
 import type { ModelStatus } from "../lib/types";
 import type { ComputePreference } from "../hooks/useComputePreference";
+import type { UiFontPreference } from "../hooks/useFontPreference";
 import { resolveTextModel, textModelReadiness, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
 import { Button, ChoiceCard, PageHeader, Select, ToggleRow } from "./ui/controls";
 import { chatModelShortcut, chatUndoShortcut, shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
@@ -16,6 +21,8 @@ interface PreferencesViewProps {
   computeFocusRequest: number;
   onReturnToChat?: () => void;
   theme: "light" | "dark";
+  uiFont: UiFontPreference;
+  onUiFontChange: (font: UiFontPreference) => void;
   sidebarCollapsed: boolean;
   compactLayout: boolean;
   modelStatus: ModelStatus | null;
@@ -62,6 +69,8 @@ export function PreferencesView({
   computeFocusRequest,
   onReturnToChat,
   theme,
+  uiFont,
+  onUiFontChange,
   sidebarCollapsed,
   compactLayout,
   modelStatus,
@@ -74,12 +83,32 @@ export function PreferencesView({
   onToggleSidebar,
 }: PreferencesViewProps) {
   const device = useRef<HTMLButtonElement>(null);
+  const [keepInTray, setKeepInTray] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState>({ status: "idle" });
+  const [sttStatus, setSttStatus] = useState<SttRuntimeStatus | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | null>(() =>
+    typeof Notification !== "undefined" ? Notification.permission : null,
+  );
   useEffect(() => {
     if (active && computeFocusRequest) device.current?.focus();
   }, [active, computeFocusRequest]);
   useEffect(() => { if (active) void onRefreshChatModels(); }, [active, onRefreshChatModels]);
-
-  if (!active) return null;
+  useEffect(() => {
+    if (!active) return;
+    if (typeof Notification !== "undefined") setNotificationPermission(Notification.permission);
+    void window.studio.getTrayPreference?.().then((enabled) => setKeepInTray(Boolean(enabled))).catch(() => {});
+    void window.studio.getUpdateState?.().then((state) => { if (state) setUpdateState(state); }).catch(() => {});
+    void fetchSttStatus().then((s) => setSttStatus(s)).catch(() => {});
+    const cleanup = window.studio.onUpdateStatus?.((state) => setUpdateState(state));
+    return typeof cleanup === "function" ? cleanup : undefined;
+  }, [active]);
+  useEffect(() => {
+    if (!active || !sttStatus?.installing) return;
+    const timer = window.setInterval(() => {
+      void fetchSttStatus().then((s) => setSttStatus(s)).catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [active, sttStatus?.installing]);
 
   const { status, thread, loaded, error } = chatRuntime;
   const chatModelId = resolveTextModel(status, thread);
@@ -96,6 +125,7 @@ export function PreferencesView({
   return (
     <section
       className="shell-page preferences-view"
+      hidden={!active}
       aria-labelledby="preferences-view-title"
     >
       <PageHeader className="shell-page-header" id="preferences-view-title" title="Preferences" description="Appearance, workspace, and application settings." />
@@ -111,9 +141,9 @@ export function PreferencesView({
               <p>Choose the surface treatment that is easiest to read.</p>
             </div>
             {theme === "dark" ? (
-              <Moon size={17} aria-hidden="true" />
+              <Moon size={16} aria-hidden="true" />
             ) : (
-              <Sun size={17} aria-hidden="true" />
+              <Sun size={16} aria-hidden="true" />
             )}
           </div>
           <div className="preference-choice-grid">
@@ -129,7 +159,7 @@ export function PreferencesView({
                 <strong>Dark</strong>
                 <small>Low-glare charcoal surfaces</small>
               </span>
-              {theme === "dark" ? <Check size={15} aria-hidden="true" /> : null}
+              {theme === "dark" ? <Check size={16} aria-hidden="true" /> : null}
             </ChoiceCard>
             <ChoiceCard
               className="preference-choice"
@@ -144,10 +174,22 @@ export function PreferencesView({
                 <small>Bright neutral surfaces</small>
               </span>
               {theme === "light" ? (
-                <Check size={15} aria-hidden="true" />
+                <Check size={16} aria-hidden="true" />
               ) : null}
             </ChoiceCard>
           </div>
+          <label className="field preference-compute-device">
+            <span>Interface font</span>
+            <Select<UiFontPreference>
+              aria-label="Interface font"
+              value={uiFont}
+              options={[
+                { value: "geist", label: "Geist" },
+                { value: "inter", label: "Inter" },
+              ]}
+              onChange={onUiFontChange}
+            />
+          </label>
         </section>
 
         <section
@@ -159,11 +201,11 @@ export function PreferencesView({
               <h3 id="preferences-workspace">Workspace</h3>
               <p>Keep navigation visible or give the canvas more room.</p>
             </div>
-            <PanelLeft size={17} aria-hidden="true" />
+            <PanelLeft size={16} aria-hidden="true" />
           </div>
           <ToggleRow
             className="preferences-toggle-row"
-            icon={<PanelLeft size={15} />}
+            icon={<PanelLeft size={16} />}
             title="Persistent sidebar"
             description={compactLayout
               ? sidebarCollapsed ? "Icon rail on wider windows" : "Expanded on wider windows"
@@ -171,6 +213,133 @@ export function PreferencesView({
             pressed={!sidebarCollapsed}
             onClick={onToggleSidebar}
           />
+          <ToggleRow
+            className="preferences-toggle-row"
+            icon={<Sparkle size={16} />}
+            title="Keep running in system tray"
+            description="Closing the main window hides Fern to the tray so the Local AI Server and loaded models stay warm."
+            pressed={keepInTray}
+            onClick={() => {
+              const next = !keepInTray;
+              setKeepInTray(next);
+              void window.studio.setTrayPreference?.(next).then((saved) => setKeepInTray(Boolean(saved))).catch(() => {});
+            }}
+          />
+          <div className="preferences-action-rows">
+            {window.studio.toggleQuickChat ? (
+              <div className="preferences-action-row">
+                <div className="preferences-action-copy">
+                  <strong>Quick-Chat Spotlight</strong>
+                  <small>Summon a floating local prompt bar from anywhere using <span className="kbd">{window.studio.platform === "darwin" ? "Cmd Shift Space" : "Ctrl Shift Space"}</span>.</small>
+                </div>
+                <Button variant="secondary" onClick={() => void window.studio.toggleQuickChat?.()}>
+                  <Sparkle size={14} aria-hidden="true" />
+                  Launch
+                </Button>
+              </div>
+            ) : null}
+            {typeof Notification !== "undefined" ? (
+              <div className="preferences-action-row">
+                <div className="preferences-action-copy">
+                  <strong>Background completion alerts</strong>
+                  <small>Notify when long local Image, Speech, or Video renders finish while Fern is minimized.</small>
+                </div>
+                <Button
+                  variant="secondary"
+                  disabled={notificationPermission === "granted"}
+                  onClick={() => {
+                    void Notification.requestPermission()
+                      .then((perm) => setNotificationPermission(perm))
+                      .catch(() => {});
+                  }}
+                >
+                  {notificationPermission === "granted" ? "Enabled" : "Allow notifications"}
+                </Button>
+              </div>
+            ) : null}
+            <div className="preferences-action-row">
+              <div className="preferences-action-copy">
+                <strong>Local Voice Dictation (Whisper CPU)</strong>
+                <small>
+                  {sttStatus?.installing
+                    ? sttStatus.installPhase ?? "Installing local Whisper runtime…"
+                    : sttStatus?.ready
+                      ? `Ready (${sttStatus.engine}) — runs on CPU int8 with 0 GB GPU VRAM.`
+                      : sttStatus?.installError
+                        ? sttStatus.installError
+                        : "1-click install for faster-whisper (CPU int8, zero VRAM) to power Push-to-Talk & Voice Mode."}
+                </small>
+              </div>
+              <Button
+                variant="secondary"
+                disabled={Boolean(sttStatus?.ready || sttStatus?.installing)}
+                onClick={() => {
+                  void installLocalWhisper()
+                    .then((s) => setSttStatus(s))
+                    .catch(() => {});
+                }}
+              >
+                {sttStatus?.ready
+                  ? "Installed"
+                  : sttStatus?.installing
+                    ? "Installing…"
+                    : "Install Whisper"}
+              </Button>
+            </div>
+            {window.studio.checkForUpdates ? (
+              <div className="preferences-action-row">
+                <div className="preferences-action-copy">
+                  <strong>Software updates</strong>
+                  <small>
+                    {(() => {
+                      const appVer =
+                        typeof window.studio.appVersion === "string" && window.studio.appVersion.trim()
+                          ? window.studio.appVersion.trim()
+                          : "0.1.49";
+                      return updateState.message ??
+                        (updateState.status === "downloaded"
+                          ? `Fern v${updateState.version} is ready to install.`
+                          : updateState.status === "up-to-date"
+                            ? `You are running the latest version (v${updateState.version ?? appVer}).`
+                            : `Current version v${appVer}.`);
+                    })()}
+                  </small>
+                </div>
+                {updateState.status === "downloaded" ? (
+                  <Button variant="primary" onClick={() => void window.studio.installUpdate?.()}>
+                    Restart to install
+                  </Button>
+                ) : (
+                <Button
+                  variant="secondary"
+                  disabled={updateState.status === "checking" || updateState.status === "downloading"}
+                  onClick={() => {
+                    setUpdateState({ status: "checking" });
+                    void window.studio
+                      .checkForUpdates?.()
+                      .then((res) => {
+                        if (res) setUpdateState(res);
+                        else setUpdateState({ status: "error", message: "Could not check for updates." });
+                      })
+                      .catch((err) => {
+                        setUpdateState({
+                          status: "error",
+                          message: err instanceof Error ? err.message : "Could not check for updates.",
+                        });
+                      });
+                  }}
+                >
+                    <RefreshCw size={14} aria-hidden="true" />
+                    {updateState.status === "checking"
+                      ? "Checking…"
+                      : updateState.status === "downloading"
+                        ? `${updateState.progress ?? 0}%`
+                        : "Check for updates"}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+          </div>
         </section>
 
         <section
@@ -182,7 +351,7 @@ export function PreferencesView({
               <h3 id="preferences-runtime">Compute</h3>
               <p>The compute choice applies to image, text, and audio generation. Image generation in chat requires a compatible {window.studio.platform === "darwin" ? "Apple" : "Intel"} GPU.</p>
             </div>
-            <Cpu size={17} aria-hidden="true" />
+            <Cpu size={16} aria-hidden="true" />
           </div>
           <label className="field preference-compute-device">
             <span>Generation device</span>
@@ -260,7 +429,7 @@ export function PreferencesView({
               <h3 id="preferences-shortcuts">Keyboard shortcuts</h3>
               <p>Navigate Fern and work in chats from the keyboard.</p>
             </div>
-            <Command size={17} aria-hidden="true" />
+            <Command size={16} aria-hidden="true" />
           </div>
           <div className="shortcut-list">
             {[...Object.values(shortcuts), chatModelShortcut, chatUndoShortcut].map((shortcut) => <div key={shortcut.label}>
@@ -270,7 +439,7 @@ export function PreferencesView({
             <div>
               <span>Generate image or speech</span>
               <span>
-                <span className="kbd">Ctrl</span>{" "}
+                <span className="kbd">{window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}</span>{" "}
                 <span className="kbd">Enter</span>
               </span>
             </div>

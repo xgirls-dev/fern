@@ -12,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
+import numpy  # noqa: F401  # Keep NumPy's C extension registered across patch.dict(sys.modules).
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 

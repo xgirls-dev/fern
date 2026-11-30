@@ -18,7 +18,7 @@ export function useVideo(ready: boolean, visible: boolean) {
   const needsHistory = useRef(false);
   const job = snapshot?.job;
   const jobId = job?.id;
-  const format = snapshot?.model.videoFormat;
+  const format = snapshot?.model?.videoFormat;
   const frames = selectedFrames !== undefined && format?.frameOptions.includes(selectedFrames)
     ? selectedFrames : format?.defaultFrames;
   const running = job?.status === "running" || job?.status === "stopping";

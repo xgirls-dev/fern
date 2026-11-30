@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
-export function publishWallpaperConnection(port: number, outputs: string): (() => void) | undefined {
+export function publishWallpaperConnection(port: number, outputs: string, token?: string): (() => void) | undefined {
   const runtimeDir = process.env.XDG_RUNTIME_DIR;
   if (process.platform !== "linux" || !runtimeDir || !isAbsolute(runtimeDir)) return;
 
@@ -11,7 +11,11 @@ export function publishWallpaperConnection(port: number, outputs: string): (() =
 
   const descriptor = join(runtimeDir, "fern-wallpapers.json");
   const temporary = join(runtimeDir, `fern-wallpapers-${randomUUID()}.tmp`);
-  writeFileSync(temporary, JSON.stringify({ port, pid: process.pid, outputs }), { flag: "wx", mode: 0o600 });
+  writeFileSync(
+    temporary,
+    JSON.stringify({ port, pid: process.pid, outputs, ...(token ? { token } : {}) }),
+    { flag: "wx", mode: 0o600 },
+  );
   try {
     renameSync(temporary, descriptor);
   } finally {

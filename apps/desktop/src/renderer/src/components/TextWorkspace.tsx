@@ -1,17 +1,17 @@
-import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
-import Plus from "lucide-react/dist/esm/icons/plus.mjs";
-import ArrowDown from "lucide-react/dist/esm/icons/arrow-down.mjs";
-import RotateCcw from "lucide-react/dist/esm/icons/rotate-ccw.mjs";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
-import ImageOff from "lucide-react/dist/esm/icons/image-off.mjs";
-import AudioLines from "lucide-react/dist/esm/icons/audio-lines.mjs";
-import ImagePlus from "lucide-react/dist/esm/icons/image-plus.mjs";
-import Copy from "lucide-react/dist/esm/icons/copy.mjs";
-import Columns2 from "lucide-react/dist/esm/icons/columns-2.mjs";
-import ArrowLeftRight from "lucide-react/dist/esm/icons/arrow-left-right.mjs";
-import Search from "lucide-react/dist/esm/icons/search.mjs";
-import GitBranch from "lucide-react/dist/esm/icons/git-branch.mjs";
-import Pencil from "lucide-react/dist/esm/icons/pencil.mjs";
+import { useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
+import { ArrowDownIcon as ArrowDown } from "@phosphor-icons/react/dist/csr/ArrowDown";
+import { ArrowCounterClockwiseIcon as RotateCcw } from "@phosphor-icons/react/dist/csr/ArrowCounterClockwise";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { ImageBrokenIcon as ImageOff } from "@phosphor-icons/react/dist/csr/ImageBroken";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { ColumnsIcon as Columns2 } from "@phosphor-icons/react/dist/csr/Columns";
+import { ArrowsLeftRightIcon as ArrowLeftRight } from "@phosphor-icons/react/dist/csr/ArrowsLeftRight";
+import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
+import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { isComposingKey } from "../lib/keyboard";
 import { chatUndoShortcut, matchesShortcut, shortcutAriaLabel, shortcutLabel } from "../lib/workspaceNavigation";
 import { MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
@@ -22,35 +22,45 @@ import { TextPromptVersions } from "./TextPromptVersions";
 import { TextReplyAnnouncement } from "./TextReplyAnnouncement";
 import { TEXT_TRANSCRIPT_WINDOW_THRESHOLD, TextTranscriptWindow, estimateTextRowHeight } from "./TextTranscriptWindow";
 import { TextFindBar } from "./TextFindBar";
-import { Button, IconButton, SegmentedControl, Select, Textarea } from "./ui/controls";
-import { Slider } from "./ui/Slider";
-import { NumberField } from "./ui/NumberField";
-import { Disclosure } from "./ui/Disclosure";
+import { Button, IconButton, Select } from "./ui/controls";
+import { ComposerEditor, ComposerPopoverList, ComposerSurface } from "./ui/Composer";
 import { InlineNotice } from "./ui/InlineNotice";
 import { ProgressLabel } from "./ui/ProgressLabel";
 import { Tooltip, TooltipIconButton } from "./ui/Tooltip";
 import { WorkspaceThreadTitle } from "./WorkspaceThreadTitle";
-import { ImageBatchField, ImageCanvasFields, ImageSamplingFields } from "./ImageGenerationFields";
-import { ImageStyleFields } from "./ImageStyleFields";
-import { ChatPresets } from "./ChatPresets";
-import { ImageLoraFields } from "./ImageLoraFields";
-import { ChatImageReferenceFields } from "./ChatImageReferenceFields";
 import { ChatDocumentAttachments } from "./ChatDocuments";
+import { ArtifactDrawer, type ChatArtifact } from "./ArtifactDrawer";
+import { PersonaDialog } from "./PersonaDialog";
+import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
+import { TextSettingsInspector } from "./TextSettingsInspector";
+import { loadChatPersonas } from "../lib/chatPersonas";
 
-import X from "lucide-react/dist/esm/icons/x.mjs";
-import Settings2 from "lucide-react/dist/esm/icons/settings-2.mjs";
-import LoaderCircle from "lucide-react/dist/esm/icons/loader-circle.mjs";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
+import { SlidersHorizontalIcon as Settings2 } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { CircleNotchIcon as LoaderCircle } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useTextScroll } from "../hooks/useTextScroll";
 import { useTextDraftField } from "../hooks/useTextDraftField";
-import { getApiBaseUrl, resolveAssetUrl, subscribeToApiBaseUrl } from "../lib/api";
+import {
+  fetchMcpServers,
+  fetchUrlMarkdown,
+  getApiBaseUrl,
+  listProjectFiles,
+  readProjectFile,
+  resolveAssetUrl,
+  searchWebLocal,
+  subscribeToApiBaseUrl,
+  type McpServerSummary,
+  type ProjectWorkspaceFile,
+} from "../lib/api";
+import { useVoiceDictation } from "../hooks/useVoiceDictation";
+import { useVoiceMode } from "../hooks/useVoiceMode";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import { notify } from "../lib/notifications";
 import { canContinueTextReply, countTextPromptCharacters, findChatImage, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
-import { chatImageErrors, chatImageSettings, MAX_IMAGE_PROMPT_SUFFIX, type ChatImageSettings } from "../lib/chatImageSettings";
-import { maxReferenceImages, supportsImageLoras } from "../lib/imageModels";
-import { chatTokenLimits, ggufLoadOptions, isTextModelInstalling, KV_CACHE_TYPES, type ChatPane, type GgufLoadOptions, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
+import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
+import { chatTokenLimits, ggufLoadOptions, isTextModelInstalling, type ChatPane, type GgufLoadOptions, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
 import type { SetupTask } from "../lib/modelSetup";
 import type { ImageRecord } from "../lib/types";
 
@@ -78,52 +88,6 @@ interface StoredTranscript {
   messages: readonly TextMessage[];
   display: readonly TextMessage[];
   rows: TranscriptRow[];
-}
-
-function TokenField({ label, value, min, max, disabled, help, inputRef, onChange }: {
-  label: string; value: number; min: number; max: number; disabled: boolean; help?: string;
-  inputRef?: Ref<HTMLInputElement>;
-  onChange: (number: number) => void;
-}) {
-  return <NumberField label={label} value={value} min={min} max={max} integer disabled={disabled} help={help} inputRef={inputRef}
-    invalidHelp={`Use a whole number from ${min.toLocaleString()} to ${max.toLocaleString()}.`}
-    onChange={(next) => { if (next !== undefined) onChange(next); }} />;
-}
-
-const samplerNumberFields = [
-  { key: "topK", label: "Top K", min: 0, max: 2_147_483_647, step: 1, placeholder: "Model default" },
-  { key: "minP", label: "Min P", min: 0, max: 0.999999, step: 0.001, placeholder: "Model default" },
-  { key: "repeatPenalty", label: "Repetition penalty", min: 0.001, max: 3.402823466e38, step: 0.01, placeholder: "Model default" },
-  { key: "fixedSeed", label: "Text seed", min: 0, max: 2_147_483_647, step: 1, placeholder: "Random each response" },
-] as const;
-
-function SamplingNumberField({ field, value, disabled, onChange, compact = false }: {
-  field: { label: string; min: number; max: number; step: number; placeholder: string };
-  value?: number;
-  disabled: boolean;
-  compact?: boolean;
-  onChange: (number?: number) => void;
-}) {
-  return <NumberField label={field.label} value={value} min={field.min} max={field.max} integer={field.step === 1}
-    optional={!compact} hideLabel={compact} disabled={disabled} placeholder={field.placeholder} onChange={onChange} />;
-}
-
-function SamplingRangeField({ label, help, min, max, value, disabled, onChange }: {
-  label: string; help: string; min: number; max: number; value: number; disabled: boolean;
-  onChange: (value: number) => void;
-}) {
-  const id = useId();
-  const step = 0.01;
-  return <div className="field text-range-field">
-    <label htmlFor={id}>{label}</label>
-    <small className="text-setting-help" id={id + "-help"}>{help}</small>
-    <div className="text-range-control">
-      <Slider id={id} min={min} max={max} step={step} value={value} disabled={disabled} aria-describedby={id + "-help"}
-        onChange={onChange} />
-      <SamplingNumberField compact field={{ label: label + " value", min, max, step, placeholder: "" }}
-        value={value} disabled={disabled} onChange={(next) => { if (next !== undefined) onChange(next); }} />
-    </div>
-  </div>;
 }
 
 interface ModelReadiness {
@@ -170,7 +134,7 @@ function ChatImage({ image, ordinal, checked, checkStatus, onOpen, onRetryCheck,
   } as CSSProperties : undefined;
   return <figure className="text-generated-artifact">
     {!source ? <div className="text-generated-unavailable" role="status">Opening saved image…</div> : failed ? <div className="text-generated-unavailable">
-      <ImageOff size={18} aria-hidden="true" />
+      <ImageOff size={16} aria-hidden="true" />
       <span role="status">Image unavailable. The file may have been moved or deleted.</span>
       <Button variant="secondary" onClick={() => setRevision((value) => value + 1)}>Retry preview</Button>
     </div> : <button type="button" className="text-generated-image" aria-label={`Review image ${ordinal}: ${subject}`} onClick={onOpen}>
@@ -197,6 +161,7 @@ function ChatImage({ image, ordinal, checked, checkStatus, onOpen, onRetryCheck,
 }
 
 export interface TextWorkspaceProps {
+  active?: boolean;
   studio: TextStudio;
   thread: TextThread;
   pane: ChatPane;
@@ -222,12 +187,13 @@ export interface TextWorkspaceProps {
   onCreateImage: () => void;
   onCreateSpeech: () => void;
   onOpenCompute: () => void;
+  onOpenDeveloper?: () => void;
 }
 
-export function TextWorkspace({ studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
+export function TextWorkspace({ active = true, studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
   sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, focusRequested, onFocusRequestHandled,
   findRequest, onFindRequestHandled, imageGpuAvailable,
-  onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute }: TextWorkspaceProps) {
+  onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper }: TextWorkspaceProps) {
   const { status, statusError, actionError, busy } = studio;
   const { refreshModels } = studio;
   const { id: threadId, messages, draftImage, draftContextImage: draftContextName } = activeThread;
@@ -239,6 +205,69 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const pendingReplyOutput = studio.pendingReplyOutput(activeThread);
   const documents = activeThread.documents ?? [];
   const [panel, setPanel] = useState<"settings" | "image" | null>(null);
+  const [activeArtifact, setActiveArtifact] = useState<ChatArtifact | null>(null);
+  const [projectSettingsFolderId, setProjectSettingsFolderId] = useState<string | null>(null);
+  const [personaDialogOpen, setPersonaDialogOpen] = useState(false);
+  const [personaVersion, setPersonaVersion] = useState(0);
+  const [workspaceFiles, setWorkspaceFiles] = useState<ProjectWorkspaceFile[]>([]);
+  const activeFolder = activeThread.folderId
+    ? studio.folders.find((item) => item.id === activeThread.folderId)
+    : undefined;
+  const projectSettingsFolder = projectSettingsFolderId
+    ? studio.folders.find((item) => item.id === projectSettingsFolderId)
+    : undefined;
+  useEffect(() => {
+    if (pane !== "primary") return;
+    const win = window as unknown as { __fernPendingProjectSettingsFolderId?: string | null };
+    if (win.__fernPendingProjectSettingsFolderId) {
+      setProjectSettingsFolderId(win.__fernPendingProjectSettingsFolderId);
+      win.__fernPendingProjectSettingsFolderId = null;
+    }
+    const onOpenProjectSettings = (event: Event) => {
+      const folderId = (event as CustomEvent<{ folderId?: string }>).detail?.folderId;
+      if (folderId) {
+        win.__fernPendingProjectSettingsFolderId = null;
+        setProjectSettingsFolderId(folderId);
+      }
+    };
+    window.addEventListener("fern-open-project-settings", onOpenProjectSettings);
+    return () => window.removeEventListener("fern-open-project-settings", onOpenProjectSettings);
+  }, [pane]);
+  const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
+  useEffect(() => {
+    if (!active) return;
+    let alive = true;
+    void fetchMcpServers()
+      .then((res) => {
+        if (alive && Array.isArray(res?.servers)) setMcpServers(res.servers);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [active]);
+  const [queuedPrompt, setQueuedPrompt] = useState<{ threadId: string; text: string } | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const streamTimingRef = useRef<{ jobId: string | null; startedAt: number; firstTokenAt: number | null }>({
+    jobId: null,
+    startedAt: 0,
+    firstTokenAt: null,
+  });
+  useEffect(() => {
+    if (!focused) return;
+    const onOpenArtifact = (event: Event) => {
+      const detail = (event as CustomEvent<ChatArtifact>).detail;
+      if (!detail?.source) return;
+      setPanel(null);
+      setActiveArtifact(detail);
+    };
+    window.addEventListener("fern-open-artifact", onOpenArtifact);
+    return () => window.removeEventListener("fern-open-artifact", onOpenArtifact);
+  }, [focused]);
+  useEffect(() => {
+    setActiveArtifact(null);
+  }, [activeThread.id]);
   useEffect(() => { if (panel === "settings") void refreshModels(); }, [panel, refreshModels]);
   const inspectorOpen = panel !== null;
   const openModels = useCallback(() => {
@@ -397,7 +426,6 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const draftTooLong = (draftCharacters ?? 0) > TEXT_MESSAGE_CHARACTER_LIMIT;
   const revisionTooLong = useMemo(() => hasPromptLimit && textPromptExceedsLimit(promptEdit?.content ?? ""),
     [hasPromptLimit, promptEdit?.content]);
-  const canSend = studio.attachmentReady && !busy && !attachingImage && modelAvailable && !runtimeIssue && !incompatibleImages && !draftTooLong && (!!activeThread.draft.trim() || hasDraftImage);
   const canAttach = studio.attachmentReady && !attachingImage && !activeThread.draftContextImage;
   const canAttachDocuments = studio.attachmentReady && !busy && documents.length < MAX_CHAT_DOCUMENTS;
   useEffect(() => { dragDepth.current = 0; setFileOver(false); }, [activeThread.id]);
@@ -444,6 +472,7 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const replyReasoning = pendingReplyOutput?.reasoning ?? liveJob?.partialReasoning;
   const replyImages = liveJob?.images ?? pendingReplyOutput?.generatedImages;
   const replyImage = liveJob?.image ?? replyImages?.[0] ?? pendingReplyOutput?.generatedImage;
+  const replyToolEvents = liveJob?.toolEvents ?? pendingReplyOutput?.toolEvents;
   useEffect(() => { setDeleteTarget(null); }, [activeThread.id, responseHere]);
   const runningThread = status.job.status === "running" && !loadingJob ? studio.threads.find((thread) => thread.id === status.job.threadId) : undefined;
   const otherResponseThread = responseHere ? undefined : runningThread ?? studio.threads.find((thread) => thread.pendingJobId);
@@ -528,13 +557,14 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const replyStartedAt = (liveJob?.startedAt ?? 0) * 1000;
   const replyModelName = models.find((model) => model.id === liveJob?.modelId)?.name ?? selected?.name;
   const streamingMessage = useMemo<TextMessage | null>(() => streamId ? {
-    id: streamId, role: "assistant", createdAt: replyStartedAt,
+    id: streamId, jobId: displayJobId ?? undefined, role: "assistant", createdAt: replyStartedAt,
     modelName: replyModelName,
     content: replyContent,
     reasoning: replyReasoning,
+    toolEvents: replyToolEvents,
     generatedImage: replyImage,
     generatedImages: replyImages,
-  } : null, [replyContent, replyImage, replyImages, replyModelName, replyReasoning, replyStartedAt, streamId]);
+  } : null, [displayJobId, replyContent, replyImage, replyImages, replyModelName, replyReasoning, replyStartedAt, replyToolEvents, streamId]);
   const foundMessageId = activeMatch?.savedPromptId ? undefined : activeMatch?.messageId;
   const foundVersionId = foundMessageId ? activeMatch?.versionId : undefined;
   const displayMessages = useMemo(() => {
@@ -676,12 +706,130 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
     requestRecoveryFocus((request) => request + 1);
   }, []);
 
+  const [fetchingUrl, setFetchingUrl] = useState(false);
+  const [searchingWeb, setSearchingWeb] = useState(false);
+  const canSend = studio.attachmentReady && !busy && !attachingImage && !searchingWeb && modelAvailable && !runtimeIssue && !incompatibleImages && !draftTooLong && (!!activeThread.draft.trim() || hasDraftImage);
+  const voiceMode = useVoiceMode();
+  const voice = useVoiceDictation(useCallback((spoken: string) => {
+    if (voiceMode.enabled && !busy && modelAvailable && !runtimeIssue) {
+      jumpToLatest();
+      void studio.send(activeThread.id, spoken);
+      return;
+    }
+    const existing = activeThread.draft;
+    const sep = existing && !/\s$/.test(existing) ? " " : "";
+    studio.updateThread(activeThread.id, { draft: `${existing}${sep}${spoken}` });
+    inputRef.current?.focus({ preventScroll: true });
+  }, [activeThread.draft, activeThread.id, busy, jumpToLatest, modelAvailable, runtimeIssue, studio, voiceMode.enabled]));
+
+  // Stop active TTS / mic when Chat workspace is hidden, and prevent thread switches from speaking historical replies.
+  useEffect(() => {
+    if (!active) {
+      voiceMode.stopSpeaking();
+      voice.stop();
+    }
+  }, [active, voice, voiceMode]);
+
+  useEffect(() => {
+    voiceMode.markSpoken(lastMessage?.id ?? null);
+    voiceMode.stopSpeaking();
+  }, [activeThread.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Speak settled assistant replies aloud and auto-listen for the next turn when Voice Mode is enabled.
+  useEffect(() => {
+    if (!active || !voiceMode.enabled || busy || runningHere) return;
+    if (lastMessage?.role === "assistant" && lastMessage.status === "complete" && lastMessage.content.trim()) {
+      voiceMode.speakReply(lastMessage.id, lastMessage.content, () => {
+        if (active && voiceMode.enabled && !voice.recording && !voice.transcribing) {
+          void voice.start();
+        }
+      });
+    }
+  }, [active, busy, lastMessage, runningHere, voice, voiceMode]);
+
+  const toggleVoiceMode = useCallback(() => {
+    voiceMode.toggle(lastMessage?.id ?? null);
+  }, [lastMessage?.id, voiceMode]);
+
+  useEffect(() => {
+    if (!focused) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m") {
+        event.preventDefault();
+        voice.toggle();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [focused, voice]);
+
+  const detectedDraftUrl = useMemo(() => {
+    const match = activeThread.draft.match(/https?:\/\/[^\s<>)"']+/i);
+    if (!match) return null;
+    try {
+      const parsed = new URL(match[0]);
+      return { url: parsed.href, host: parsed.hostname };
+    } catch {
+      return null;
+    }
+  }, [activeThread.draft]);
+
+  const attachFetchedUrl = async (url: string, host: string) => {
+    if (fetchingUrl || busy) return;
+    setFetchingUrl(true);
+    try {
+      const res = await fetchUrlMarkdown(url);
+      const safeName = `${host.replace(/[^a-z0-9.-]+/gi, "_")}.md`;
+      const header = `# ${res.title}\nSource: ${res.url}\n\n`;
+      const file = new File([`${header}${res.markdown}`], safeName, { type: "text/markdown" });
+      const attached = await studio.attachDocuments(threadId, [file]);
+      if (attached) {
+        notify(`Fetched ${res.title} (${res.chars.toLocaleString()} chars) as context.`);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not fetch URL.", "error");
+    } finally {
+      setFetchingUrl(false);
+    }
+  };
+
   const submit = () => {
-    if (!canSend) return;
+    if (!canSend || searchingWeb) return;
+    const rawDraft = activeThread.draft;
     jumpToLatest();
     inputRef.current?.focus({ preventScroll: true });
-    void studio.send(activeThread.id, activeThread.draft);
+    if (activeThread.webGrounding && rawDraft.trim()) {
+      setSearchingWeb(true);
+      void searchWebLocal(rawDraft.trim(), 5)
+        .then((res) => {
+          if (res.results?.length) {
+            const cites = res.results
+              .map((item, idx) => `[${idx + 1}] ${item.title} (${item.url})\n${item.snippet}`)
+              .join("\n\n");
+            const webContext = `Web search context (cite sources inline as [1], [2], etc. when relevant):\n${cites}`;
+            void studio.send(activeThread.id, rawDraft, undefined, { webSources: res.results, webContext });
+          } else {
+            void studio.send(activeThread.id, rawDraft);
+          }
+        })
+        .catch(() => {
+          notify("Web search unavailable — sending locally without web context.", "info");
+          void studio.send(activeThread.id, rawDraft);
+        })
+        .finally(() => setSearchingWeb(false));
+      return;
+    }
+    void studio.send(activeThread.id, rawDraft);
   };
+
+  const activeQueued = queuedPrompt?.threadId === activeThread.id ? queuedPrompt : null;
+  useEffect(() => {
+    if (!activeQueued || busy || responseHere || !studio.attachmentReady || !modelAvailable || !!runtimeIssue) return;
+    const nextText = activeQueued.text;
+    setQueuedPrompt(null);
+    jumpToLatest();
+    void studio.send(activeThread.id, nextText);
+  }, [activeQueued, activeThread.id, busy, jumpToLatest, modelAvailable, responseHere, runtimeIssue, studio]);
 
   const stageAttachment = useCallback((files: File[]) => {
     if (!files.length) return;
@@ -701,14 +849,39 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const retry = useCallback(() => {
     jumpToLatest();
     inputRef.current?.focus({ preventScroll: true });
+    if (activeThread.webGrounding) {
+      const lastUserMsg = [...activeThread.messages].reverse().find((m) => m.role === "user" && m.content.trim());
+      if (lastUserMsg) {
+        setSearchingWeb(true);
+        void searchWebLocal(lastUserMsg.content.trim(), 5)
+          .then((res) => {
+            if (res.results?.length) {
+              const cites = res.results
+                .map((item, idx) => `[${idx + 1}] ${item.title} (${item.url})\n${item.snippet}`)
+                .join("\n\n");
+              const webContext = `Web search context (cite sources inline as [1], [2], etc. when relevant):\n${cites}`;
+              void studio.retry(activeThread.id, { webSources: res.results, webContext });
+            } else {
+              void studio.retry(activeThread.id);
+            }
+          })
+          .catch(() => {
+            notify("Web search unavailable — retrying locally without web context.", "info");
+            void studio.retry(activeThread.id);
+          })
+          .finally(() => setSearchingWeb(false));
+        return;
+      }
+    }
     void studio.retry(activeThread.id);
-  }, [activeThread.id, inputRef, jumpToLatest, studio.retry]);
+  }, [activeThread.id, activeThread.messages, activeThread.webGrounding, inputRef, jumpToLatest, studio]);
   const continueReply = useCallback((id: string) => {
     jumpToLatest();
     inputRef.current?.focus({ preventScroll: true });
     void studio.continueReply(activeThread.id, id);
   }, [activeThread.id, inputRef, jumpToLatest, studio.continueReply]);
   const stopFromComposer = useCallback(() => {
+    setQueuedPrompt((current) => (current?.threadId === threadId ? null : current));
     inputRef.current?.focus({ preventScroll: true });
     studio.stop(threadId);
   }, [inputRef, studio.stop, threadId]);
@@ -833,6 +1006,207 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
   const draftContextImage = imageCollection.find((image) => image.name === activeThread.draftContextImage) ?? (draftArtifact && chatImageRecord(draftArtifact, 0));
   const latestContext = useMemo(() => [...messages].reverse().find((message) => message.status === "complete")?.metrics?.context, [messages]);
   const tokenLimits = chatTokenLimits(activeThread, selected);
+  const latestMetrics = useMemo(() => [...messages].reverse().find((message) => message.status === "complete")?.metrics, [messages]);
+  const estimatedContextTokens = useMemo(() => {
+    let chars = activeThread.systemPrompt.length + activeThread.draft.length;
+    for (const msg of messages) {
+      chars += msg.content.length + (msg.reasoning?.length ?? 0) + 16;
+    }
+    const heuristic = Math.ceil(chars / 4);
+    const measured = (latestMetrics?.inputTokens ?? 0) + (latestMetrics?.outputTokens ?? 0);
+    if (measured > 0) {
+      return Math.max(measured + Math.ceil(activeThread.draft.length / 4), heuristic);
+    }
+    return heuristic;
+  }, [activeThread.draft.length, activeThread.systemPrompt.length, latestMetrics?.inputTokens, latestMetrics?.outputTokens, messages]);
+  const contextUsagePct = tokenLimits.contextSize > 0
+    ? Math.min(100, Math.round((estimatedContextTokens / tokenLimits.contextSize) * 100))
+    : 0;
+  const contextLevel = contextUsagePct >= 90 ? "high" : contextUsagePct >= 75 ? "warn" : "normal";
+  const formatCompactTokens = (count: number) => (count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count));
+
+  const slashMatch = useMemo(() => {
+    if (busy || slashDismissed || !activeThread.draft.startsWith("/") || /\s/.test(activeThread.draft)) return null;
+    return activeThread.draft.slice(1).toLowerCase();
+  }, [activeThread.draft, busy, slashDismissed]);
+  const slashCommands = useMemo(() => {
+    if (slashMatch === null) return [];
+    const all = [
+      ...(selected?.supportsReasoning ? [
+        { name: "/reasoning", description: "Switch response mode to Reasoning", run: () => { changeMode("reasoning"); notify("Switched to Reasoning mode."); } },
+        { name: "/instant", description: "Switch response mode to Instant", run: () => { changeMode("instant"); notify("Switched to Instant mode."); } },
+      ] : []),
+      { name: "/models", description: "Open Text Model Library & Hugging Face discovery", run: () => window.dispatchEvent(new CustomEvent("fern-models", { detail: "text" })) },
+      { name: "/developer", description: "Open Local AI Server, telemetry & MCP tools", run: () => window.dispatchEvent(new CustomEvent("fern-developer")) },
+      ...(messages.length ? [
+        { name: "/export", description: "Copy chat transcript as Markdown", run: () => void studio.exportTranscript(activeThread.id, "clipboard") },
+      ] : []),
+      ...(status.supportsModelUnload && residentModel ? [
+        { name: "/unload", description: "Unload resident model from memory", run: () => void studio.unloadModel(residentModel.modelId, activeThread.id) },
+      ] : []),
+      { name: "/new", description: "Start a new chat thread", run: () => onNewChat() },
+      { name: "/clear", description: "Clear the current message draft", run: () => {} },
+      { name: "/persona:manage", description: "Create, apply, or delete custom chat personas", run: () => setPersonaDialogOpen(true) },
+      ...loadChatPersonas().map((persona) => ({
+        name: `/persona:${persona.slug}`,
+        description: `${persona.name} — ${persona.description}`,
+        run: () => {
+          studio.updateThread(activeThread.id, { systemPrompt: persona.systemPrompt });
+          notify(`Applied "${persona.name}" persona to this chat.`);
+        },
+      })),
+    ];
+    return all.filter((cmd) => cmd.name.slice(1).includes(slashMatch));
+  }, [activeThread.id, changeMode, messages.length, onNewChat, personaVersion, residentModel, selected?.supportsReasoning, slashMatch, status.supportsModelUnload, studio]);
+  useEffect(() => {
+    setSlashDismissed(false);
+    setMentionDismissed(false);
+  }, [activeThread.draft, activeThread.id]);
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashMatch]);
+  const runSlashCommand = useCallback((cmd: { name: string; run: () => void }) => {
+    studio.updateThread(activeThread.id, { draft: "" });
+    cmd.run();
+    inputRef.current?.focus({ preventScroll: true });
+  }, [activeThread.id, inputRef, studio]);
+
+  // Live streaming telemetry (TTFT + approximate tok/s) for active generation
+  const liveStreamChars = (replyContent?.length ?? 0) + (replyReasoning?.length ?? 0);
+  if (runningHere && displayJobId) {
+    if (streamTimingRef.current.jobId !== displayJobId) {
+      streamTimingRef.current = { jobId: displayJobId, startedAt: performance.now(), firstTokenAt: null };
+    }
+    if (liveStreamChars > 0 && streamTimingRef.current.firstTokenAt === null) {
+      streamTimingRef.current.firstTokenAt = performance.now();
+    }
+  } else if (streamTimingRef.current.jobId !== null) {
+    streamTimingRef.current = { jobId: null, startedAt: 0, firstTokenAt: null };
+  }
+  const liveTelemetry = useMemo(() => {
+    if (!runningHere || !displayJobId || liveStreamChars <= 0) return null;
+    const timing = streamTimingRef.current;
+    if (!timing.firstTokenAt) return null;
+    const ttftSec = Math.max(0.01, (timing.firstTokenAt - timing.startedAt) / 1000);
+    const decodeSec = Math.max(0.05, (performance.now() - timing.firstTokenAt) / 1000);
+    const approxTokens = Math.max(1, Math.round(liveStreamChars / 4));
+    const tps = approxTokens / decodeSec;
+    return {
+      ttft: ttftSec < 10 ? `${ttftSec.toFixed(2)}s` : `${ttftSec.toFixed(1)}s`,
+      tps: tps.toFixed(1),
+      tokens: approxTokens,
+    };
+  }, [displayJobId, liveStreamChars, runningHere]);
+
+  // @ mentions popover for attached documents, project workspace files & installed models
+  const mentionMatch = useMemo(() => {
+    if (busy || mentionDismissed || slashMatch !== null) return null;
+    const match = activeThread.draft.match(/(?:^|\s)@([^\s@]{0,32})$/);
+    if (!match) return null;
+    return { query: match[1].toLowerCase(), tokenLength: match[1].length + 1 };
+  }, [activeThread.draft, busy, mentionDismissed, slashMatch]);
+  useEffect(() => {
+    const root = activeFolder?.workspacePath?.trim();
+    if (!mentionMatch || !root) {
+      setWorkspaceFiles([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void listProjectFiles(root, mentionMatch.query, 10)
+        .then((res) => {
+          if (!cancelled && Array.isArray(res?.files)) setWorkspaceFiles(res.files);
+        })
+        .catch(() => {
+          if (!cancelled) setWorkspaceFiles([]);
+        });
+    }, 100);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeFolder?.workspacePath, mentionMatch]);
+  const mentionItems = useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = mentionMatch.query;
+    const items: Array<{ key: string; kind: "doc" | "file" | "model"; label: string; detail: string; apply: () => void }> = [];
+    for (const doc of documents) {
+      if (!q || doc.name.toLowerCase().includes(q)) {
+        items.push({
+          key: `doc:${doc.id}`,
+          kind: "doc",
+          label: `@${doc.name}`,
+          detail: "Attached document",
+          apply: () => {
+            const prefix = activeThread.draft.slice(0, activeThread.draft.length - mentionMatch.tokenLength);
+            studio.updateThread(activeThread.id, { draft: `${prefix}"${doc.name}" ` });
+            inputRef.current?.focus({ preventScroll: true });
+          },
+        });
+      }
+    }
+    const workspaceRoot = activeFolder?.workspacePath?.trim();
+    if (workspaceRoot) {
+      for (const wf of workspaceFiles) {
+        items.push({
+          key: `file:${wf.path}`,
+          kind: "file",
+          label: `@${wf.path}`,
+          detail: "Project file · attach",
+          apply: () => {
+            const prefix = activeThread.draft.slice(0, activeThread.draft.length - mentionMatch.tokenLength);
+            inputRef.current?.focus({ preventScroll: true });
+            void readProjectFile(workspaceRoot, wf.path)
+              .then(async (res) => {
+                const ext = res.name.includes(".") ? res.name.split(".").pop()?.toLowerCase() ?? "" : "";
+                const alreadySupported = ext === "md" || ext === "txt";
+                const safeName = alreadySupported
+                  ? res.name
+                  : `${res.path.replace(/[\\/]+/g, "__")}.md`;
+                const truncatedNote = res.truncated ? "\n\n_(Truncated to 120 KB limit.)_" : "";
+                const body = alreadySupported
+                  ? `${res.content}${truncatedNote}`
+                  : `# ${res.path}\n\n\`\`\`${ext}\n${res.content}\n\`\`\`${truncatedNote}\n`;
+                const file = new File([body], safeName, { type: "text/markdown" });
+                const attached = await studio.attachDocuments(threadId, [file]);
+                if (attached) {
+                  studio.updateThread(activeThread.id, { draft: `${prefix}"${wf.path}" ` });
+                  notify(
+                    res.truncated
+                      ? `Attached ${res.path} (truncated to 120 KB) from project workspace.`
+                      : `Attached ${res.path} from project workspace.`,
+                  );
+                }
+              })
+              .catch((err) => {
+                notify(err instanceof Error ? err.message : `Could not read ${wf.path}.`, "error");
+              });
+          },
+        });
+      }
+    }
+    for (const m of installedModels) {
+      if (!q || m.name.toLowerCase().includes(q)) {
+        items.push({
+          key: `model:${m.id}`,
+          kind: "model",
+          label: `@${m.name}`,
+          detail: m.id === selectedModel ? "Active model" : "Switch chat model",
+          apply: () => {
+            const prefix = activeThread.draft.slice(0, activeThread.draft.length - mentionMatch.tokenLength);
+            studio.updateThread(activeThread.id, { draft: prefix });
+            changeModel(m.id);
+            notify(`Switched chat model to ${m.name}.`);
+            inputRef.current?.focus({ preventScroll: true });
+          },
+        });
+      }
+    }
+    return items.slice(0, 10);
+  }, [activeFolder?.workspacePath, activeThread.draft, activeThread.id, changeModel, documents, inputRef, installedModels, mentionMatch, selectedModel, stageDocuments, studio, workspaceFiles]);
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionMatch?.query]);
   const canReduceContext = selected?.format === "gguf" && tokenLimits.contextSize > tokenLimits.contextMinimum;
   const loadOptions = ggufLoadOptions(activeThread.loadOptions, tokenLimits.contextSize);
   const loadedModel = !statusError && residentModel?.modelId === selected?.id ? residentModel : undefined;
@@ -1031,6 +1405,18 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
             sidebarCollapsed={sidebarCollapsed && !split}
             onOpen={split ? undefined : onOpenThreadSearch}
           />
+          {activeFolder && (
+            <Tooltip content={`Configure project "${activeFolder.name}" (system prompt, default model, MCP tools)`} side="bottom">
+              <Button
+                variant="ghost"
+                className="text-branch-source"
+                aria-label={`Project settings for ${activeFolder.name}`}
+                onClick={() => setProjectSettingsFolderId(activeFolder.id)}
+              >
+                <span>{activeFolder.name}{activeFolder.systemPrompt || activeFolder.mcpServerNames?.length ? " · Project" : ""}</span>
+              </Button>
+            </Tooltip>
+          )}
           {sourceChat && <Tooltip content={`Open original chat · ${sourceChat.title}`} side="bottom"><Button variant="ghost" className="text-branch-source" aria-label="Open original chat" onClick={() => {
             focusBranchId.current = sourceChat.id;
             studio.selectThread(sourceChat.id);
@@ -1038,7 +1424,7 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
         </div>
         <div className="text-header-actions">
           {activeThread.messages.length > 0 && <TooltipIconButton tooltip="Duplicate chat" tooltipSide="bottom" aria-label="Duplicate chat" disabled={busy}
-            onClick={() => { studio.copyThread(activeThread.id); }}><Copy size={15} aria-hidden="true" /></TooltipIconButton>}
+            onClick={() => { studio.copyThread(activeThread.id); }}><Copy size={16} aria-hidden="true" /></TooltipIconButton>}
           {!!activeThread.versions?.length && <Select className="chat-version-select" aria-label="Conversation versions"
             value={null} placeholder="Versions" disabled={busy}
             options={activeThread.versions.map(({ id, label }) => ({ value: id, label }))}
@@ -1048,7 +1434,7 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
             }} />}
           <Tooltip content={split ? "Choose another chat for this pane" : "Open split chat"} side="bottom">
             <IconButton aria-label={split ? "Choose another chat for this pane" : "Open split chat"} onClick={onChooseChat}>
-              {split ? <ArrowLeftRight size={15} aria-hidden="true" /> : <Columns2 size={15} aria-hidden="true" />}
+              {split ? <ArrowLeftRight size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
             </IconButton>
           </Tooltip>
           {promptEdit && windowed && <TooltipIconButton aria-label="Resume prompt edit" tooltip="Resume prompt edit" tooltipSide="bottom" onClick={() => {
@@ -1059,8 +1445,8 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
           {canFind && <Tooltip content="Find in chat" side="bottom">
             <IconButton ref={findTrigger} aria-label="Find in chat" aria-expanded={findOpen} onClick={() => { setPanel(null); setFindInitialQuery(""); setFindThreadId(findOpen ? null : activeThread.id); }}><Search size={16} aria-hidden="true" /></IconButton>
           </Tooltip>}
-          <Tooltip content="New chat" side="bottom"><IconButton aria-label="New chat" onClick={onNewChat}><Plus size={18} aria-hidden="true" /></IconButton></Tooltip>
-          <Button ref={panelTrigger} variant="secondary" className="workspace-settings-button" aria-label="Chat settings" aria-expanded={panel !== null} aria-controls={panel ? inspectorId : undefined} onClick={() => { if (panel) closePanel(); else { setFindThreadId(null); setPanel("settings"); } }}><Settings2 size={15} aria-hidden="true" /><span>Chat settings</span></Button>
+          <Tooltip content="New chat" side="bottom"><IconButton aria-label="New chat" onClick={onNewChat}><Plus size={16} aria-hidden="true" /></IconButton></Tooltip>
+          <Button ref={panelTrigger} variant="secondary" className="workspace-settings-button" aria-label="Chat settings" aria-expanded={panel !== null} aria-controls={panel ? inspectorId : undefined} onClick={() => { if (panel) closePanel(); else { setFindThreadId(null); setPanel("settings"); } }}><Settings2 size={16} aria-hidden="true" /><span>Chat settings</span></Button>
           {split && <TooltipIconButton tooltip="Close pane" tooltipSide="bottom" aria-label="Close pane" onClick={onClosePane}><X size={16} aria-hidden="true" /></TooltipIconButton>}
         </div>
       </header>
@@ -1097,7 +1483,7 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
 
         <TextTranscriptWindow key={threadId} threadId={threadId} items={transcript} revealIndex={revealIndex} restoreIndex={restoreIndex}
           renderItem={renderStoredRow} liveReply={liveReply} keepFollowingTail={keepFollowingTail} />
-        {lastMessage?.role === "user" && !busy && <Button variant="secondary" className="text-retry" disabled={!canRetry} onClick={retry}><RotateCcw size={15} aria-hidden="true" />Retry response</Button>}
+        {lastMessage?.role === "user" && !busy && <Button variant="secondary" className="text-retry" disabled={!canRetry} onClick={retry}><RotateCcw size={16} aria-hidden="true" />Retry response</Button>}
 
         </div>
       </div>
@@ -1122,7 +1508,38 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
           <TooltipIconButton aria-label={dismissDeletionLabel} tooltip={dismissDeletionLabel}
             onClick={dismissDeletion}><X size={14} aria-hidden="true" /></TooltipIconButton>
         </div>}
-        <form className={`text-composer${fileOver ? " is-file-over" : ""}`} onSubmit={(event) => { event.preventDefault(); submit(); }}
+        <ComposerSurface
+          variant="dock"
+          className={`text-composer${fileOver ? " is-file-over" : ""}`}
+          dropActive={fileOver}
+          dropLabel="Drop images or documents to attach"
+          popover={
+            <>
+              <ComposerPopoverList
+                ariaLabel="Slash commands"
+                heading="Slash commands"
+                activeIndex={slashIndex}
+                items={slashCommands.map((cmd) => ({
+                  key: cmd.name,
+                  label: cmd.name,
+                  description: cmd.description,
+                  onSelect: () => runSlashCommand(cmd),
+                }))}
+              />
+              <ComposerPopoverList
+                ariaLabel="Context and model mentions"
+                heading="Context & models"
+                activeIndex={mentionIndex}
+                items={mentionItems.map((item) => ({
+                  key: item.key,
+                  label: item.label,
+                  description: item.detail,
+                  onSelect: () => item.apply(),
+                }))}
+              />
+            </>
+          }
+          onSubmit={(event) => { event.preventDefault(); submit(); }}
           onDragEnter={(event) => {
             if (!event.dataTransfer.types.includes("Files")) return;
             event.preventDefault();
@@ -1143,11 +1560,14 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
             dragDepth.current = 0;
             setFileOver(false);
             const files = Array.from(event.dataTransfer.files);
-            if (files.every((file) => file.type.startsWith("image/"))) stageAttachment(files);
-            else stageDocuments(files);
+            if (files.every((file) => file.type.startsWith("image/"))) {
+              if (canAttach) stageAttachment(files);
+            } else if (canAttachDocuments) {
+              stageDocuments(files);
+            }
           }}>
           {attachment?.status === "saving" && <div className="text-attachment-notice">
-            <LoaderCircle className="spinner" size={15} aria-hidden="true" />
+            <LoaderCircle className="spinner" size={16} aria-hidden="true" />
             <span className="text-attachment-status" role="status"><span title={attachment.filename}>{attachment.filename}</span><small>Attaching image…</small></span>
             <TooltipIconButton aria-label="Cancel image attachment" tooltip="Cancel image attachment" onClick={() => {
               studio.clearAttachment(activeThread.id);
@@ -1186,7 +1606,67 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
               studio.removeDocument(threadId, id);
               inputRef.current?.focus({ preventScroll: true });
             }} />}
-          <Textarea
+          {detectedDraftUrl && !busy && documents.length < MAX_CHAT_DOCUMENTS && (
+            <div className="text-queued-pill" role="region" aria-label="Fetch pasted URL">
+              <div className="text-queued-pill-copy">
+                <span className="text-queued-pill-tag">URL</span>
+                <span className="text-queued-pill-text" title={detectedDraftUrl.url}>
+                  Fetch {detectedDraftUrl.host} as readable context
+                </span>
+              </div>
+              <div className="text-queued-pill-actions">
+                <Button
+                  variant="secondary"
+                  className="ui-button--sm"
+                  disabled={fetchingUrl}
+                  onClick={() => void attachFetchedUrl(detectedDraftUrl.url, detectedDraftUrl.host)}
+                >
+                  {fetchingUrl ? "Fetching…" : "Fetch page"}
+                </Button>
+              </div>
+            </div>
+          )}
+          {voiceMode.enabled && (
+            <div className="text-queued-pill" role="region" aria-label="Voice mode status">
+              <div className="text-queued-pill-copy">
+                <span className="text-queued-pill-tag">Voice</span>
+                <span className="text-queued-pill-text">
+                  {voice.recording
+                    ? "Listening… click mic to send"
+                    : voiceMode.speaking
+                      ? "Speaking reply aloud…"
+                      : "Hands-free Voice Mode · auto-send dictation & read replies"}
+                </span>
+              </div>
+              <div className="text-queued-pill-actions">
+                {voiceMode.speaking && (
+                  <Button variant="ghost" className="ui-button--sm" onClick={voiceMode.stopSpeaking}>
+                    Mute
+                  </Button>
+                )}
+                <Button variant="ghost" className="ui-button--sm" onClick={toggleVoiceMode}>
+                  Exit
+                </Button>
+              </div>
+            </div>
+          )}
+          {activeQueued && <div className="text-queued-pill" role="status">
+            <div className="text-queued-pill-copy">
+              <span className="text-queued-pill-tag">Queued next</span>
+              <span className="text-queued-pill-text" title={activeQueued.text}>{activeQueued.text}</span>
+            </div>
+            <div className="text-queued-pill-actions">
+              <Button variant="ghost" onClick={() => {
+                studio.updateThread(activeThread.id, { draft: activeQueued.text });
+                setQueuedPrompt(null);
+                inputRef.current?.focus({ preventScroll: true });
+              }}>Edit</Button>
+              <IconButton aria-label="Cancel queued message" onClick={() => setQueuedPrompt(null)}>
+                <X size={14} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </div>}
+          <ComposerEditor
             key={activeThread.id}
             ref={bindDraftField}
             autosize
@@ -1195,7 +1675,7 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
             aria-describedby={draftTooLong ? draftLimitId : undefined}
             name="message"
             autoComplete="off"
-            placeholder={hasDraftImage ? "Ask about this image…" : "Write a message…"}
+            placeholder={responseHere ? "Type a follow-up to queue…" : hasDraftImage ? "Ask about this image…" : "Write a message… (or type / for commands)"}
             rows={1}
             value={activeThread.draft}
             onChange={(event) => studio.updateThread(activeThread.id, { draft: event.target.value })}
@@ -1207,22 +1687,89 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
             }}
             onKeyDown={(event) => {
               if (isComposingKey(event.nativeEvent)) return;
+              if (slashCommands.length > 0) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setSlashIndex((i) => (i + 1) % slashCommands.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setSlashIndex((i) => (i - 1 + slashCommands.length) % slashCommands.length);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setSlashDismissed(true);
+                  return;
+                }
+                if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+                  event.preventDefault();
+                  runSlashCommand(slashCommands[Math.min(slashIndex, slashCommands.length - 1)]);
+                  return;
+                }
+              }
+              if (mentionItems.length > 0 && !mentionDismissed) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  setMentionIndex((i) => (i + 1) % mentionItems.length);
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setMentionDismissed(true);
+                  return;
+                }
+                if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+                  event.preventDefault();
+                  mentionItems[Math.min(mentionIndex, mentionItems.length - 1)].apply();
+                  return;
+                }
+              }
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 if (!event.repeat) submit();
               }
             }}
           />
-          <TextComposerControls busy={busy} canAttach={canAttach} canSend={canSend} cancellingLoad={loadingModel} documentCount={documents.length} focused={focused}
+          <TextComposerControls busy={busy} canAttach={canAttach} canSend={canSend} cancellingLoad={loadingModel} documentCount={documents.length}
+            draftLong={activeThread.draft.length >= 160 || activeThread.draft.split("\n").length >= 3}
+            hasDraft={activeThread.draft.trim().length > 0}
+            focused={focused}
             imageTooltip={activeThread.draftContextImage ? "Remove the selected conversation image to attach a new file"
               : attachingImage ? "Attaching image…" : "Attach chat image · Paste or drop an image"}
+            mcpServers={mcpServers}
+            selectedMcpServers={activeThread.mcpServers}
+            onToggleMcpServer={(name) => {
+              const current = activeThread.mcpServers ?? [];
+              const next = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
+              studio.updateThread(activeThread.id, { mcpServers: next.length ? next : undefined });
+            }}
+            onOpenMcpSettings={onOpenDeveloper}
+            webGrounding={activeThread.webGrounding}
+            onToggleWebGrounding={() => studio.updateThread(activeThread.id, { webGrounding: !activeThread.webGrounding })}
+            voiceMode={voiceMode.enabled}
+            onToggleVoiceMode={toggleVoiceMode}
+            voiceRecording={voice.recording}
+            voiceTranscribing={voice.transcribing}
+            onToggleVoice={voice.toggle}
             mode={selected?.supportsReasoning ? activeThread.mode : undefined} model={selectedModel} models={modelOptions}
             responding={canStop} stopping={stopping} stopRef={bindStopControl}
             sendTooltip={responseHere ? "" : attachingImage ? "Attaching image…"
               : activity || unavailableReason || (draftTooLong ? PROMPT_LIMIT_MESSAGE : "Send message")}
             onAttachDocuments={stageDocuments} onAttachImage={stageAttachment} onChangeMode={changeMode}
-            onChangeModel={changeModel} onManageModels={openModels} onOpenModelPicker={studio.refreshModels} onStop={stopFromComposer} />
-        </form>
+            onChangeModel={changeModel}
+            onClearDraft={() => {
+              studio.updateThread(activeThread.id, { draft: "" });
+              inputRef.current?.focus({ preventScroll: true });
+            }}
+            onManageModels={openModels} onOpenModelPicker={studio.refreshModels} onStop={stopFromComposer} />
+        </ComposerSurface>
         {draftTooLong && <p id={draftLimitId} role="status" className="text-composer-limit">{PROMPT_LIMIT_MESSAGE} Shorten the draft or choose a GGUF model.</p>}
         <div className="text-composer-hint">
           <div className="text-composer-hint-copy">
@@ -1230,6 +1777,23 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
               {modelNotice || loadProgressInInspector ? "" : activity || unavailableReason}</span>
             {otherResponseThread && <Button variant="ghost" className="text-open-running" onClick={() => onOpenRunningChat(otherResponseThread.id)}>Open running chat</Button>}
             {composerHint && <span className="text-keyboard-hint" data-essential={showDraftCount || !!stopHint || undefined}>{composerHint}</span>}
+            {liveTelemetry && (
+              <span className="text-context-meter" title="Live streaming speed">
+                <span>TTFT {liveTelemetry.ttft} · {liveTelemetry.tps} tok/s · ~{liveTelemetry.tokens} tok</span>
+              </span>
+            )}
+            {!liveTelemetry && (messages.length > 0 || activeThread.draft.length > 0) && tokenLimits.contextSize > 0 && (
+              <span
+                className="text-context-meter"
+                data-level={contextLevel}
+                title={`Estimated context usage: ~${estimatedContextTokens.toLocaleString()} of ${tokenLimits.contextSize.toLocaleString()} tokens (${contextUsagePct}%)`}
+              >
+                <span>~{formatCompactTokens(estimatedContextTokens)} / {formatCompactTokens(tokenLimits.contextSize)} ctx</span>
+                <span className="text-context-meter-bar" aria-hidden="true">
+                  <span className="text-context-meter-fill" style={{ width: `${contextUsagePct}%` }} />
+                </span>
+              </span>
+            )}
           </div>
           {showScrollButton && <TooltipIconButton ref={bindScrollLatestControl} shape="circle" className="text-scroll-latest"
             aria-label="Jump to latest message" tooltip="Jump to latest message" onClick={() => {
@@ -1239,166 +1803,112 @@ export function TextWorkspace({ studio, thread: activeThread, pane, focused, spl
         </div>
         <TextReplyAnnouncement key={activeThread.id} jobId={displayJobId} inspectionMessageId={inspectionMessageId}
           messages={activeThread.messages} conversation={feedRef} root={replyAnnouncementRoot} paneName={paneName} />
-        {empty && <div className="text-empty-actions" role="group" aria-label="Creation workspaces">
-          <Button variant="ghost" onClick={onCreateImage}><ImagePlus size={15} aria-hidden="true" /> Create image</Button>
-          <Button variant="ghost" onClick={onCreateSpeech}><AudioLines size={15} aria-hidden="true" /> Create speech</Button>
+        {empty && <div className="text-empty-footer">
+          {modelNotice?.tone !== "error" && !catalogError && !hasDraftImage && !activeThread.draft.trim() && (
+            <div className="text-starter-chips" role="group" aria-label="Prompt starters">
+              {[
+                { label: "Explain a concept", seed: "Explain how " },
+                { label: "Debug code", seed: "Help me debug this issue:\n\n" },
+                { label: "Write & edit", seed: "Rewrite this to be clearer and more concise:\n\n" },
+                { label: "Brainstorm", seed: "Brainstorm five sharp ideas for " },
+              ].map((starter) => (
+                <Button
+                  key={starter.label}
+                  variant="secondary"
+                  className="text-starter-chip"
+                  onClick={() => {
+                    studio.updateThread(activeThread.id, { draft: starter.seed });
+                    requestAnimationFrame(() => {
+                      const el = inputRef.current;
+                      if (!el) return;
+                      el.focus({ preventScroll: true });
+                      el.setSelectionRange(starter.seed.length, starter.seed.length);
+                    });
+                  }}
+                >
+                  {starter.label}
+                </Button>
+              ))}
+            </div>
+          )}
+          <div className="text-empty-actions" role="group" aria-label="Creation workspaces">
+            <Button variant="ghost" onClick={onCreateImage}><ImagePlus size={16} aria-hidden="true" /> Create image</Button>
+            <Button variant="ghost" onClick={onCreateSpeech}><AudioLines size={16} aria-hidden="true" /> Create speech</Button>
+          </div>
         </div>}
       </footer>
       </div>
-      {panel && <aside id={inspectorId} className="generation-inspector text-inspector" ref={panelRef} tabIndex={-1} aria-label="Chat settings panel" onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented && !isComposingKey(event.nativeEvent)) { event.preventDefault(); closePanel(); } }}>
-        <div className="inspector-heading">
-          <SegmentedControl label="Chat inspector views" value={panel}
-            options={[{ value: "settings", label: "Model" }, { value: "image", label: "Image" }]} onChange={showPanel} />
-          <TooltipIconButton aria-label="Close chat settings" tooltip="Close chat settings" tooltipSide="bottom" onClick={closePanel}><X size={16} aria-hidden="true" /></TooltipIconButton>
-        </div>
-        {panel === "settings" && <div className="text-inspector-body">
-          <p className="text-panel-description">System prompt, maximum output, and sampling apply to the next reply.</p>
-          {chatErrorNotice}
-          {busy && !loadingModel && <p className="text-panel-description" role="status">{activity || studio.modelAction || "Settings are locked while a response is generating."}</p>}
-          <div className="text-settings-grid">
-            <label>Model<Select ref={modelSetting} aria-label="Settings model" value={selectedModel || null} placeholder="Choose a model" disabled={busy}
-              options={settingsModelOptions}
-              onChange={(id) => studio.selectModel(activeThread.id, id)} /></label>
-            <div className="text-model-setting-actions">
-              {showLoad && <Button ref={bindLoadModel} variant="secondary"
-                disabled={busy && !loadingModel} aria-disabled={loadingModel && (!canStop || stopping) || undefined}
-                onClick={() => {
-                  if (loadingModel) {
-                    if (canStop && !stopping) studio.stop(threadId);
-                  } else if (!busy) void studio.loadModel(threadId);
-                }}>
-                {loadingModel ? stopping ? "Cancelling…" : "Cancel load" : reloadReason ? "Reload model" : "Load model"}
-              </Button>}
-              <Button ref={manageModels} variant="ghost" onClick={openModels}>Manage models</Button>
-              {status.supportsModelUnload && loadedModel && <Button ref={bindUnloadModel} variant="ghost" disabled={busy && !unloading}
-                aria-disabled={unloading || undefined} onClick={() => { if (!busy) void studio.unloadModel(loadedModel.modelId, threadId); }}>
-                {unloading ? "Unloading…" : "Unload model"}
-              </Button>}
-            </div>
-            {(loadingModel || selected?.format === "gguf" || loadsOnNextReply || (status.supportsModelLoad && loadedModel)) && <p role="status" className="text-setting-help text-model-load-note">
-              {loadingModel ? activity : reloadReason
-                ? <><strong>Reloads on the next reply.</strong> {reloadReason}</>
-                : status.supportsModelLoad && loadedModel ? "Model loaded."
-                  : loadsOnNextReply ? status.supportsModelLoad
-                    ? selected?.supportsVision ? "The vision projector loads with the first image." : "Sending a message also loads the model."
-                    : "The model loads on the next reply."
-                  : "Changing context length or advanced loading options reloads a loaded model on the next reply."}
-            </p>}
-            {selected?.format === "gguf" && <TokenField key={`context-${activeThread.id}-${selected.id}`}
-              inputRef={contextSetting}
-              label="Context length (tokens)" value={tokenLimits.contextSize} min={tokenLimits.contextMinimum}
-              max={tokenLimits.contextMaximum} disabled={busy}
-              help={(selected.maxContextSize ? `Model limit ${tokenLimits.contextMaximum.toLocaleString()} tokens. ` : "") +
-                "Larger contexts use more memory."}
-              onChange={(contextSize) => studio.updateThread(activeThread.id, { contextSize })}
-            />}
-            {selected?.format === "gguf" && <Disclosure className="chat-advanced-settings" appearance="section" label="Advanced model loading">
-              <div className="text-settings-grid">
-                <label>Flash Attention
-                  <Select<NonNullable<GgufLoadOptions["flashAttention"]>> aria-label="Flash Attention" value={loadOptions.flashAttention ?? "auto"} disabled={busy}
-                    options={[{ value: "auto", label: "Auto" }, { value: "on", label: "On" }, { value: "off", label: "Off" }]}
-                    onChange={(flashAttention) => updateLoadOptions({ flashAttention })} />
-                </label>
-                <SamplingNumberField key={`prompt-batch-${activeThread.id}`}
-                  field={{ label: "Prompt batch size", min: 1, max: tokenLimits.contextSize, step: 1, placeholder: "Runtime default" }}
-                  value={loadOptions.promptBatch} disabled={busy} onChange={(promptBatch) => updateLoadOptions({ promptBatch })} />
-                <SamplingNumberField key={`micro-batch-${activeThread.id}`}
-                  field={{ label: "Microbatch size", min: 1, max: loadOptions.promptBatch ?? Math.min(2048, tokenLimits.contextSize), step: 1, placeholder: "Runtime default" }}
-                  value={loadOptions.microBatch} disabled={busy} onChange={(microBatch) => updateLoadOptions({ microBatch })} />
-                {([{ key: "keyCacheType", label: "KV key precision" }, { key: "valueCacheType", label: "KV value precision" }] as const)
-                  .map(({ key, label }) => <label key={key}>{label}
-                    <Select aria-label={label} value={loadOptions[key] ?? ""} disabled={busy}
-                      options={[{ value: "", label: "Runtime default" }, ...KV_CACHE_TYPES.map((type) => ({ value: type, label: type }))]}
-                      onChange={(value) => updateLoadOptions({ [key]: value || undefined })} />
-                  </label>)}
-                <Button variant="ghost" className="text-compute-link" disabled={busy}
-                  onClick={() => studio.updateThread(activeThread.id, { loadOptions: undefined })}>Reset model loading</Button>
-              </div>
-            </Disclosure>}
-            <div className="field">
-              <label htmlFor={fieldPrefix + "system-prompt"}>System prompt</label>
-              <Textarea id={fieldPrefix + "system-prompt"} rows={3} maxLength={10_000} placeholder="Optional instructions for the model" value={activeThread.systemPrompt} disabled={busy} onChange={(event) => studio.updateThread(activeThread.id, { systemPrompt: event.target.value })} />
-            </div>
-            <ChatPresets presets={studio.chatPresets ?? []} disabled={busy}
-              onApply={(id) => studio.applyChatPreset(activeThread.id, id)}
-              onSave={(name, id) => studio.saveChatPreset(activeThread.id, name, id)} onDelete={studio.deleteChatPreset} />
-            <TokenField key={`output-${activeThread.id}-${selectedModel}`}
-              label="Maximum output (tokens)" value={tokenLimits.maxNewTokens} min={1} max={tokenLimits.outputMaximum}
-              disabled={busy} onChange={(maxNewTokens) => studio.updateThread(activeThread.id, { maxNewTokens })}
-              help={selected?.format === "gguf" ? "The prompt and response share the context window." : undefined}
-            />
-            <SamplingRangeField key={activeThread.id + "-temperature"} label="Temperature" value={activeThread.temperature}
-              help="Lower for focused answers, higher for variety." min={0} max={2} disabled={busy}
-              onChange={(temperature) => studio.updateThread(activeThread.id, { temperature })} />
-            <SamplingRangeField key={activeThread.id + "-top-p"} label="Top P" value={activeThread.topP}
-              help="Limits the range of words the model considers." min={0.01} max={1} disabled={busy}
-              onChange={(topP) => studio.updateThread(activeThread.id, { topP })} />
-            <Disclosure className="chat-advanced-settings" appearance="section" label="Advanced sampling">
-              <div className="text-settings-grid">
-                {samplerNumberFields.map((field) => <SamplingNumberField key={`${activeThread.id}-${field.key}`}
-                  field={field} value={activeThread.sampling?.[field.key]} disabled={busy}
-                  onChange={(value) => updateSampling({ [field.key]: value })} />)}
-                <label>Stop sequences
-                  <Textarea rows={2} maxLength={8192} placeholder="One sequence per line" value={activeThread.sampling?.stopText ?? ""}
-                    disabled={busy} onChange={(event) => updateSampling({ stopText: event.target.value })} />
-                </label>
-                <Button variant="ghost" className="text-compute-link" disabled={busy} onClick={() => studio.updateThread(activeThread.id, {
-                  temperature: 0.7, topP: 0.9, maxNewTokens: 512, sampling: undefined,
-                })}>Reset sampling</Button>
-              </div>
-            </Disclosure>
-            {selected && <div className="chat-model-defaults">
-              <Button variant="secondary" disabled={busy} onClick={() => {
-                studio.saveModelDefaults(activeThread.id, selected.id);
-                notify(`Saved defaults for ${selected.name}.`);
-              }}>Save model defaults</Button>
-              {studio.modelDefaults?.[selected.id] && <Button variant="ghost" className="text-compute-link" disabled={busy}
-                onClick={() => studio.clearModelDefaults(selected.id)}>Clear defaults</Button>}
-            </div>}
-          </div>
-        </div>}
-        {panel === "image" && <div className="text-inspector-body">
-          {!selected?.supportsTools || !selected.supportsVision ? <p className="text-panel-description">Choose a chat model with vision and tool calling to create images here.</p> : <div className="text-settings-grid">
-            <label>Image generation model
-              <Select aria-label="Image generation model" value={activeThread.imageModel} disabled={busy || !canUseImageSetup}
-                options={[
-                  { value: "auto", label: imageModels.length ? `Auto · ${imageModels[0].label}` : "Auto" },
-                  ...imageModels.map((model) => ({ value: model.id, label: model.label })),
-                  ...(activeThread.imageModel !== "auto" && activeThread.imageModel !== "off" && !imageModel
-                    ? [{ value: activeThread.imageModel, label: "Model unavailable", disabled: true }] : []),
-                  { value: "off", label: "Off" },
-                ]}
-                onChange={(imageModel) => studio.updateThread(activeThread.id, { imageModel })} />
-            </label>
-            {!canUseImageSetup ? <Button variant="ghost" className="text-compute-link" onClick={onOpenCompute}>Open compute settings</Button>
-              : !imageModels.length ? <Button variant="ghost" className="text-compute-link" onClick={openImageSetup}>Browse image models</Button>
-              : imageModel && imageSettings ? <>
-                <ImageCanvasFields key={imageModel.id} model={imageModel.id} modelStatus={imageModel} settings={imageSettings} errors={imageErrors}
-                  disabled={busy} idPrefix={fieldPrefix + "image-"} onChange={updateImageSettings} />
-                <ImageBatchField model={imageModel.id} value={imageSettings.batchSize} disabled={busy} id={fieldPrefix + "image-batch-size"}
-                  onChange={(batchSize) => updateImageSettings({ batchSize })} />
-                <ImageSamplingFields model={imageModel.id} settings={imageSettings} errors={imageErrors}
-                  disabled={busy} idPrefix={fieldPrefix + "image-"} onChange={updateImageSettings} />
-                <Disclosure className="chat-advanced-settings" appearance="section" label="Image style">
-                  <div className="text-settings-grid">
-                    <div className="field">
-                      <label htmlFor={fieldPrefix + "image-prompt-suffix"}>Image prompt additions</label>
-                      <Textarea id={fieldPrefix + "image-prompt-suffix"} rows={3} maxLength={MAX_IMAGE_PROMPT_SUFFIX} value={imageSettings.promptSuffix} disabled={busy}
-                        onChange={(event) => updateImageSettings({ promptSuffix: event.currentTarget.value })} />
-                    </div>
-                    <ImageStyleFields value={imageSettings.promptSuffix} disabled={busy} maxLength={MAX_IMAGE_PROMPT_SUFFIX}
-                      onChange={(promptSuffix) => updateImageSettings({ promptSuffix })} />
-                  </div>
-                </Disclosure>
-                {supportsImageLoras(imageModel.id) && <ImageLoraFields key={`loras-${imageModel.id}`} loras={imageSettings.loras ?? []}
-                  error={imageErrors?.loras} disabled={busy} onChange={(loras) => updateImageSettings({ loras })} />}
-                {maxReferenceImages(imageModel.id) > 0 && <ChatImageReferenceFields key={`refs-${imageModel.id}`} settings={imageSettings}
-                  limit={maxReferenceImages(imageModel.id)} disabled={busy} onChange={updateImageSettings} />}
-              </> : null}
-          </div>}
-        </div>}
-      </aside>}
+      {active && activeArtifact && !panel && <ArtifactDrawer artifact={activeArtifact} onClose={() => setActiveArtifact(null)} />}
+      {panel && (
+        <TextSettingsInspector
+          inspectorId={inspectorId}
+          fieldPrefix={fieldPrefix}
+          panel={panel}
+          panelRef={panelRef}
+          modelSetting={modelSetting}
+          contextSetting={contextSetting}
+          manageModels={manageModels}
+          bindLoadModel={bindLoadModel}
+          bindUnloadModel={bindUnloadModel}
+          showPanel={showPanel}
+          closePanel={closePanel}
+          chatErrorNotice={chatErrorNotice}
+          busy={busy}
+          loadingModel={loadingModel}
+          activity={activity}
+          studio={studio}
+          activeThread={activeThread}
+          threadId={threadId}
+          selectedModel={selectedModel}
+          selected={selected}
+          settingsModelOptions={settingsModelOptions}
+          showLoad={Boolean(showLoad)}
+          canStop={canStop}
+          stopping={stopping}
+          reloadReason={reloadReason ?? null}
+          loadedModel={loadedModel}
+          loadsOnNextReply={loadsOnNextReply}
+          unloading={unloading}
+          tokenLimits={tokenLimits}
+          loadOptions={loadOptions}
+          updateLoadOptions={updateLoadOptions}
+          updateSampling={updateSampling}
+          openModels={openModels}
+          openImageSetup={openImageSetup}
+          onOpenCompute={onOpenCompute}
+          onOpenPersonas={() => setPersonaDialogOpen(true)}
+          canUseImageSetup={canUseImageSetup}
+          imageModels={imageModels}
+          imageModel={imageModel}
+          imageSettings={imageSettings}
+          imageErrors={imageErrors}
+          updateImageSettings={updateImageSettings}
+        />
+      )}
       </div>
+      {projectSettingsFolder ? (
+        <ProjectSettingsDialog
+          key={projectSettingsFolder.id}
+          folder={projectSettingsFolder}
+          models={status.models}
+          mcpServers={mcpServers}
+          onSave={(patch) => {
+            studio.organize({ type: "update-settings", id: projectSettingsFolder.id, ...patch });
+            notify(`Saved project settings for "${projectSettingsFolder.name}".`);
+          }}
+          onClose={() => setProjectSettingsFolderId(null)}
+        />
+      ) : null}
+      {personaDialogOpen ? (
+        <PersonaDialog
+          onApply={(persona) => {
+            studio.updateThread(activeThread.id, { systemPrompt: persona.systemPrompt });
+            notify(`Applied "${persona.name}" persona to this chat.`);
+          }}
+          onChange={() => setPersonaVersion((v) => v + 1)}
+          onClose={() => setPersonaDialogOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

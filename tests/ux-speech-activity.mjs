@@ -56,7 +56,8 @@ try {
   await page.getByText("Technical diagnostics (1)", { exact: true }).click();
   await expect(page.locator(".tts-job-diagnostics pre")).toHaveText(diagnostic);
 
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   Object.assign(state.ttsStatus, { phase: renderPhase, logs: [firstPhase, renderPhase] });
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-speech-activity"))).toContain(renderPhase);
   await expect(button("Audio thread: New audio thread")).toHaveAccessibleDescription("Qwen3-TTS job running");
@@ -114,7 +115,8 @@ try {
   await page.route("**/api/storage/status", (route) => route.fulfill({ json: storage }));
   await page.route("**/api/storage/clear-local-data", (route) => route.fulfill({ json: { storage } }));
   await page.setViewportSize({ width: 1440, height: 900 });
-  await button("Local data").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await button("Clear Local Data").click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-speech-activity"))).toBeNull();

@@ -52,7 +52,7 @@ try {
   await goToReply.press("Enter");
   await expect(reply).toBeFocused();
   await expect(reply).toHaveCSS("outline-style", "none");
-  await expect(reply).not.toHaveCSS("background-color", restingReplyFill);
+  await expect(reply).toHaveCSS("background-color", restingReplyFill);
   await expect(reply.getByText("Introduction 1.", { exact: true })).toBeInViewport();
   await expect(feed).not.toHaveAttribute("data-following", "true");
   const liveReading = await position();

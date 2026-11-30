@@ -1,5 +1,5 @@
 import { memo } from "react";
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { TooltipIconButton } from "./ui/Tooltip";
 
 interface WorkspaceThreadTitleProps {

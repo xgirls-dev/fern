@@ -1,10 +1,12 @@
 import { trashName } from "../lib/trash";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
 import { resolveAssetUrl } from "../lib/api";
 import type { ImageRecord } from "../lib/types";
 import { notify } from "../lib/notifications";
 import { GalleryImageActions, GalleryImageActionTrigger, ImageActions } from "./ImageActions";
+import { BeforeAfterSlider } from "./BeforeAfterSlider";
 import { Button, IconButton, Input, Select, SegmentedControl } from "./ui/controls";
 import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
 interface Props {
@@ -22,6 +24,7 @@ interface Props {
   onOpenImage?: (image: ImageRecord, images: ImageRecord[]) => void;
   onSetupModel?: () => void;
   onCreateImage?: () => void;
+  referenceImage?: string;
 }
 interface View {
   query: string;
@@ -46,6 +49,7 @@ export function OutputWorkspace({
   onOpenImage,
   onSetupModel,
   onCreateImage,
+  referenceImage,
 }: Props) {
   const [view, setView] = useState<View>(
     () =>
@@ -68,6 +72,7 @@ export function OutputWorkspace({
   const search = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -88,6 +93,7 @@ export function OutputWorkspace({
     : null;
   useEffect(() => {
     setFailed(false);
+    setComparing(false);
   }, [url]);
   useEffect(() => {
     views.set(stateKey, { ...view, scroll: scrollTop.current });
@@ -127,21 +133,29 @@ export function OutputWorkspace({
         <div className="output-preview-area">
           <div className="stage">
             {url && !failed ? (
-              <button
-                className="stage-image-button"
-                type="button"
-                onClick={onOpenLightbox}
-                aria-label={`Open preview of ${preview?.prompt?.trim().slice(0, 140) || preview?.name}`}
-              >
-                <img
-                  className="stage-image"
-                  src={url}
-                  alt={preview?.prompt ?? preview?.name}
-                  width={preview?.width ?? 1024}
-                  height={preview?.height ?? 1024}
-                  onError={() => setFailed(true)}
+              comparing && referenceImage ? (
+                <BeforeAfterSlider
+                  beforeSrc={referenceImage}
+                  afterSrc={url}
+                  alt={preview?.prompt ?? preview?.name ?? "Generated output"}
                 />
-              </button>
+              ) : (
+                <button
+                  className="stage-image-button"
+                  type="button"
+                  onClick={onOpenLightbox}
+                  aria-label={`Open preview of ${preview?.prompt?.trim().slice(0, 140) || preview?.name}`}
+                >
+                  <img
+                    className="stage-image"
+                    src={url}
+                    alt={preview?.prompt ?? preview?.name}
+                    width={preview?.width ?? 1024}
+                    height={preview?.height ?? 1024}
+                    onError={() => setFailed(true)}
+                  />
+                </button>
+              )
             ) : url ? (
               <div className="empty-state">
                 <strong>Preview unavailable</strong>
@@ -178,6 +192,15 @@ export function OutputWorkspace({
                   {preview.width} × {preview.height}
                 </span>
                 <div className="output-bar-actions">
+                  {referenceImage ? (
+                    <Button
+                      variant={comparing ? "primary" : "ghost"}
+                      aria-pressed={comparing}
+                      onClick={() => setComparing((v) => !v)}
+                    >
+                      {comparing ? "Exit compare" : "Compare"}
+                    </Button>
+                  ) : null}
                   <ImageActions
                     image={preview}
                     onRemix={(image) => {
@@ -411,10 +434,7 @@ function ImageCard({
             }
           }
           } aria-label={copied ? "Prompt copied" : "Copy prompt to clipboard"}>
-            {copied ? <Check size={14} aria-hidden="true" /> : null}
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z" />
-            </svg>
+            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           </IconButton>
         </div>
         {!selecting && <GalleryImageActionTrigger image={image} />}

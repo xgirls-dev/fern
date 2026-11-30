@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string] $PythonHome = "",
     [string] $SourceVenv = ".venv"
 )
@@ -34,7 +34,7 @@ if (-not (Test-Path $SitePackages)) {
 
 # Reject the retired image experiment environment before copying any files.
 & (Join-Path $VenvPath 'Scripts/python.exe') (Join-Path $PSScriptRoot 'check-release-runtime.py')
-if ($LASTEXITCODE -ne 0) { throw 'Release runtime verification failed. Prepare a clean environment from requirements.txt.' }
+if ($LASTEXITCODE -ne 0) { throw 'Release runtime verification failed. Prepare a clean environment from requirements-release.txt.' }
 
 Write-Host "Bundling portable Python runtime..."
 Write-Host "  Python home: $PythonHome"
@@ -61,7 +61,7 @@ if (Test-Path $DuplicateSitePackages) {
     Remove-Item $DuplicateSitePackages -Recurse -Force
 }
 
-$SiteExcludeDirs = @("__pycache__")
+$SiteExcludeDirs = @("__pycache__", "tests", "test", "testing", "include", "cmake")
 $SiteExcludeArgs = $SiteExcludeDirs | ForEach-Object { "/XD", $_ }
 
 robocopy $SitePackages $SitePackagesTarget /E /NFL /NDL /NJH /NJS /nc /ns /np @SiteExcludeArgs /XF *.pdb *.lib | Out-Null

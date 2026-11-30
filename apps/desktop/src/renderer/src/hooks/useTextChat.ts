@@ -24,6 +24,7 @@ import { EMPTY_CHAT_FOLDERS, organizeChats, revealChatFolder, type ChatOrganizat
 import { isChatDocument, MAX_CHAT_DOCUMENTS, validateChatDocument } from "../lib/chatDocuments";
 
 import { notify } from "../lib/notifications";
+import { clearStreamingJob, publishStreamingJob } from "../lib/streamingStore";
 import { reuseUnchangedStatus } from "../lib/statusSnapshot";
 import { createTextThreadStorage } from "../lib/textThreadStorage";
 import { formatTextTranscript, type TranscriptDestination } from "../lib/textTranscript";
@@ -56,6 +57,7 @@ import {
   textPromptHistory,
   textPromptExceedsLimit,
   textResponseMetrics,
+  type ChatWebSource,
   type TextDevice,
   type TextJob,
   type TextMessage,
@@ -110,7 +112,8 @@ function confirmsSubmission(job: TextJob | null | undefined, submission: TextSub
 function sameTextJob(current: TextJob, next: TextJob) {
   return current.id === next.id && current.status === next.status && current.phase === next.phase
     && current.partialText === next.partialText && current.partialReasoning === next.partialReasoning
-    && current.image?.name === next.image?.name && current.images?.length === next.images?.length && current.finishedAt === next.finishedAt;
+    && current.image?.name === next.image?.name && current.images?.length === next.images?.length
+    && current.toolEvents === next.toolEvents && current.finishedAt === next.finishedAt;
 }
 
 function isTerminalTextJob(job: TextJob) {
@@ -128,6 +131,7 @@ function reconcileRunningTextJob(current: TextJob, next: TextJob): TextJob {
     partialReasoning: keepStreamedText(current.partialReasoning, next.partialReasoning),
     image: next.image ?? current.image,
     images: next.images ?? current.images,
+    toolEvents: next.toolEvents ?? current.toolEvents,
   };
 }
 
@@ -172,6 +176,8 @@ function settleTextJob(workspace: TextThreadWorkspace, job: TextJob, lastRunning
     failureDiagnostics,
     reasoning: outcome === "complete" && job.partialReasoning?.trim() ? job.partialReasoning
       : keepStreamedText(preview?.reasoning, job.partialReasoning),
+    toolEvents: job.toolEvents ?? preview?.toolEvents,
+    webSources: thread.pendingWebSources?.length ? thread.pendingWebSources : undefined,
     generatedImage: image,
     generatedImages: job.images ?? preview?.generatedImages,
     modelName: job.result?.modelName ?? model?.name ?? "Unavailable model",
@@ -195,7 +201,7 @@ function settleTextJob(workspace: TextThreadWorkspace, job: TextJob, lastRunning
     ? thread.documents.map((document) => ({ ...document, unavailable: unavailable.includes(document.id) || undefined }))
     : thread.documents;
   return { ...workspace, threads: workspace.threads.map((item) => item === thread
-    ? { ...thread, pendingJobId: null, pendingPreview: undefined, pendingContext: undefined, documents, messages, updatedAt: observedAt }
+    ? { ...thread, pendingJobId: null, pendingPreview: undefined, pendingContext: undefined, pendingWebSources: undefined, documents, messages, updatedAt: observedAt }
     : item) };
 }
 
@@ -556,6 +562,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   useEffect(() => {
     if (!ready) return;
     const timer = window.setInterval(() => {
+      if (document.hidden && !busy && !useJobPoll && !stoppingId) return;
       const watch = jobWatch.current;
       // A live stream can miss the terminal update after Stop.
       if (!useJobPoll || watch?.checkTerminalAt === undefined || stoppingId) void refresh();
@@ -576,6 +583,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     let retryTimer: number | undefined;
     let unsubscribe: (() => void) | undefined;
     let checkingTerminal = false;
+    let lastRootCommitAt = 0;
     const onJob = (job: TextJob) => {
       if (jobWatch.current !== watch) return;
       const pending = submission.current;
@@ -583,18 +591,43 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       if (pending) finishSubmission(pending);
       retryDelay = retryInterval;
       const terminal = isTerminalTextJob(job);
-      // Close the stream when either path sees the final status. Retain the watch
-      // until React commits the reply so a running render can still reuse it.
+      // Publish every SSE delta to the atomic streaming store (rAF-batched) so
+      // active leaf messages stream at 60-120 Hz without reconciling the App tree.
       if (terminal) {
+        clearStreamingJob(job.id);
         window.clearTimeout(retryTimer);
         unsubscribe?.();
+      } else {
+        publishStreamingJob(job);
       }
       if (watch.checkTerminalAt === undefined || terminal) invalidatePoll();
       watch.checkTerminalAt = terminal ? Infinity : performance.now() + QUIET_JOB_POLL_INTERVAL_MS;
-      setStatus((current) => {
-        if (current.job.id !== jobId || current.job.threadId !== threadId || current.job.status !== "running") return current;
-        return applyTextJobStatus(current, job);
-      });
+      const prev = liveJobRef.current;
+      const lifecycleChanged =
+        terminal ||
+        prev.id !== job.id ||
+        prev.status !== job.status ||
+        prev.phase !== job.phase ||
+        prev.image?.name !== job.image?.name ||
+        (prev.images?.length ?? 0) !== (job.images?.length ?? 0) ||
+        prev.toolEvents !== job.toolEvents;
+      const reconciled =
+        terminal && prev.id === job.id && prev.threadId === job.threadId && prev.status === "running"
+          ? {
+              ...job,
+              partialText: keepStreamedText(prev.partialText, job.partialText) ?? job.partialText,
+              partialReasoning: keepStreamedText(prev.partialReasoning, job.partialReasoning),
+            }
+          : reconcileRunningTextJob(prev, job);
+      liveJobRef.current = reconciled;
+      const now = performance.now();
+      if (lifecycleChanged || now - lastRootCommitAt >= 320) {
+        lastRootCommitAt = now;
+        setStatus((current) => {
+          if (current.job.id !== jobId || current.job.threadId !== threadId || current.job.status !== "running") return current;
+          return applyTextJobStatus(current, reconciled);
+        });
+      }
       setStatusError(null);
     };
     const onLost = () => {
@@ -794,7 +827,12 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const untouched = current.threads.find((thread) =>
       (!(comparisonPane || current.secondaryId) || (thread.id !== current.activeId && thread.id !== current.secondaryId)) &&
       thread.folderId === folderId && !attachmentStates.has(thread.id) && untouchedNewChat(thread));
-    const thread = untouched ?? { ...createTextThread(), folderId };
+    const folderObj = folderId ? folders.find((folder) => folder.id === folderId) : undefined;
+    const thread = untouched ?? {
+      ...createTextThread(),
+      folderId,
+      ...(folderObj?.defaultModelId ? { modelId: folderObj.defaultModelId } : {}),
+    };
     setChatState((current) => {
       const { workspace, status } = current;
       const settings = newChatModelSettings(workspace, status);
@@ -1041,14 +1079,14 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [attachmentReady, getThread, setWorkspace, updateAttachment]);
 
-  const attachDocuments = useCallback(async (threadId: string, files: File[], replacementId?: string) => {
+  const attachDocuments = useCallback(async (threadId: string, files: File[], replacementId?: string): Promise<boolean> => {
     const activeThread = getThread(threadId);
-    if (!activeThread || !files.length || busy || documentUpload.current) return;
+    if (!activeThread || !files.length || busy || documentUpload.current) return false;
     setActionError(null);
-    if (replacementId && (files.length !== 1 || !activeThread.documents?.some((item) => item.id === replacementId && item.unavailable))) return;
+    if (replacementId && (files.length !== 1 || !activeThread.documents?.some((item) => item.id === replacementId && item.unavailable))) return false;
     if (!replacementId && files.length + (activeThread.documents?.length ?? 0) > MAX_CHAT_DOCUMENTS) {
       setActionError(`Attach up to ${MAX_CHAT_DOCUMENTS} documents per chat.`, threadId);
-      return;
+      return false;
     }
     documentUpload.current = true;
     setAttachingDocument(true);
@@ -1075,8 +1113,10 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
           return { ...thread, documents: updated, updatedAt: Date.now() };
         }) }));
       }
+      return true;
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not attach this document.", threadId);
+      return false;
     } finally {
       documentUpload.current = false;
       setAttachingDocument(false);
@@ -1208,8 +1248,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [invalidatePoll, setStatus]);
 
-  const generateReply = useCallback(async (thread: TextThread, input: string, { retry = false, sourceId, revision, continueFrom, rewriteId }: {
+  const generateReply = useCallback(async (thread: TextThread, input: string, { retry = false, sourceId, revision, continueFrom, rewriteId, webSources, webContext }: {
     retry?: boolean; sourceId?: string; revision?: { messageId: string; version: TextPromptVersion }; continueFrom?: string; rewriteId?: string;
+    webSources?: ChatWebSource[]; webContext?: string;
   } = {}) => {
     if (!ready || busy || modelActionRef.current || submission.current || (!retry && !revision && !continueFrom && attachmentRequests.current.has(thread.id))) return;
     const status = statusRef.current;
@@ -1282,12 +1323,31 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const snapshot = rewriteId ? snapshotTextVersion(thread.messages) : undefined;
     const pending: Partial<TextThread> = {
       title, modelId, pendingJobId: requestId, pendingPreview: undefined, pendingContext: history.context,
+      pendingWebSources: webSources?.length ? webSources : undefined,
       ...(snapshot ? { versions: [snapshot, ...(thread.versions ?? [])] } : {}),
       ...(revision || rewriteId ? { messages, promptEdit: undefined } : retry ? {} : continueFrom ? { messages }
         : { messages, draft: "", draftImage: undefined, draftContextImage: undefined, draftContextImageThreadId: undefined }),
     };
     if (sourceId) setWorkspace((current) => addEditedChat(current, sourceId, { ...thread, ...pending }));
     else updateThread(thread.id, pending, snapshot && { savedId: snapshot.id });
+    const folder = thread.folderId
+      ? (workspaceRef.current.folders ?? EMPTY_CHAT_FOLDERS).find((item) => item.id === thread.folderId)
+      : undefined;
+    const effectiveSystemPrompt = [folder?.systemPrompt?.trim(), thread.systemPrompt.trim(), webContext?.trim()].filter(Boolean).join("\n\n");
+    const effectiveMcpServers = Array.from(
+      new Set([...(folder?.mcpServerNames ?? []), ...(thread.mcpServers ?? [])]),
+    );
+    let parsedJsonSchema: Record<string, unknown> | undefined;
+    if (thread.jsonSchemaText?.trim()) {
+      try {
+        const candidate = JSON.parse(thread.jsonSchemaText);
+        if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+          parsedJsonSchema = candidate as Record<string, unknown>;
+        }
+      } catch {
+        // Ignore invalid draft schema until user completes JSON.
+      }
+    }
     try {
       const accepted = await startTextGeneration({
         requestId,
@@ -1307,7 +1367,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
           ...(imageSettings.useMessageImage ? { useMessageImage: true } : {}),
         } } : {}),
         ...(model.format === "gguf" ? { contextSize, loadOptions } : {}),
-        systemPrompt: thread.systemPrompt,
+        ...(effectiveMcpServers.length ? { mcpServers: effectiveMcpServers, mcpAutoApprove: true } : {}),
+        ...(parsedJsonSchema ? { jsonSchema: parsedJsonSchema } : {}),
+        systemPrompt: effectiveSystemPrompt,
         temperature: thread.temperature,
         topP: thread.topP,
         ...(thread.sampling ? { sampling: textSamplingOverrides(thread.sampling) } : {}),
@@ -1335,13 +1397,21 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [acceptJob, beginSubmission, busy, computeDevice, finishSubmission, imageGpuAvailable, ready, setWorkspace, submissionIsMissing, updateThread]);
 
-  const send = useCallback((threadId: string, input: string, rewriteId?: string) => {
+  const send = useCallback((
+    threadId: string,
+    input: string,
+    rewriteId?: string,
+    options?: { webSources?: ChatWebSource[]; webContext?: string },
+  ) => {
     const thread = getThread(threadId);
-    if (thread) return generateReply(thread, input, { rewriteId });
+    if (thread) return generateReply(thread, input, { rewriteId, ...options });
   }, [generateReply, getThread]);
-  const retry = useCallback((threadId: string) => {
+  const retry = useCallback((
+    threadId: string,
+    options?: { webSources?: ChatWebSource[]; webContext?: string },
+  ) => {
     const thread = getThread(threadId);
-    if (thread) return generateReply(thread, "", { retry: true });
+    if (thread) return generateReply(thread, "", { retry: true, ...options });
   }, [generateReply, getThread]);
   const continueReply = useCallback((threadId: string, messageId: string) => {
     const thread = getThread(threadId);
@@ -1521,13 +1591,45 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [status.models]);
 
+  const openSplitPair = useCallback((primaryModelId: string | null, secondaryModelId: string | null) => {
+    if (!storageReady) return;
+    setChatState((current) => {
+      const { workspace, status } = current;
+      const primaryId = workspace.activeId;
+      let nextThreads = workspace.threads.map((thread) =>
+        thread.id === primaryId && primaryModelId
+          ? { ...thread, modelId: primaryModelId }
+          : thread,
+      );
+      let secondaryId = workspace.secondaryId;
+      if (!secondaryId || secondaryId === primaryId || !nextThreads.some((t) => t.id === secondaryId)) {
+        const fresh = { ...createTextThread(), ...(secondaryModelId ? { modelId: secondaryModelId } : {}) };
+        nextThreads = [fresh, ...nextThreads];
+        secondaryId = fresh.id;
+      } else if (secondaryModelId) {
+        nextThreads = nextThreads.map((thread) =>
+          thread.id === secondaryId ? { ...thread, modelId: secondaryModelId } : thread,
+        );
+      }
+      const nextWorkspace = {
+        ...workspace,
+        threads: nextThreads,
+        activeId: primaryId,
+        secondaryId,
+        activePane: "primary" as const,
+        splitPercent: workspace.splitPercent ?? 50,
+      };
+      return { ...current, workspace: nextWorkspace, status };
+    });
+  }, [storageReady]);
+
   return {
     sidebarThreads,
     workspaceSnapshot: () => workspaceRef.current,
     threads: storageReady ? threads : [], activeThread, status, statusLoaded, modelAction, unloadingModel: modelAction === UNLOADING_MODEL, submitting, draftAttachments: attachmentStates, attachingDocument, attachmentReady, savingAttachment, statusError, actionError, dismissActionError, storageReady, storageError, retryStorage, busy, computeDevice,
     submittingModelLoad: submitting && submission.current?.modelLoad ? submission.current : null,
     pendingReplyOutput: (thread: TextThread) => pendingTextReply(thread, liveJobRef.current),
-    primaryThread, secondaryThread, activePane, splitPercent: workspace.splitPercent ?? 50, compareThread, closePane, resizePanes, focusPane,
+    primaryThread, secondaryThread, activePane, splitPercent: workspace.splitPercent ?? 50, compareThread, openSplitPair, closePane, resizePanes, focusPane,
     folders: workspace.folders ?? EMPTY_CHAT_FOLDERS, organize,
     modelDefaults: workspace.modelDefaults, saveModelDefaults, clearModelDefaults,
     chatPresets: workspace.presets, saveChatPreset, applyChatPreset, deleteChatPreset,

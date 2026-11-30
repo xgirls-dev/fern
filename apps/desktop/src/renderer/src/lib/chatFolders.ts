@@ -5,6 +5,10 @@ export interface ChatFolder {
   name: string;
   parentId?: string;
   collapsed?: boolean;
+  systemPrompt?: string;
+  defaultModelId?: string;
+  workspacePath?: string;
+  mcpServerNames?: string[];
 }
 
 export const EMPTY_CHAT_FOLDERS: readonly ChatFolder[] = [];
@@ -14,7 +18,15 @@ export type ChatOrganizationAction =
   | { type: "create"; id: string; name: string; parentId?: string }
   | { type: "rename"; id: string; name: string }
   | { type: "toggle" | "delete"; id: string }
-  | { type: "move-chat" | "move-folder"; id: string; parentId?: string };
+  | { type: "move-chat" | "move-folder"; id: string; parentId?: string }
+  | {
+      type: "update-settings";
+      id: string;
+      systemPrompt?: string;
+      defaultModelId?: string;
+      workspacePath?: string;
+      mcpServerNames?: string[];
+    };
 
 type FolderIndex = ReadonlyMap<string, ChatFolder>;
 
@@ -77,7 +89,16 @@ export function normalizeChatFolders(value: unknown): ChatFolder[] {
     const name = cleanFolderName(item.name);
     if (!name) continue;
     index.set(item.id, {
-      id: item.id, name, parentId: typeof item.parentId === "string" ? item.parentId : undefined, collapsed: item.collapsed === true,
+      id: item.id,
+      name,
+      parentId: typeof item.parentId === "string" ? item.parentId : undefined,
+      collapsed: item.collapsed === true,
+      ...(typeof item.systemPrompt === "string" && item.systemPrompt.trim() ? { systemPrompt: item.systemPrompt.slice(0, 10_000) } : {}),
+      ...(typeof item.defaultModelId === "string" && item.defaultModelId.trim() ? { defaultModelId: item.defaultModelId.slice(0, 120) } : {}),
+      ...(typeof item.workspacePath === "string" && item.workspacePath.trim() ? { workspacePath: item.workspacePath.slice(0, 500) } : {}),
+      ...(Array.isArray(item.mcpServerNames)
+        ? { mcpServerNames: item.mcpServerNames.filter((s: unknown): s is string => typeof s === "string" && !!s.trim()).slice(0, 32) }
+        : {}),
     });
   }
   for (const folder of index.values()) {
@@ -130,5 +151,21 @@ export function organizeChats(workspace: TextThreadWorkspace, action: ChatOrgani
       if (!folder || folder.parentId === action.parentId || !canMoveChatFolder(index, folder.id, action.parentId)) return workspace;
       return { ...workspace, folders: revealChatFolder(folders, action.parentId).map((item) =>
         item.id === folder.id ? { ...item, parentId: action.parentId } : item) };
+    case "update-settings":
+      if (!folder) return workspace;
+      return {
+        ...workspace,
+        folders: folders.map((item) =>
+          item.id === folder.id
+            ? {
+                ...item,
+                systemPrompt: action.systemPrompt?.trim() || undefined,
+                defaultModelId: action.defaultModelId?.trim() || undefined,
+                workspacePath: action.workspacePath?.trim() || undefined,
+                mcpServerNames: action.mcpServerNames?.length ? action.mcpServerNames : undefined,
+              }
+            : item,
+        ),
+      };
   }
 }

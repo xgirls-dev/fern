@@ -87,7 +87,6 @@ export function getPythonEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PYTHONUNBUFFERED: "1",
-    PYTHONDONTWRITEBYTECODE: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONUTF8: "1",
     FERN_ROOT: getProjectRoot(),
@@ -98,9 +97,8 @@ export function getPythonEnvironment(): NodeJS.ProcessEnv {
     ...(bundledPythonHome ? { PYTHONHOME: bundledPythonHome } : {}),
     ...(bundledSitePackages
       ? {
-          PYTHONPATH: [bundledSitePackages, process.env.PYTHONPATH]
-            .filter(Boolean)
-            .join(delimiter),
+          PYTHONPATH: bundledSitePackages,
+          PYTHONNOUSERSITE: "1",
         }
       : {}),
   };

@@ -1,18 +1,54 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import Clapperboard from "lucide-react/dist/esm/icons/clapperboard.mjs";
-import Download from "lucide-react/dist/esm/icons/download.mjs";
-import ImagePlus from "lucide-react/dist/esm/icons/image-plus.mjs";
-import Square from "lucide-react/dist/esm/icons/square.mjs";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
+import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
+import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
+import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
+import { StopIcon as Square } from "@phosphor-icons/react/dist/csr/Stop";
+import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import type { BackendFailure } from "../../../preload/types";
 import { resolveAssetUrl } from "../lib/api";
 import { notify } from "../lib/notifications";
 import { readReference } from "../lib/reference";
 import type { useVideo } from "../hooks/useVideo";
-import { Button, ErrorMessage, InlineConfirmation, Input, PageHeader, Textarea } from "./ui/controls";
-import { Select } from "./ui/Select";
+import { isComposingKey } from "../lib/keyboard";
+import { Button, ErrorMessage, InlineConfirmation, Input, PageHeader, Select } from "./ui/controls";
+import {
+  ComposerClearButton,
+  ComposerEditor,
+  ComposerExpandButton,
+  ComposerMetric,
+  ComposerQuickMenu,
+  ComposerSurface,
+  ComposerToolbar,
+  togglePromptModifier,
+  type QuickModifierGroup,
+} from "./ui/Composer";
+import { TooltipScope } from "./ui/Tooltip";
 import "./VideoWorkspace.css";
 
-export function VideoWorkspace({ video, device, busyElsewhere, openModels, openCompute, backendFailure, backendConnecting, onRestartBackend, activity }: {
+const VIDEO_MOTION_GROUPS: readonly QuickModifierGroup[] = [
+  {
+    label: "Camera movement",
+    items: [
+      { label: "Slow dolly in", value: "slow smooth dolly in" },
+      { label: "Pan left", value: "gentle pan to the left" },
+      { label: "Subtle orbit", value: "subtle slow orbital camera move" },
+      { label: "Locked tripod", value: "locked tripod shot, steady frame" },
+    ],
+  },
+  {
+    label: "Scene motion",
+    items: [
+      { label: "Ambient breeze", value: "gentle ambient breeze and natural movement" },
+      { label: "Handheld drift", value: "subtle cinematic handheld drift" },
+      { label: "Soft parallax", value: "subtle depth parallax motion" },
+      { label: "Slow zoom", value: "slow continuous cinematic zoom" },
+    ],
+  },
+];
+
+export function VideoWorkspace({ active = true, video, device, busyElsewhere, openModels, openCompute, backendFailure, backendConnecting, onRestartBackend, activity }: {
+  active?: boolean;
   video: ReturnType<typeof useVideo>;
   device: "GPU" | "CPU";
   busyElsewhere: boolean;
@@ -74,13 +110,42 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
     }
   }
 
-  return <section className="shell-page video-workspace" aria-labelledby="video-heading">
-    <PageHeader className="shell-page-header" id="video-heading" title="Video" titleRef={heading}
-      description="Animate a still image with Wan 2.2 Turbo." />
+  const ratioStyle = {
+    ...(format?.width && format?.height ? { "--video-ratio": `${format.width} / ${format.height}` } : {}),
+    ...(clip?.width && clip?.height ? { "--video-clip-ratio": `${clip.width} / ${clip.height}` } : {}),
+  } as CSSProperties;
+
+  const statusBadge = !available
+    ? { tone: "", label: backendConnecting ? "Connecting…" : "Checking runtime…" }
+    : model?.runtimeReady
+      ? device === "CPU"
+        ? { tone: "ui-mono-badge--warn", label: "CPU selected" }
+        : { tone: "ui-mono-badge--brand", label: `${window.studio.platform === "darwin" ? "Apple" : "Intel"} GPU Ready` }
+      : { tone: "", label: "Setup required" };
+
+  return <section className="shell-page video-workspace" hidden={!active} aria-labelledby="video-heading" style={ratioStyle}>
+    <PageHeader
+      className="shell-page-header"
+      id="video-heading"
+      title="Video"
+      titleRef={heading}
+      description="Animate a still image locally with Wan 2.2 Turbo."
+      actions={
+        <span className={`ui-mono-badge ${statusBadge.tone}`}>
+          <span className="video-status-dot" aria-hidden="true" />
+          {statusBadge.label}
+        </span>
+      }
+    />
     <div className="shell-page-body video-body">
       <div className="video-columns">
         <form className="video-form" onSubmit={submit}>
-          <h2>Create a clip</h2>
+          <div className="video-card-header">
+            <h2>Create a clip</h2>
+            <span className="ui-mono-badge">
+              {format ? `${format.width} × ${format.height} · ${format.fps} fps` : "544 × 704 · 16 fps"}
+            </span>
+          </div>
           <fieldset disabled={running || pending || loadingImage}>
             <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose first frame"
               onChange={(event) => { void attach(event.target.files?.[0]); event.target.value = ""; }} />
@@ -91,32 +156,83 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
                 onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => { event.preventDefault(); void attach(event.dataTransfer.files[0]); }}>
                 {reference ? <img alt="First frame cropped to the output dimensions" src={reference.dataUrl} /> :
-                  <><ImagePlus size={21} aria-hidden="true" /><span>Choose or drop an image</span><small>PNG, JPEG, or WebP · up to 10 MB</small></>}
+                  <><ImagePlus size={20} aria-hidden="true" /><span>Choose or drop an image</span><small>PNG, JPEG, or WebP · up to 10 MB</small></>}
               </button>
               {reference ? <div className="video-reference-caption"><span title={reference.label}>{reference.label}</span>
-                <Button variant="ghost" onClick={() => video.setReference(undefined)}>Remove</Button></div> : null}
+                <Button variant="ghost" className="ui-button--sm" onClick={() => video.setReference(undefined)}>Remove</Button></div> : null}
             </div>
             <div className="video-field">
               <label htmlFor="video-prompt">Motion prompt</label>
-              <Textarea id="video-prompt" value={video.prompt} onChange={(event) => video.setPrompt(event.target.value)}
-                maxLength={2000} rows={4} placeholder="Describe how the subject and camera move…" />
+              <TooltipScope>
+                <ComposerSurface asDiv variant="embedded" className="video-prompt-composer">
+                  <ComposerEditor
+                    id="video-prompt"
+                    value={video.prompt}
+                    onChange={(event) => video.setPrompt(event.target.value)}
+                    maxLength={2000}
+                    rows={3}
+                    placeholder="Describe how the subject and camera move…"
+                    onKeyDown={(event) => {
+                      if (isComposingKey(event.nativeEvent)) return;
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canGenerate && !connectionError && !loadingImage && reference && video.prompt.trim()) {
+                        event.preventDefault();
+                        setSelected(null);
+                        video.generate();
+                      }
+                    }}
+                  />
+                  <ComposerToolbar
+                    left={
+                      <ComposerQuickMenu
+                        label="Camera & motion cues"
+                        title="Motion craft"
+                        subtitle="Click to toggle"
+                        side="bottom"
+                        groups={VIDEO_MOTION_GROUPS}
+                        currentValue={video.prompt}
+                        disabled={running || pending || loadingImage}
+                        onToggle={(value) => video.setPrompt(togglePromptModifier(video.prompt, value))}
+                      />
+                    }
+                    right={
+                      <>
+                        <ComposerMetric tone={video.prompt.length >= 1800 ? "warn" : undefined}>
+                          {video.prompt.length.toLocaleString()} / 2,000
+                        </ComposerMetric>
+                        <ComposerClearButton
+                          visible={Boolean(video.prompt.trim()) && !running && !pending && !loadingImage}
+                          label="Clear motion prompt"
+                          onClear={() => video.setPrompt("")}
+                        />
+                        <ComposerExpandButton visible={video.prompt.length >= 120 || video.prompt.split("\n").length >= 3} />
+                      </>
+                    }
+                  />
+                </ComposerSurface>
+              </TooltipScope>
             </div>
             <div className="video-format-row">
-              {format && frames !== undefined ? <div className="video-field">
+              <div className="video-field">
                 <label htmlFor="video-duration">Duration</label>
-                <Select id="video-duration" value={frames} onChange={video.setFrames} disabled={running || pending || loadingImage}
-                  options={format.frameOptions.map((count) => ({ value: count,
-                    label: `${(count / format.fps).toFixed(count === format.defaultFrames ? 2 : 0)} s`,
-                  }))} />
-              </div> : null}
+                {format && frames !== undefined ? (
+                  <Select id="video-duration" value={frames} onChange={video.setFrames} disabled={running || pending || loadingImage}
+                    options={format.frameOptions.map((count) => ({ value: count,
+                      label: `${(count / format.fps).toFixed(count === format.defaultFrames ? 2 : 0)} s`,
+                    }))} />
+                ) : (
+                  <Select id="video-duration" value={0} onChange={() => {}} disabled
+                    options={[{ value: 0, label: "Loading…" }]} />
+                )}
+              </div>
               <div className="video-field">
                 <label htmlFor="video-seed">Seed</label>
                 <Input id="video-seed" value={video.seed} onChange={(event) => video.setSeed(event.target.value)}
                   type="number" inputMode="numeric" min={0} max={2147483647} step={1} required />
               </div>
             </div>
-            <span className="video-status">{format ? `${format.width} × ${format.height} · ${format.fps} fps` : "544 × 704 · 1.31 s · 16 fps"}
-              {format && frames !== format.defaultFrames ? " · Longer clips take more time and GPU memory." : ""}</span>
+            {format && frames !== format.defaultFrames ? (
+              <span className="video-status">Longer clips take more time and GPU memory.</span>
+            ) : null}
           </fieldset>
           {backendFailure ? <div className="video-setup">
             <ErrorMessage>{backendFailure.message}</ErrorMessage>
@@ -139,10 +255,10 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
             ? <ErrorMessage>{error || connectionError || job?.error}</ErrorMessage> : null}
           <div className="video-actions">
             {running ? <Button onClick={() => void video.update("stop")} disabled={!available || pending || job?.status === "stopping"}>
-              <Square size={13} fill="currentColor" aria-hidden="true" /> Stop
+              <Square size={14} weight="fill" aria-hidden="true" /> Stop
             </Button> : <Button type="submit" variant="primary"
               disabled={!canGenerate || Boolean(connectionError) || !reference || !video.prompt.trim() || loadingImage}>
-              Generate video
+              <Play size={14} weight="fill" aria-hidden="true" /> Generate video
             </Button>}
             <span className="video-status" role="status">{loadingImage ? "Reading first frame…" : available && (running ? job?.phase
               : interrupted ? "Video generation was interrupted. Generate again to retry this clip."
@@ -151,9 +267,9 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
         </form>
 
         <section className="video-results" aria-labelledby="video-preview-heading">
-          <div className="video-results-header">
+          <div className="video-card-header">
             <h2 id="video-preview-heading">Preview</h2>
-            {clip ? <Button onClick={() => void exportClip()} disabled={saving}><Download size={15} aria-hidden="true" /> Save WebM</Button> : null}
+            {clip ? <Button onClick={() => void exportClip()} disabled={saving}><Download size={14} aria-hidden="true" /> Save WebM</Button> : null}
           </div>
           {clip ? <>
             <div className="video-preview">
@@ -164,8 +280,10 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
             {available && playbackError === clip.id ? <ErrorMessage>Video playback failed. You can still save the file.</ErrorMessage> : null}
             <p className="video-clip-prompt">{clip.prompt}</p>
             <div className="video-clip-details">
-              <span>{clip.width} × {clip.height} · {clip.duration.toFixed(2)} s · Seed {clip.seed}</span>
-              <Button ref={deleteButton} variant="ghost" disabled={!available} onClick={() => setRemoving(clip.id)}>Delete</Button>
+              <span className="video-spec-line">{clip.width} × {clip.height} · {clip.duration.toFixed(2)} s · Seed {clip.seed}</span>
+              <Button ref={deleteButton} variant="ghost" className="ui-button--sm" disabled={!available} onClick={() => setRemoving(clip.id)}>
+                <Trash2 size={14} aria-hidden="true" /> Delete
+              </Button>
             </div>
             {removing === clip.id ? <InlineConfirmation confirmLabel="Delete clip" disabled={!available || pending}
               onCancel={() => { setRemoving(null); deleteButton.current?.focus(); }}
@@ -173,7 +291,7 @@ export function VideoWorkspace({ video, device, busyElsewhere, openModels, openC
               Permanently delete this video from Fern?
             </InlineConfirmation> : null}
           </> : <div className="video-preview video-preview-empty">
-            <Clapperboard size={24} strokeWidth={1.5} aria-hidden="true" />
+            <Clapperboard size={20} aria-hidden="true" />
             <span>{available && running ? "Rendering your first clip…" : "Generated clips appear here."}</span>
           </div>}
           {allClips.length > 0 ? <section className="video-history" aria-labelledby="video-history-heading">

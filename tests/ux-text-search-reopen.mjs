@@ -141,7 +141,8 @@ try {
   };
   await page.route("**/api/storage/status", (route) => route.fulfill({ json: storage }));
   await page.route("**/api/storage/clear-local-data", (route) => route.fulfill({ json: { storage } }));
-  await button("Local data").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await button("Clear Local Data").click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.closedSearchWorkers)).toBe(1);

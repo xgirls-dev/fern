@@ -1,20 +1,31 @@
 import { ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { getApiScriptPath, getPythonEnvironment, getPythonExecutable, getProjectRoot } from "./paths";
 
-const HEALTH_TIMEOUT_MS = 60_000;
-const HEALTH_INTERVAL_MS = 250;
+const READY_TIMEOUT_MS = 60_000;
+const HEALTH_INTERVAL_MS = 100;
 const HEALTH_PROBE_TIMEOUT_MS = 2_000;
 
 export class PythonBackend {
   private process: ChildProcess | null = null;
-  readonly port: number;
+  private boundPort: number;
+  readonly authToken: string;
 
-  constructor(port: number, private readonly onUnexpectedExit: () => void) {
-    this.port = port;
+  constructor(
+    private readonly allowCors: boolean,
+    private readonly onUnexpectedExit: () => void,
+    requestedPort = 0,
+  ) {
+    this.boundPort = requestedPort;
+    this.authToken = randomBytes(32).toString("hex");
+  }
+
+  get port(): number {
+    return this.boundPort;
   }
 
   get baseUrl(): string {
-    return `http://127.0.0.1:${this.port}`;
+    return `http://127.0.0.1:${this.boundPort}`;
   }
 
   async start(): Promise<void> {
@@ -25,22 +36,55 @@ export class PythonBackend {
     const python = getPythonExecutable();
     const script = getApiScriptPath();
     const root = getProjectRoot();
+    const args = [script, "--port", String(this.boundPort), "--desktop"];
+    if (this.allowCors) {
+      args.push("--cors");
+    }
 
-    this.process = spawn(
-      python,
-      [script, "--port", String(this.port), "--cors", "--desktop"],
-      {
-        cwd: root,
-        env: getPythonEnvironment(),
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        detached: process.platform !== "win32",
-      },
-    );
+    const env = {
+      ...getPythonEnvironment(),
+      FERN_API_TOKEN: this.authToken,
+    };
 
-    const proc = this.process;
+    let resolveReady: ((port: number) => void) | null = null;
+    let rejectReady: ((error: Error) => void) | null = null;
+    const readyPromise = new Promise<number>((resolve, reject) => {
+      resolveReady = resolve;
+      rejectReady = reject;
+    });
+
+    const proc = spawn(python, args, {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
+    this.process = proc;
+
+    let stdoutBuffer = "";
     proc.stdout?.on("data", (chunk: Buffer) => {
-      process.stdout.write(`[python] ${chunk.toString("utf8")}`);
+      const text = chunk.toString("utf8");
+      process.stdout.write(`[python] ${text}`);
+      if (!resolveReady) return;
+      stdoutBuffer += text;
+      const lines = stdoutBuffer.split(/\r?\n/);
+      stdoutBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("FERN_READY ")) continue;
+        try {
+          const parsed = JSON.parse(line.slice("FERN_READY ".length)) as { port?: unknown };
+          if (typeof parsed.port === "number" && parsed.port > 0 && parsed.port <= 65535) {
+            const done = resolveReady;
+            resolveReady = null;
+            rejectReady = null;
+            done?.(parsed.port);
+            return;
+          }
+        } catch {
+          // Ignore malformed ready line and keep waiting.
+        }
+      }
     });
 
     proc.stderr?.on("data", (chunk: Buffer) => {
@@ -51,10 +95,22 @@ export class PythonBackend {
     proc.once("error", (error) => {
       spawnError = error;
       if (this.process === proc) this.process = null;
+      if (rejectReady) {
+        const fail = rejectReady;
+        resolveReady = null;
+        rejectReady = null;
+        fail(error);
+      }
     });
     proc.on("exit", (code, signal) => {
       if (code !== 0 && code !== null) {
         console.error(`Python backend exited with code ${code} (${signal ?? "no signal"})`);
+      }
+      if (rejectReady) {
+        const fail = rejectReady;
+        resolveReady = null;
+        rejectReady = null;
+        fail(new Error("Fern's Python backend exited during startup."));
       }
       if (this.process !== proc) return;
       this.process = null;
@@ -64,18 +120,39 @@ export class PythonBackend {
         try {
           process.kill(-proc.pid, "SIGKILL");
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error("Could not stop Fern's backend workers:", error);
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+            console.error("Could not stop Fern's backend workers:", error);
+          }
         }
       }
       this.onUnexpectedExit();
     });
 
-    const checkProcess = () => {
+    const timeout = setTimeout(() => {
+      if (rejectReady) {
+        const fail = rejectReady;
+        resolveReady = null;
+        rejectReady = null;
+        fail(new Error("Timed out waiting for Fern's local service to bind."));
+      }
+    }, READY_TIMEOUT_MS);
+    timeout.unref();
+
+    try {
+      const boundPort = await readyPromise;
+      this.boundPort = boundPort;
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    if (spawnError) throw spawnError;
+    if (this.process !== proc) throw new Error("Fern's Python backend exited during startup.");
+
+    // Fast single-shot health confirmation once bound.
+    await this.waitForHealth(() => {
       if (spawnError) throw spawnError;
       if (this.process !== proc) throw new Error("Fern's Python backend exited during startup.");
-    };
-    await this.waitForHealth(checkProcess);
-    checkProcess();
+    });
   }
 
   async stop(): Promise<void> {
@@ -87,7 +164,12 @@ export class PythonBackend {
     this.process = null;
 
     await new Promise<void>((resolve) => {
-      const finish = () => resolve();
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
       const signalBackend = (signal: NodeJS.Signals) => {
         if (process.platform === "win32" || !proc.pid) {
           proc.kill(signal);
@@ -106,11 +188,21 @@ export class PythonBackend {
 
       const timeout = setTimeout(() => {
         if (process.platform === "win32" && proc.pid) {
-          spawn("taskkill", ["/pid", String(proc.pid), "/f", "/t"], { windowsHide: true });
+          const killer = spawn("taskkill", ["/pid", String(proc.pid), "/f", "/t"], { windowsHide: true });
+          const fallback = setTimeout(finish, 1_500);
+          fallback.unref();
+          killer.once("close", () => {
+            clearTimeout(fallback);
+            finish();
+          });
+          killer.once("error", () => {
+            clearTimeout(fallback);
+            finish();
+          });
         } else {
           signalBackend("SIGKILL");
+          finish();
         }
-        finish();
       }, 2_000);
       timeout.unref();
 
@@ -130,7 +222,7 @@ export class PythonBackend {
   }
 
   private async waitForHealth(checkProcess: () => void): Promise<void> {
-    const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+    const deadline = Date.now() + 10_000;
 
     while (Date.now() < deadline) {
       checkProcess();
@@ -140,12 +232,11 @@ export class PythonBackend {
         });
         if (response.ok) return;
       } catch {
-        // Backend still booting.
+        // Backend socket finishing bind.
       }
       await new Promise((resolve) => setTimeout(resolve, HEALTH_INTERVAL_MS));
     }
 
-    throw new Error(`Python API did not become ready on port ${this.port}`);
+    throw new Error(`Python API did not become ready on port ${this.boundPort}`);
   }
 }
-

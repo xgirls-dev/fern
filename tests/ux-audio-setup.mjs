@@ -70,7 +70,8 @@ try {
   await expect(setup).not.toHaveAccessibleDescription(/Download/);
   await page.getByRole("group", { name: "Model size" }).getByRole("button", { name: /^0\.6B/ }).click();
 
-  await button("Models").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await button("Audio").click();
   const audioCard = (name) => page.getByRole("article").filter({ has: page.getByRole("heading", { name, exact: true }) });
   await expect(audioCard(preset.label).getByRole("button", { name: "Install", exact: true }))
@@ -78,7 +79,7 @@ try {
   await expect(audioCard(largePreset.label).getByRole("button", { name: "Set up runtime", exact: true }))
     .toHaveAccessibleDescription(/Device\s+Intel GPU.*runtime is set up separately/);
 
-  await button("Preferences").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await chooseSelectOption(page.getByLabel("Generation device", { exact: true }), "CPU");
   await button("Audio thread: New audio thread").click();
   await expect(script).toHaveValue(draft);

@@ -370,37 +370,71 @@ class GGUFServer:
             selected = self._select_device(executable, env, flags)
             if discovery_started is not None:
                 self.startup_timing["deviceDiscoveryMs"] = (time.perf_counter() - discovery_started) * 1000
-            command = [
-                str(executable), "--model", str(model), "--device", selected, "--n-gpu-layers",
-                "0" if backend == "cpu" else "999",
-                "--host", "127.0.0.1", "--port", str(port), "--api-key", self.key, "--no-webui",
-                "--ctx-size", str(context_size), "--parallel", "1", "--reasoning-format", "deepseek",
-                "--jinja", "--no-context-shift",
-                # Startup phases and GPU placement are emitted at trace verbosity.
-                "--log-timestamps", "-lv", "4",
-            ]
-            for option, flag in (
-                ("flashAttention", "--flash-attn"), ("promptBatch", "--batch-size"), ("microBatch", "--ubatch-size"),
-                ("keyCacheType", "--cache-type-k"), ("valueCacheType", "--cache-type-v"),
-            ):
-                if option in self.load_options:
-                    command.extend((flag, str(self.load_options[option])))
-            if projector:
-                command += ["--mmproj", str(projector), "--image-max-tokens", str(MAX_IMAGE_TOKENS)]
-                command.append("--mmproj-offload" if gpu_projector else "--no-mmproj-offload")
+            gpu_layers = "0" if backend == "cpu" else str(
+                self.load_options["gpuLayers"]
+                if "gpuLayers" in self.load_options and self.load_options["gpuLayers"] is not None
+                else 999
+            )
+
+            def build_command(include_draft: bool) -> list[str]:
+                cmd = [
+                    str(executable), "--model", str(model), "--device", selected, "--n-gpu-layers",
+                    gpu_layers,
+                    "--host", "127.0.0.1", "--port", str(port), "--api-key", self.key, "--no-webui",
+                    "--ctx-size", str(context_size), "--parallel", "1", "--reasoning-format", "deepseek",
+                    "--jinja", "--no-context-shift",
+                    # Startup phases and GPU placement are emitted at trace verbosity.
+                    "--log-timestamps", "-lv", "4",
+                ]
+                for option, flag in (
+                    ("flashAttention", "--flash-attn"), ("promptBatch", "--batch-size"), ("microBatch", "--ubatch-size"),
+                    ("keyCacheType", "--cache-type-k"), ("valueCacheType", "--cache-type-v"),
+                ):
+                    if option in self.load_options and self.load_options[option] is not None:
+                        cmd.extend((flag, str(self.load_options[option])))
+                if include_draft and self.load_options.get("draftModelPath"):
+                    cmd.extend(("--model-draft", str(self.load_options["draftModelPath"])))
+                    cmd.extend(("--n-gpu-layers-draft", "0" if backend == "cpu" else "999"))
+                    if self.load_options.get("draftMax") is not None:
+                        cmd.extend(("--draft-max", str(self.load_options["draftMax"])))
+                if projector:
+                    cmd += ["--mmproj", str(projector), "--image-max-tokens", str(MAX_IMAGE_TOKENS)]
+                    cmd.append("--mmproj-offload" if gpu_projector else "--no-mmproj-offload")
+                return cmd
+
+            has_draft = bool(self.load_options.get("draftModelPath"))
+            command = build_command(include_draft=has_draft)
             if on_phase is not None:
                 if backend == "metal":
                     on_phase("selecting-device", "Preparing Apple GPU…")
                 else:
                     on_phase("loading-model", "Loading model…")
             server_started = time.perf_counter()
-            with self.log_path.open("wb") as log:
-                self.process = subprocess.Popen(
-                    command, cwd=executable.parent, env=env, stdin=subprocess.DEVNULL,
-                    stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
-                )
-            startup = _StartupLog(self.log_path, on_phase)
-            self._wait_ready(startup)
+            try:
+                with self.log_path.open("wb") as log:
+                    self.process = subprocess.Popen(
+                        command, cwd=executable.parent, env=env, stdin=subprocess.DEVNULL,
+                        stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
+                    )
+                startup = _StartupLog(self.log_path, on_phase)
+                self._wait_ready(startup)
+            except RuntimeError:
+                if not has_draft:
+                    raise
+                # Draft/target tokenizer mismatch or incompatible draft model: retry cleanly without speculative decoding.
+                self.close(force=True)
+                self.load_options = {k: v for k, v in self.load_options.items() if k not in ("draftModelPath", "draftMax")}
+                if on_phase is not None:
+                    on_phase("loading-model", "Draft model incompatible — loading target model…")
+                command = build_command(include_draft=False)
+                server_started = time.perf_counter()
+                with self.log_path.open("wb") as log:
+                    self.process = subprocess.Popen(
+                        command, cwd=executable.parent, env=env, stdin=subprocess.DEVNULL,
+                        stdout=log, stderr=subprocess.STDOUT, creationflags=flags,
+                    )
+                startup = _StartupLog(self.log_path, on_phase)
+                self._wait_ready(startup)
             self.startup_timing["serverReadyMs"] = (time.perf_counter() - server_started) * 1000
             startup.read(notify=False)
             self.startup_timing.update(startup.timings())
@@ -450,8 +484,19 @@ class GGUFServer:
         devices = result.stdout + result.stderr
         if self.backend == "openvino":
             match = re.search(rf"\b(OPENVINO\d+):\s+GGML_OPENVINO_DEVICE={self.device}(?:\s|\.)", devices)
+        elif self.backend == "cuda":
+            match = re.search(r"\b(CUDA\d+):", devices)
+            if not match:
+                raise RuntimeError("The CUDA GGUF runtime did not detect a compatible NVIDIA GPU.")
         else:
-            match = re.search(r"\b(Vulkan\d+):\s+.*Intel", devices, re.IGNORECASE)
+            if self.device == "NVIDIA_GPU":
+                match = re.search(r"\b(Vulkan\d+):\s+.*NVIDIA", devices, re.IGNORECASE)
+            else:
+                match = (
+                    re.search(r"\b(Vulkan\d+):\s+.*Intel", devices, re.IGNORECASE)
+                    or re.search(r"\b(Vulkan\d+):\s+.*NVIDIA", devices, re.IGNORECASE)
+                    or re.search(r"\b(Vulkan\d+):\s+(?!.*(?:llvmpipe|Microsoft Basic Render)).+", devices, re.IGNORECASE)
+                )
             if not match:
                 raise VulkanDriverError(
                     "Vulkan could not find a compatible Intel GPU. " +
@@ -631,13 +676,22 @@ class GGUFServer:
         options: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": reasoning}}
         if request.get("tools"):
             options.update(tools=request["tools"], tool_choice=request.get("toolChoice", "auto"), parallel_tool_calls=False)
+        if isinstance(request.get("jsonSchema"), dict) and request["jsonSchema"]:
+            options["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "fern_structured_output",
+                    "strict": True,
+                    "schema": request["jsonSchema"],
+                },
+            }
         requested_tokens = request["maxNewTokens"]
         # Leave room for history when fitting it, and let longer responses use the
         # remaining window once the prompt and any image overhead are measured.
         reserved_tokens = min(requested_tokens, self.context_size // 2)
         context_budget = self.context_size - 256
         history = recent_images(request["messages"])
-        if system := request.get("systemPrompt", "").strip():
+        if system := (request.get("systemPrompt") or "").strip():
             history = [{"role": "system", "content": system}, *history]
         thread = request.get("threadId", "")
 
@@ -699,15 +753,19 @@ class GGUFServer:
                 content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": content}]
             turn = {key: value for key, value in message.items() if key != "imagePath"}
             messages.append({**turn, "content": content})
-        body = {
+        body: dict[str, Any] = {
             **options, "messages": messages, "max_tokens": max_tokens,
-            "temperature": request["temperature"], "top_p": request["topP"], "seed": request["seed"],
+            "temperature": request["temperature"], "top_p": request["topP"],
             "stream": True, "stream_options": {"include_usage": True}, "return_progress": True,
         }
+        if request.get("seed") is not None:
+            body["seed"] = int(request["seed"])
         sampling = request.get("sampling") or {}
         for option, parameter in (("topK", "top_k"), ("minP", "min_p"), ("repeatPenalty", "repeat_penalty"), ("stopSequences", "stop")):
             if option in sampling:
                 body[parameter] = sampling[option]
+        if isinstance(request.get("responseFormat"), dict):
+            body["response_format"] = request["responseFormat"]
         text, thoughts = [], []
         calls = {}
         usage = {}

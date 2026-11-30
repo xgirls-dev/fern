@@ -30,23 +30,30 @@ def read_connection():
                 raise ValueError("Invalid connection permissions")
             value = json.load(descriptor)
         port, pid, outputs = value["port"], value["pid"], Path(value["outputs"])
+        token = value.get("token")
+        if token is not None and (not isinstance(token, str) or not token):
+            raise ValueError("Invalid Fern token")
         if type(port) is not int or not 0 < port <= 65535 or type(pid) is not int or pid <= 0:
             raise ValueError("Invalid Fern connection")
         if not outputs.is_absolute():
             raise ValueError("Invalid Fern output directory")
         os.kill(pid, 0)
-        return port, outputs
+        return port, outputs, token
     except (OSError, TypeError, ValueError, KeyError) as error:
         raise RuntimeError(OPEN_FERN) from error
 
 
-def request(port, path, payload=None):
+def request(port, path, payload=None, token=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         if payload is None:
-            connection.request("GET", path)
+            connection.request("GET", path, headers=headers)
         else:
-            connection.request("POST", path, json.dumps(payload), {"Content-Type": "application/json"})
+            headers["Content-Type"] = "application/json"
+            connection.request("POST", path, json.dumps(payload), headers)
         response = connection.getresponse()
         result = json.load(response)
         if not 200 <= response.status < 300:
@@ -62,10 +69,10 @@ def generate(prompt):
     prompt = prompt.strip()
     if not prompt or len(prompt) > 2000:
         raise RuntimeError("Enter a wallpaper prompt with 1 to 2,000 characters.")
-    port, outputs = read_connection()
-    if request(port, "/api/health").get("service") != "fern":
+    port, outputs, token = read_connection()
+    if request(port, "/api/health", token=token).get("service") != "fern":
         raise RuntimeError(OPEN_FERN)
-    models = request(port, "/api/models")["models"]
+    models = request(port, "/api/models", token=token)["models"]
     if not any(model.get("id") == "4b" and model.get("installed") for model in models):
         raise RuntimeError("Install FLUX.2 Klein 4B in Fern’s Models library first.")
 
@@ -78,7 +85,7 @@ def generate(prompt):
         "height": 720,
         "seed": secrets.randbelow(2**31),
         "thread_id": thread_id,
-    })["job"]
+    }, token=token)["job"]
     job_id = job["id"]
     deadline = time.monotonic() + 30 * 60
     while job.get("id") == job_id and job.get("threadId") == thread_id:
@@ -97,7 +104,7 @@ def generate(prompt):
         if time.monotonic() >= deadline:
             raise RuntimeError("Waiting for Fern timed out. Check generation in the Fern app.")
         time.sleep(1.5)
-        job = request(port, "/api/flux2/status?images=0&model=4b")["job"]
+        job = request(port, "/api/flux2/status?images=0&model=4b", token=token)["job"]
     raise RuntimeError("Fern switched to another image job before the wallpaper could be retrieved.")
 
 

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />
+  <style>
+    :root {
+      color-scheme: light;
+      --artifact-bg: #ffffff;
+      --artifact-fg: #141414;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --artifact-bg: #161616;
+      --artifact-fg: #f4f4f4;
+    }
+    html, body {
+      margin: 0;
+      width: 100%;
+      min-height: 100%;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--artifact-bg);
+      color: var(--artifact-fg);
+    }
+    body[data-mode="svg"] {
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+    }
+    body[data-mode="svg"] svg {
+      max-width: 100%;
+      max-height: 100%;
+      transform-origin: center;
+      transition: transform 120ms ease;
+    }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script>
+    (function () {
+      function sendLog(level, args) {
+        try {
+          var text = Array.prototype.map.call(args, function (a) {
+            if (typeof a === "string") return a;
+            try { return JSON.stringify(a); } catch (_) { return String(a); }
+          }).join(" ");
+          parent.postMessage({ __fernArtifactLog: true, level: level, text: text.slice(0, 600) }, "*");
+        } catch (_) {}
+      }
+
+      ["log", "warn", "error"].forEach(function (level) {
+        var orig = console[level];
+        console[level] = function () {
+          sendLog(level, arguments);
+          if (orig) orig.apply(console, arguments);
+        };
+      });
+
+      window.addEventListener("error", function (e) {
+        sendLog("error", [e.message || "Runtime error"]);
+      });
+      window.addEventListener("unhandledrejection", function (e) {
+        sendLog("error", [String(e.reason || "Unhandled promise rejection")]);
+      });
+
+      window.addEventListener("securitypolicyviolation", function (e) {
+        sendLog("warn", ["Blocked by offline sandbox CSP (" + (e.effectiveDirective || "policy") + "): " + (e.blockedURI || "external resource")]);
+      });
+
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          try { parent.postMessage({ __fernArtifactEscape: true }, "*"); } catch (_) {}
+        }
+      });
+
+      window.addEventListener("message", function (event) {
+        var data = event.data;
+        if (!data || !data.__fernArtifactRender) return;
+        document.head.querySelectorAll("[data-artifact-style]").forEach(function (el) { el.remove(); });
+        document.documentElement.setAttribute("data-theme", data.dark ? "dark" : "light");
+        document.body.dataset.mode = data.mode || "html";
+
+        if (data.mode === "svg") {
+          document.body.innerHTML = data.source || "";
+          var svg = document.body.querySelector("svg");
+          if (svg) svg.style.transform = "scale(" + ((data.zoom || 100) / 100) + ")";
+          return;
+        }
+
+        if (data.mode === "js") {
+          document.body.innerHTML = '<div id="app" style="padding:16px;font-size:13px;"></div>';
+          try {
+            (0, eval)(data.source || "");
+          } catch (err) {
+            console.error(err && err.message ? err.message : String(err));
+          }
+          return;
+        }
+
+        // HTML mode: parse safely and execute inline JS in global window scope so inline onclick handlers work.
+        var parser = new DOMParser();
+        var doc = parser.parseFromString(data.source || "", "text/html");
+        doc.head.querySelectorAll("style").forEach(function (st) {
+          var clone = document.createElement("style");
+          clone.setAttribute("data-artifact-style", "1");
+          clone.textContent = st.textContent;
+          document.head.appendChild(clone);
+        });
+        document.body.innerHTML = doc.body ? doc.body.innerHTML : (data.source || "");
+        var jsTypes = { "": true, "text/javascript": true, "application/javascript": true, "text/ecmascript": true };
+        doc.querySelectorAll("script").forEach(function (sc) {
+          if (sc.src) {
+            sendLog("warn", ["Skipped external script in offline sandbox: " + sc.getAttribute("src")]);
+            return;
+          }
+          var scriptType = (sc.getAttribute("type") || "").trim().toLowerCase();
+          if (!jsTypes[scriptType]) return;
+          if (sc.textContent) {
+            try {
+              (0, eval)(sc.textContent);
+            } catch (err) {
+              console.error(err && err.message ? err.message : String(err));
+            }
+          }
+        });
+      });
+
+      parent.postMessage({ __fernArtifactReady: true }, "*");
+    })();
+  </script>
+</body>
+</html>

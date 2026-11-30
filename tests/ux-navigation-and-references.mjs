@@ -21,8 +21,8 @@ try {
   assert.equal(scrolling.owner, "auto"); assert(scrolling.overflowing);
   assert(scrolling.nested.every((value) => value === "visible"), "Thread groups must share the sidebar scroll container");
   await page.locator(".sidebar-scroll-area").evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect(button("Models")).toBeInViewport();
-  await expect(button("Preferences")).toBeInViewport();
+  await expect(button("Images")).toBeInViewport();
+  await expect(button("Settings")).toBeInViewport();
   await page.locator(".sidebar-scroll-area").evaluate((element) => { element.scrollTop = 0; });
 
   const searchThreads = button("Search threads");
@@ -53,11 +53,12 @@ try {
   await expect(threadSearch).toHaveCount(0);
   await expect(searchThreads).toBeFocused();
 
-  await button("Models").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
   await page.getByRole("heading", { name: "Image models", exact: true }).waitFor();
-  const modelLayout = await page.locator(".models-view").evaluate((view) => ({ width: view.getBoundingClientRect().width, mainWidth: view.closest("main").getBoundingClientRect().width, bodyOverflow: view.querySelector(".models-body").scrollWidth > view.querySelector(".models-body").clientWidth }));
-  assert(Math.abs(modelLayout.width - modelLayout.mainWidth) <= 2, "Models must fill the main view, not an inspector column");
+  const modelLayout = await page.locator(".models-view").evaluate((view) => ({ width: view.getBoundingClientRect().width, paneWidth: view.closest(".settings-pane").getBoundingClientRect().width, bodyOverflow: view.querySelector(".models-body").scrollWidth > view.querySelector(".models-body").clientWidth }));
+  assert(Math.abs(modelLayout.width - modelLayout.paneWidth) <= 2, "Models must fill the settings content pane, not an inspector column");
   assert.equal(modelLayout.bodyOverflow, false, "Model management must not scroll horizontally");
   await page.screenshot({ path: `${dir}/models-image-panel.png` });
   await expect(page.getByLabel("Hugging Face repository")).toBeHidden();
@@ -90,7 +91,7 @@ try {
   await button("Audio").click();
   await page.getByRole("heading", { name: "Audio models", exact: true }).waitFor();
   await expect(page.getByRole("heading", { name: "Custom Voice · 0.6B" })).toBeVisible();
-  await button("Preferences").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Image models" })).toHaveCount(0);
 
   await page.locator('.sidebar-thread-button[data-thread-id="study"]').click();

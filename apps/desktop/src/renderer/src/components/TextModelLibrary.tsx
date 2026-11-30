@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import MessageSquare from "lucide-react/dist/esm/icons/message-square.mjs";
+import { ChatCircleIcon as MessageSquare } from "@phosphor-icons/react/dist/csr/ChatCircle";
 import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus } from "./ui/controls";
+import { HubModelDiscovery } from "./HubModelDiscovery";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
 import { formatTextModelDownloadSize, isTextModelInstalling, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
@@ -33,8 +34,10 @@ export function TextModelLibrary({ studio, recommendedId }: { studio: ReturnType
       {status.ggufAvailable && <Button type="button" disabled={busy} onClick={() => void studio.importModel("gguf")}>Import GGUF</Button>}
     </div></div>
     {error ? <ErrorMessage>{error}</ErrorMessage> : null}
-    {!studio.statusLoaded ? <p role="status">Checking text models…</p> : null}
-    <div className="model-library-grid">
+    <div className="model-library-grid" style={!studio.statusLoaded ? { minHeight: 240 } : undefined}>
+      {!studio.statusLoaded && !ordered.length ? (
+        <p className="model-library-note" role="status">Checking text models…</p>
+      ) : null}
       {ordered.map((model) => {
         const install = status.modelInstall?.modelId === model.id ? status.modelInstall : undefined;
         const installing = isTextModelInstalling(install);
@@ -58,7 +61,7 @@ export function TextModelLibrary({ studio, recommendedId }: { studio: ReturnType
         const modelNameId = `${requirementsPrefix}${model.id}-name`;
         const device = studio.computeDevice === "CPU" ? "CPU" : gguf && window.studio.platform === "darwin" ? "Apple GPU" : "Intel GPU";
         return <ModelCard key={model.id}>
-          <ModelCardHeading icon={<MessageSquare size={17} />}><div className="model-card-heading"><h4 id={modelNameId}>{model.name}</h4>
+          <ModelCardHeading icon={<MessageSquare size={16} />}><div className="model-card-heading"><h4 id={modelNameId}>{model.name}</h4>
             {model.id === recommendedId && <span className="model-card-badge">{needsRepair ? "Current chat" : "Recommended"}</span>}</div></ModelCardHeading>
           <p>{!showRequirements && `${formatTextModelDownloadSize(model.bytes)} · `}{gguf ? "GGUF" : "OpenVINO"} · {capabilities}</p>
           {showRequirements && <dl className="model-download-requirements" id={requirementsId}>
@@ -128,5 +131,6 @@ export function TextModelLibrary({ studio, recommendedId }: { studio: ReturnType
         </div>}
       </article>;
     })}</div> : null}
+    <HubModelDiscovery ggufAvailable={Boolean(status.ggufAvailable)} onModelInstalled={() => void refreshModels()} />
   </section>;
 }

@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import Dices from "lucide-react/dist/esm/icons/dices.mjs";
-import Lock from "lucide-react/dist/esm/icons/lock.mjs";
-import LockOpen from "lucide-react/dist/esm/icons/lock-open.mjs";
-import Shuffle from "lucide-react/dist/esm/icons/shuffle.mjs";
+import { DiceFiveIcon as Dices } from "@phosphor-icons/react/dist/csr/DiceFive";
+import { LockSimpleIcon as Lock } from "@phosphor-icons/react/dist/csr/LockSimple";
+import { LockSimpleOpenIcon as LockOpen } from "@phosphor-icons/react/dist/csr/LockSimpleOpen";
+import { ShuffleIcon as Shuffle } from "@phosphor-icons/react/dist/csr/Shuffle";
 import { imageDimensionLimits, type ImageDimensionHints } from "../lib/imageDimensions";
 import { fixedImagePreset, isKleinLoraModel, maxImageBatch } from "../lib/imageModels";
 import type { StudioSettings } from "../lib/types";
@@ -79,7 +79,7 @@ export function ImageCanvasFields({
       </div>
       <TooltipIconButton disabled={disabled || fixedCanvas} onClick={() => onChange({ width: settings.height, height: settings.width })}
         tooltip="Swap width and height" aria-label="Swap width and height">
-        <Shuffle size={15} aria-hidden="true" />
+        <Shuffle size={16} aria-hidden="true" />
       </TooltipIconButton>
       <div className="field">
         <label htmlFor={heightId}>Height</label>
@@ -108,11 +108,11 @@ export function ImageSamplingFields({ model, settings, errors, disabled, idPrefi
           value={settings.seed} onChange={(seed) => onChange({ seed })} />
         <TooltipIconButton disabled={disabled} tooltip="Randomize seed" aria-label="Randomize seed"
           onClick={() => onChange({ seed: Math.floor(Math.random() * 1_000_000_000) })}>
-          <Dices size={15} aria-hidden="true" />
+          <Dices size={16} aria-hidden="true" />
         </TooltipIconButton>
         <TooltipIconButton disabled={disabled} tooltip={lockLabel} aria-label={lockLabel} aria-pressed={settings.seedLocked}
           onClick={() => onChange({ seedLocked: !settings.seedLocked })}>
-          {settings.seedLocked ? <Lock size={15} aria-hidden="true" /> : <LockOpen size={15} aria-hidden="true" />}
+          {settings.seedLocked ? <Lock size={16} aria-hidden="true" /> : <LockOpen size={16} aria-hidden="true" />}
         </TooltipIconButton>
       </div>
     </div>

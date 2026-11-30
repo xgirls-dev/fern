@@ -1,13 +1,13 @@
 import { memo, useEffect, useState, type MouseEvent, type RefObject } from "react";
-import PanelLeft from "lucide-react/dist/esm/icons/panel-left.mjs";
-import Search from "lucide-react/dist/esm/icons/search.mjs";
-import Copy from "lucide-react/dist/esm/icons/copy.mjs";
-import Menu from "lucide-react/dist/esm/icons/menu.mjs";
-import Minus from "lucide-react/dist/esm/icons/minus.mjs";
-import Moon from "lucide-react/dist/esm/icons/moon.mjs";
-import Square from "lucide-react/dist/esm/icons/square.mjs";
-import Sun from "lucide-react/dist/esm/icons/sun.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
+import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { ListIcon as Menu } from "@phosphor-icons/react/dist/csr/List";
+import { MinusIcon as Minus } from "@phosphor-icons/react/dist/csr/Minus";
+import { MoonIcon as Moon } from "@phosphor-icons/react/dist/csr/Moon";
+import { SquareIcon as Square } from "@phosphor-icons/react/dist/csr/Square";
+import { SunIcon as Sun } from "@phosphor-icons/react/dist/csr/Sun";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { Button } from "./ui/controls";
 import { Tooltip, TooltipIconButton, TooltipScope } from "./ui/Tooltip";
 import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
@@ -19,6 +19,16 @@ interface TitleBarProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenCommands: () => void;
+  runtimePill?: {
+    label: string;
+    detail?: string;
+    state: "ready" | "busy";
+    onClick: () => void;
+  };
+  serverPill?: {
+    port: number;
+    onClick: () => void;
+  };
 }
 
 const useNativeWindowControls =
@@ -31,6 +41,8 @@ export const TitleBar = memo(function TitleBar({
   theme,
   onToggleTheme,
   onOpenCommands,
+  runtimePill,
+  serverPill,
 }: TitleBarProps) {
   const commandShortcut = shortcutLabel(shortcuts.commands);
   const [maximized, setMaximized] = useState(false);
@@ -62,8 +74,41 @@ export const TitleBar = memo(function TitleBar({
         tooltip={`Toggle sidebar · ${shortcutLabel(shortcuts.sidebar)}`}
         tooltipSide="bottom"
       >
-        <PanelLeft size={18} strokeWidth={1.6} aria-hidden="true" />
+        <PanelLeft size={16} aria-hidden="true" />
       </TooltipIconButton>
+
+      {runtimePill ? (
+        <Tooltip
+          content={runtimePill.detail ? `${runtimePill.label} · ${runtimePill.detail}` : runtimePill.label}
+          side="bottom"
+        >
+          <button
+            type="button"
+            className={`titlebar-runtime-pill titlebar-runtime-pill--${runtimePill.state}`}
+            onClick={runtimePill.onClick}
+            aria-label={`Loaded model: ${runtimePill.label}${runtimePill.detail ? `, ${runtimePill.detail}` : ""}`}
+          >
+            <span className="titlebar-runtime-dot" aria-hidden="true" />
+            <span className="titlebar-runtime-name">{runtimePill.label}</span>
+            {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
+          </button>
+        </Tooltip>
+      ) : null}
+
+      {serverPill ? (
+        <Tooltip content={`Local AI API listening on port ${serverPill.port}`} side="bottom">
+          <button
+            type="button"
+            className="titlebar-runtime-pill titlebar-runtime-pill--ready"
+            onClick={serverPill.onClick}
+            aria-label={`Local API server running on port ${serverPill.port}`}
+          >
+            <span className="titlebar-runtime-dot" aria-hidden="true" />
+            <span className="titlebar-runtime-name">API</span>
+            <span className="titlebar-runtime-detail">:{serverPill.port}</span>
+          </button>
+        </Tooltip>
+      ) : null}
 
       <div className="titlebar-actions">
         <Tooltip content={`Open command palette · ${commandShortcut}`} side="bottom"><Button
@@ -102,14 +147,14 @@ export const TitleBar = memo(function TitleBar({
               onClick={() => void window.studio.minimizeWindow()}
               aria-label="Minimize"
             >
-              <Minus size={13} aria-hidden="true" />
+              <Minus size={14} aria-hidden="true" />
             </button></Tooltip>
             <Tooltip content={resizeLabel} side="bottom"><button
               type="button"
               onClick={() => void window.studio.toggleMaximizeWindow()}
               aria-label={resizeLabel}
             >
-              {maximized ? <Copy size={12} aria-hidden="true" /> : <Square size={11} aria-hidden="true" />}
+              {maximized ? <Copy size={14} aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}
             </button></Tooltip>
             <Tooltip content="Close window" side="bottom"><button
               type="button"
@@ -117,7 +162,7 @@ export const TitleBar = memo(function TitleBar({
               onClick={() => void window.studio.closeWindow()}
               aria-label="Close"
             >
-              <X size={13} aria-hidden="true" />
+              <X size={14} aria-hidden="true" />
             </button></Tooltip>
           </div>
         ) : null}

@@ -1,0 +1,133 @@
+"""Cross-platform release readiness tests for macOS arm64, Ubuntu/Mint Linux, Omarchy, and Windows."""
+from __future__ import annotations
+
+import ast
+import pathlib
+import sys
+import unittest
+from unittest.mock import patch
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import hardware_inventory  # noqa: E402
+import text_generation_worker  # noqa: E402
+
+
+class CrossPlatformReleaseAuditTests(unittest.TestCase):
+    def test_new_backend_scripts_have_macos_safe_top_level_imports(self) -> None:
+        stdlib = set(sys.stdlib_module_names)
+        local_mods = {p.stem for p in SCRIPTS_DIR.glob("*.py")}
+        mac_packages = {"PIL"}
+        for line in (SCRIPTS_DIR / "requirements-macos.txt").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                mac_packages.add(line.split("==")[0].lower().replace("-", "_"))
+
+        new_scripts = [
+            "api_routes_dev.py", "api_routes_ext.py", "api_routes_media.py",
+            "arena_runner.py", "fern_cli.py", "fern_mcp_server.py",
+            "hardware_inventory.py", "hf_model_hub.py", "local_ai_server.py",
+            "local_embeddings.py", "mcp_agent_loop.py", "mcp_hub.py",
+            "memory_budget.py", "mlx_runtime.py", "model_deck.py",
+            "project_workspace.py", "stt_runtime.py", "web_grounding.py",
+        ]
+        for filename in new_scripts:
+            tree = ast.parse((SCRIPTS_DIR / filename).read_text(encoding="utf-8"))
+            for node in tree.body:
+                names: list[str] = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name.split(".")[0] for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module.split(".")[0]]
+                for mod in names:
+                    if mod in stdlib or mod in local_mods:
+                        continue
+                    self.assertIn(
+                        mod.lower(),
+                        {pkg.lower() for pkg in mac_packages},
+                        f"{filename} has top-level import {mod!r} missing from requirements-macos.txt",
+                    )
+
+    def test_apple_silicon_mac_studio_256gb_budget(self) -> None:
+        gb = 1024 ** 3
+        with (
+            patch.object(hardware_inventory.sys, "platform", "darwin"),
+            patch.object(hardware_inventory.platform, "machine", return_value="arm64"),
+            patch.object(hardware_inventory.subprocess, "run") as mock_run,
+        ):
+            mock_run.return_value.returncode = 0
+            mock_run.return_value.stdout = "Apple M3 Ultra\n"
+            gpus = hardware_inventory._probe_apple_gpu(256 * gb, 220 * gb)
+            self.assertEqual(len(gpus), 1)
+            gpu = gpus[0]
+            self.assertEqual(gpu["vendor"], "apple")
+            self.assertEqual(gpu["deviceType"], "APPLE_GPU")
+            self.assertEqual(gpu["name"], "Apple M3 Ultra")
+            self.assertEqual(gpu["totalMemoryBytes"], int(256 * gb * 0.75))
+            self.assertEqual(gpu["backends"], ["metal", "mlx"])
+
+    def test_linux_vulkan_probe_detects_amd_vega_and_skips_llvmpipe(self) -> None:
+        gb = 1024 ** 3
+        fake_heaps = {
+            "amd radeon rx vega 64 (radv vega10)": 8 * gb,
+            "llvmpipe (llvm 18.1.3, 256 bits)": 16 * gb,
+        }
+        with (
+            patch.object(hardware_inventory.sys, "platform", "linux"),
+            patch.object(hardware_inventory, "_probe_vulkan_heaps", return_value=fake_heaps),
+        ):
+            gpus = hardware_inventory._probe_linux_vulkan_gpus()
+            self.assertEqual(len(gpus), 1)
+            self.assertEqual(gpus[0]["vendor"], "amd")
+            self.assertEqual(gpus[0]["deviceType"], "AMD_GPU")
+            self.assertEqual(gpus[0]["backends"], ["vulkan"])
+            self.assertEqual(gpus[0]["dedicatedBytes"], 8 * gb)
+
+    def test_prefers_vulkan_for_nvidia_and_amd_but_not_apple_or_intel(self) -> None:
+        with patch.object(text_generation_worker.sys, "platform", "linux"):
+            with patch.object(
+                hardware_inventory,
+                "probe_hardware",
+                return_value={"primaryGpu": {"vendor": "nvidia", "name": "NVIDIA GeForce RTX 3090"}},
+            ):
+                self.assertTrue(text_generation_worker._prefers_vulkan_for_non_intel_gpu())
+            with patch.object(
+                hardware_inventory,
+                "probe_hardware",
+                return_value={"primaryGpu": {"vendor": "amd", "name": "AMD Radeon RX Vega 64"}},
+            ):
+                self.assertTrue(text_generation_worker._prefers_vulkan_for_non_intel_gpu())
+            with patch.object(
+                hardware_inventory,
+                "probe_hardware",
+                return_value={"primaryGpu": {"vendor": "intel", "name": "Intel Arc B390"}},
+            ):
+                self.assertFalse(text_generation_worker._prefers_vulkan_for_non_intel_gpu())
+        with patch.object(text_generation_worker.sys, "platform", "darwin"):
+            self.assertFalse(text_generation_worker._prefers_vulkan_for_non_intel_gpu())
+
+    def test_release_workflow_declares_all_four_platform_targets(self) -> None:
+        import yaml  # PyYAML is bundled in release requirements
+
+        workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+        jobs = workflow.get("jobs", {})
+        for expected in (
+            "windows-installer",
+            "omarchy-package",
+            "linux-appimage-package",
+            "macos-arm64-package",
+            "publish-omarchy",
+            "publish-linux-appimage",
+            "publish-macos",
+            "publish-tested-release",
+        ):
+            self.assertIn(expected, jobs, f"release.yml missing job {expected!r}")
+        mac_env = jobs["macos-arm64-package"]["steps"][5].get("env", {})
+        self.assertEqual(mac_env.get("FERN_MAC_PRECOMPILE_GGUF"), True)
+
+
+if __name__ == "__main__":
+    unittest.main()

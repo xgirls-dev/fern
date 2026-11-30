@@ -1,9 +1,17 @@
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
-import ChevronUp from "lucide-react/dist/esm/icons/chevron-up.mjs";
-import Terminal from "lucide-react/dist/esm/icons/terminal.mjs";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CaretUpIcon as ChevronUp } from "@phosphor-icons/react/dist/csr/CaretUp";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { TerminalWindowIcon as Terminal } from "@phosphor-icons/react/dist/csr/TerminalWindow";
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Button } from "./ui/controls";
+import { Button, Input } from "./ui/controls";
 import { ResizeHandle } from "./ui/ResizeHandle";
+
+function lineSeverity(line: string): "error" | "warn" | "success" | undefined {
+  if (/\b(error|failed|exception|traceback|oom|out of memory)\b/i.test(line)) return "error";
+  if (/\b(warn|warning|fallback|retrying)\b/i.test(line)) return "warn";
+  if (/\b(ready|complete|completed|saved|finished)\b/i.test(line)) return "success";
+  return undefined;
+}
 
 interface ActivityTerminalProps {
   jobs: readonly { id: string; lines: readonly string[] }[];
@@ -50,6 +58,8 @@ export const ActivityTerminal = memo(function ActivityTerminal({ jobs, running, 
     return DEFAULT_HEIGHT;
   });
   const [following, setFollowing] = useState(true);
+  const [filter, setFilter] = useState("");
+  const [copied, setCopied] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollTop = useRef(0);
   const panelRef = useRef<HTMLElement>(null);
@@ -108,18 +118,14 @@ export const ActivityTerminal = memo(function ActivityTerminal({ jobs, running, 
         aria-expanded={expanded}
       >
         <div className="activity-terminal-title">
-          <Terminal size={13} aria-hidden="true" />
+          <Terminal size={14} aria-hidden="true" />
           <span>Activity</span>
           {lineCount > 0 && (
             <span className="activity-terminal-count">{lineCount}</span>
           )}
           {running && <span className="activity-terminal-live">live</span>}
         </div>
-        {expanded ? (
-          <ChevronDown size={14} aria-hidden="true" />
-        ) : (
-          <ChevronUp size={14} aria-hidden="true" />
-        )}
+        <ChevronUp size={14} className="ui-caret-flip" data-open={expanded || undefined} aria-hidden="true" />
       </button>
 
       <span className="sr-only" role="status" aria-live="polite">
@@ -143,6 +149,35 @@ export const ActivityTerminal = memo(function ActivityTerminal({ jobs, running, 
             setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
           }}
         >
+          {lineCount > 0 ? (
+            <div className="activity-terminal-toolbar">
+              <Input
+                type="search"
+                aria-label="Filter activity log"
+                placeholder="Filter log…"
+                value={filter}
+                className="ui-field--sm activity-terminal-filter"
+                onChange={(event) => setFilter(event.target.value)}
+              />
+              <Button
+                variant="ghost"
+                className="ui-button--sm"
+                onClick={async () => {
+                  const allText = jobs.flatMap((j) => j.lines).join("\n");
+                  try {
+                    await navigator.clipboard.writeText(allText);
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1500);
+                  } catch {
+                    // Ignore clipboard restrictions.
+                  }
+                }}
+              >
+                {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                {copied ? "Copied" : "Copy all"}
+              </Button>
+            </div>
+          ) : null}
           {!following ? (
             <Button
               variant="secondary"
@@ -157,13 +192,20 @@ export const ActivityTerminal = memo(function ActivityTerminal({ jobs, running, 
               {running ? "Waiting for generation activity…" : "No generation activity yet."}
             </div>
           ) : (
-            jobs.map((job) => (
-              <div key={job.id} className="activity-terminal-job">
-                {job.lines.map((line, index) => (
-                  <div key={index} className="activity-terminal-line">{line}</div>
-                ))}
-              </div>
-            ))
+            jobs.map((job) => {
+              const q = filter.trim().toLowerCase();
+              const visibleLines = q ? job.lines.filter((line) => line.toLowerCase().includes(q)) : job.lines;
+              if (!visibleLines.length) return null;
+              return (
+                <div key={job.id} className="activity-terminal-job">
+                  {visibleLines.map((line, index) => (
+                    <div key={index} className="activity-terminal-line" data-severity={lineSeverity(line)}>
+                      {line}
+                    </div>
+                  ))}
+                </div>
+              );
+            })
           )}
         </div>
       )}

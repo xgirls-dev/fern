@@ -1,6 +1,6 @@
 {
   "name": "fern",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "private": true,
   "description": "Fern local-first desktop studio for OpenVINO image, text, and audio models",
   "license": "MIT",
@@ -15,9 +15,11 @@
     "check:python": "python -m compileall -q scripts",
     "test:python": "python -m unittest discover -s tests -p \"test_*.py\"",
     "test:ui": "node scripts/test-renderer.mjs",
+    "fern": "python scripts/fern_cli.py",
     "check": "npm run typecheck && npm run check:python && npm run test:python && npm run build",
     "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
     "package:omarchy": "bash scripts/build-omarchy.sh",
+    "package:linux": "bash scripts/build-linux-appimage.sh",
     "package:macos": "bash scripts/build-macos.sh"
   },
   "engines": {

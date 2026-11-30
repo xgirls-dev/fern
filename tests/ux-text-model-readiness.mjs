@@ -84,7 +84,8 @@ try {
     return details.scrollWidth <= details.clientWidth && card.scrollWidth <= card.clientWidth;
   })).toBe(true);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await chooseSelectOption(page.getByLabel("Generation device", { exact: true }), "CPU");
   await button("Text thread: First draft").click();
   await expect(message).toHaveValue(draft);

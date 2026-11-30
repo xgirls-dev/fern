@@ -1,11 +1,24 @@
-import ArrowDown from "lucide-react/dist/esm/icons/arrow-down.mjs";
-import Check from "lucide-react/dist/esm/icons/check.mjs";
-import Upload from "lucide-react/dist/esm/icons/upload.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { ArrowDownIcon as ArrowDown } from "@phosphor-icons/react/dist/csr/ArrowDown";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { UploadSimpleIcon as Upload } from "@phosphor-icons/react/dist/csr/UploadSimple";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { useQwen3Tts } from "../hooks/useQwen3Tts";
 import type { AudioOutput, QwenTtsModel } from "../lib/ttsThreads";
 import { Button, ChoiceCard, IconButton, Select, Textarea } from "./ui/controls";
+import {
+  ComposerClearButton,
+  ComposerDivider,
+  ComposerEditor,
+  ComposerExpandButton,
+  ComposerMetric,
+  ComposerQuickMenu,
+  ComposerSpecPill,
+  ComposerSurface,
+  ComposerToolbar,
+  type QuickModifierGroup,
+} from "./ui/Composer";
+import { TooltipScope } from "./ui/Tooltip";
 import { AudioFeed } from "./AudioFeed";
 import { SpeechModelRequirements } from "./SpeechModelRequirements";
 import { TtsJobProgress } from "./TtsJobProgress";
@@ -27,6 +40,17 @@ const models: Array<{ id: QwenTtsModel; mode: VoiceMode; size: "0.6B" | "1.7B"; 
 ];
 const languages = ["Auto", "Chinese", "English", "Japanese", "Korean", "French", "German", "Spanish", "Portuguese", "Russian", "Italian"];
 const speakers = ["Vivian", "Serena", "Uncle_fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_anna", "Sohee"];
+const SPEECH_DELIVERY_GROUPS: readonly QuickModifierGroup[] = [
+  {
+    label: "Delivery tone",
+    items: [
+      { label: "Warm & calm", value: "calm, warm, and measured" },
+      { label: "Studio narrator", value: "crisp, clear studio narration at an even pace" },
+      { label: "Conversational", value: "natural, relaxed, and conversational" },
+      { label: "Expressive", value: "expressive storytelling with subtle pauses" },
+    ],
+  },
+];
 const outputLabel = (output: AudioOutput) => models.find((item) => item.id === output.model)?.label ?? "Qwen3-TTS";
 
 export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch, activity }: {
@@ -147,7 +171,10 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
       {working ? <TtsJobProgress
         label={stopping ? "Stopping audio" : status.operation === "setup" ? "Setting up model" : "Generating take"}
         phase={status.phase} startedAt={status.startedAt} stopping={stopping} onStop={() => void studio.stopJob()}
-      /> : <span className={`tts-header-meta${failedHere ? " tts-header-meta--failure" : ""}`} role="status">{availability}</span>}
+      /> : <span className={`tts-header-meta${failedHere ? " tts-header-meta--failure" : availability === "Ready" ? " tts-header-meta--ready" : ""}`} role="status">
+        {availability === "Ready" ? <span className="tts-ready-dot" aria-hidden="true" /> : null}
+        {availability}
+      </span>}
     </header>
     {working && !workingHere ? <div className="tts-elsewhere" role="status"><span>A Qwen3-TTS {status.operation === "setup" ? "setup" : "generation"} is running in another thread.</span>{status.threadId && studio.threads.some((thread) => thread.id === status.threadId) ? <Button variant="ghost" className="tts-view-thread" onClick={() => studio.selectThread(status.threadId!)}>View running thread</Button> : null}</div> : null}
 
@@ -177,18 +204,95 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
 
       <section className="tts-composer" aria-label="Speech generation settings">
         <div className="tts-composer-scroll">
-        <div className="tts-section-heading">
-          <h3>Create speech</h3>
-          {latestTake && <Button variant="ghost" className="tts-latest-take" onClick={() => viewTake(latestTake.name)}>
-            <ArrowDown size={14} aria-hidden="true" /> Latest take
-          </Button>}
+        {latestTake ? (
+          <div className="tts-section-heading">
+            <Button variant="ghost" className="tts-latest-take" onClick={() => viewTake(latestTake.name)}>
+              <ArrowDown size={14} aria-hidden="true" /> Latest take
+            </Button>
+          </div>
+        ) : null}
+        <div className="tts-control-group tts-script-group">
+          <div className="tts-group-heading"><strong>Script</strong></div>
+          <TooltipScope>
+            <ComposerSurface asDiv variant="embedded" className="tts-script-composer">
+              <ComposerEditor
+                id="tts-script"
+                ref={script}
+                aria-label="Text to speak"
+                aria-describedby={scriptCountId}
+                value={activeThread.text}
+                maxLength={10000}
+                rows={5}
+                placeholder="Write or paste your script…"
+                onChange={(event) => updateThread(activeThread.id, { text: event.target.value })}
+              />
+              <ComposerToolbar
+                left={
+                  <>
+                    {model.mode === "custom" ? (
+                      <>
+                        <ComposerQuickMenu
+                          label="Delivery presets"
+                          title="Delivery direction"
+                          subtitle="Applies to preset"
+                          side="bottom"
+                          groups={SPEECH_DELIVERY_GROUPS}
+                          currentValue={activeThread.instruction}
+                          disabled={busy || working}
+                          onToggle={(value) => {
+                            const next = activeThread.instruction.trim().toLowerCase() === value.toLowerCase() ? "" : value;
+                            updateThread(activeThread.id, { instruction: next });
+                          }}
+                        />
+                        <ComposerDivider />
+                      </>
+                    ) : null}
+                    <ComposerSpecPill hideNarrow>
+                      {model.mode === "custom"
+                        ? `${activeThread.speaker.replaceAll("_", " ")} · ${model.size}`
+                        : model.mode === "clone"
+                          ? `Clone · ${model.size}`
+                          : `Design · ${model.size}`}
+                    </ComposerSpecPill>
+                  </>
+                }
+                right={
+                  <>
+                    {(() => {
+                      const chars = activeThread.text.length;
+                      const words = activeThread.text.trim() ? activeThread.text.trim().split(/\s+/).length : 0;
+                      const estSec = words > 0 ? Math.max(1, Math.round((words / 150) * 60)) : 0;
+                      const tone = chars >= 9800 ? "danger" : chars >= 8500 ? "warn" : undefined;
+                      return (
+                        <ComposerMetric
+                          id={scriptCountId}
+                          tone={tone}
+                          title={words > 0 ? `${words} words · estimated ~${estSec}s spoken` : "Script character count"}
+                        >
+                          {words > 0 ? `${words}w · ~${estSec}s · ` : ""}{chars.toLocaleString()} / 10,000
+                        </ComposerMetric>
+                      );
+                    })()}
+                    <ComposerClearButton
+                      visible={Boolean(activeThread.text.trim()) && !busy && !working}
+                      label="Clear script"
+                      onClear={() => {
+                        updateThread(activeThread.id, { text: "" });
+                        script.current?.focus({ preventScroll: true });
+                      }}
+                    />
+                    <ComposerExpandButton visible={activeThread.text.length >= 160 || activeThread.text.split("\n").length >= 4} />
+                  </>
+                }
+              />
+            </ComposerSurface>
+          </TooltipScope>
         </div>
-        <div className="tts-control-group tts-script-group"><div className="tts-group-heading"><strong>Script</strong></div><label className="tts-field"><Textarea id="tts-script" ref={script} aria-label="Text to speak" aria-describedby={scriptCountId} value={activeThread.text} maxLength={10000} rows={7} placeholder="Write or paste your script…" onChange={(event) => updateThread(activeThread.id, { text: event.target.value })} /><small className="tts-character-count" id={scriptCountId}>{activeThread.text.length.toLocaleString()} / 10,000</small></label></div>
-        <div className="tts-control-group"><div className="tts-group-heading"><strong>Voice source</strong></div><div className="tts-mode-list" role="group" aria-label="Voice source">{modes.map((item) => <ChoiceCard key={item.id} className="tts-mode-option" selected={model.mode === item.id} disabled={busy || working} onClick={() => chooseMode(item.id)}>{model.mode === item.id && <Check className="tts-voice-selected" size={12} aria-hidden="true" />}<span><strong>{item.title}</strong><small>{item.summary}</small></span></ChoiceCard>)}</div></div>
+        <div className="tts-control-group"><div className="tts-group-heading"><strong>Voice source</strong></div><div className="tts-mode-list" role="group" aria-label="Voice source">{modes.map((item) => <ChoiceCard key={item.id} className="tts-mode-option" selected={model.mode === item.id} disabled={busy || working} onClick={() => chooseMode(item.id)}>{model.mode === item.id && <Check className="tts-voice-selected" size={14} aria-hidden="true" />}<span><strong>{item.title}</strong><small>{item.summary}</small></span></ChoiceCard>)}</div></div>
         <div className="tts-control-group tts-voice-detail"><div className="tts-group-heading"><strong>{model.mode === "custom" ? "Speaker & delivery" : model.mode === "clone" ? "Reference voice" : "Voice direction"}</strong><small>{model.mode === "custom" ? "Pick a speaker and guide the performance." : model.mode === "clone" ? "Use a clear sample of the voice to match." : "Describe the voice you want to create."}</small></div>
           {model.mode === "custom" ? <div className="tts-control-stack"><label className="tts-field">Preset speaker<Select value={activeThread.speaker} onChange={(speaker) => updateThread(activeThread.id, { speaker })} options={speakers.map((speaker) => ({ value: speaker, label: speaker.replaceAll("_", " ") }))} /></label><label className="tts-field">Delivery direction <span className="tts-optional">Optional</span><Textarea value={activeThread.instruction} maxLength={2000} rows={2} placeholder="For example: calm, warm, and measured" onChange={(event) => updateThread(activeThread.id, { instruction: event.target.value })} /></label></div> : null}
           {model.mode === "design" ? <label className="tts-field">Voice description<Textarea value={activeThread.designInstruction} maxLength={2000} rows={3} placeholder="For example: a low, warm voice with a relaxed pace" onChange={(event) => updateThread(activeThread.id, { designInstruction: event.target.value })} /><small>A specific description gives the model more to work with.</small></label> : null}
-          {model.mode === "clone" ? <div className="tts-control-stack"><div className="tts-reference"><label className="tts-reference-picker" htmlFor="tts-reference-file"><Upload size={16} aria-hidden="true" /><span>{referenceFile ? "Replace reference clip" : "Choose a reference clip"}</span></label><input key={`${activeThread.id}-${fileInputKey}`} id="tts-reference-file" type="file" accept=".wav,.flac,audio/wav,audio/flac" onChange={(event) => { chooseReference(event.target.files?.[0] ?? null); event.currentTarget.value = ""; }} />{referenceFile ? <div className="tts-reference-selected"><span>{referenceFile.name} · {(referenceFile.size / 1_000_000).toFixed(1)} MB</span><IconButton aria-label="Remove reference clip" onClick={() => { chooseReference(null); setFileInputKey((value) => value + 1); }}><X size={15} aria-hidden="true" /></IconButton></div> : null}{referenceUrl ? <audio className="tts-reference-preview" controls preload="metadata" src={referenceUrl} aria-label="Reference clip preview" onLoadedMetadata={(event) => {
+          {model.mode === "clone" ? <div className="tts-control-stack"><div className="tts-reference"><label className="tts-reference-picker" htmlFor="tts-reference-file"><Upload size={16} aria-hidden="true" /><span>{referenceFile ? "Replace reference clip" : "Choose a reference clip"}</span></label><input key={`${activeThread.id}-${fileInputKey}`} id="tts-reference-file" type="file" accept=".wav,.flac,audio/wav,audio/flac" onChange={(event) => { chooseReference(event.target.files?.[0] ?? null); event.currentTarget.value = ""; }} />{referenceFile ? <div className="tts-reference-selected"><span>{referenceFile.name} · {(referenceFile.size / 1_000_000).toFixed(1)} MB</span><IconButton aria-label="Remove reference clip" onClick={() => { chooseReference(null); setFileInputKey((value) => value + 1); }}><X size={16} aria-hidden="true" /></IconButton></div> : null}{referenceUrl ? <audio className="tts-reference-preview" controls preload="metadata" src={referenceUrl} aria-label="Reference clip preview" onLoadedMetadata={(event) => {
             const valid = Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0;
             setReferenceReady(valid);
             if (!valid) setFileError("This clip contains no playable audio. Choose another recording.");

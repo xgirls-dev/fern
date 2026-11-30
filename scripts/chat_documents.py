@@ -227,6 +227,44 @@ def _terms(text: str) -> set[str]:
     return terms
 
 
+def _trigram_counts(text: str) -> Counter[str]:
+    """Build normalized character-trigram counts for lightweight semantic/morphological matching."""
+    cleaned = re.sub(r"\s+", " ", text.casefold()).strip()
+    if len(cleaned) < 3:
+        return Counter()
+    # Cap length for predictable O(n) cost on large passages.
+    sample = cleaned[:4000]
+    return Counter(sample[i:i + 3] for i in range(len(sample) - 2))
+
+
+def _cosine_similarity(a: Counter[str], norm_a: float, b: Counter[str]) -> float:
+    if not a or not b or norm_a <= 0:
+        return 0.0
+    dot = 0
+    if len(a) <= len(b):
+        for k, v in a.items():
+            if bv := b.get(k):
+                dot += v * bv
+    else:
+        for k, v in b.items():
+            if av := a.get(k):
+                dot += av * v
+    if dot <= 0:
+        return 0.0
+    norm_b = math.sqrt(sum(v * v for v in b.values()))
+    return dot / (norm_a * norm_b) if norm_b > 0 else 0.0
+
+
+def _term_counts(text: str) -> Counter[str]:
+    if text.isascii():
+        words = text.translate(ASCII_WORD_TABLE).split()
+        return Counter(word for word in words if len(word) >= 2 and word not in STOP_WORDS)
+    tokens = [t for t in re.findall(r"[^\W_]{2,}", text.casefold()) if t not in STOP_WORDS]
+    for span in re.findall(r"[\u3040-\u30ff\u3400-\u9fff]{2,}", text):
+        tokens.extend(span[index:index + 2] for index in range(len(span) - 1))
+    return Counter(tokens)
+
+
 def _sample_document_order(passages: list[DocumentPassage]) -> Iterator[DocumentPassage]:
     yield passages[0]
     if len(passages) < 2:
@@ -269,25 +307,62 @@ def retrieve_document_context(
     size = sum(len(passage["text"]) + len(passage["name"]) + 32 for passage in passages)
     if size > min(context_size, 24_000):
         questions = [item["content"][:6000] for item in messages[-7:] if item["role"] == "user"]
-        current = _terms(questions[-1])
-        prior = _terms(" ".join(questions[:-1]))
+        current_query = questions[-1] if questions else ""
+        prior_query = " ".join(questions[:-1])
+        current = _terms(current_query)
+        prior = _terms(prior_query)
         terms = current | prior
-        matches = []
+        term_maps: list[Counter[str]] = []
+        doc_lengths: list[int] = []
+        matches: list[set[str]] = []
         if terms:
             filename_terms = {identifier: _terms(Path(name).stem) for identifier, name in names_by_id.items()}
             for passage in passages:
                 check_cancelled()
-                matches.append((_terms(passage["text"]) | filename_terms[passage["documentId"]]) & terms)
+                passage_terms = _terms(passage["text"]) | filename_terms[passage["documentId"]]
+                found = passage_terms & terms
+                if found:
+                    counts = _term_counts(passage["text"])
+                    for fn_term in filename_terms[passage["documentId"]]:
+                        counts[fn_term] += 2
+                    term_maps.append(counts)
+                    doc_lengths.append(max(1, sum(counts.values())))
+                else:
+                    term_maps.append(Counter())
+                    doc_lengths.append(1)
+                matches.append(found)
         frequencies = Counter(term for found in matches for term in found)
-        if frequencies:
-            weights = {term: math.log1p(len(passages) / (1 + frequency)) * (3 if term in current else 1)
-                       for term, frequency in frequencies.items()}
-
-            def score(item: tuple[DocumentPassage, set[str]]) -> float:
+        query_trigrams = _trigram_counts(current_query)
+        query_norm = math.sqrt(sum(v * v for v in query_trigrams.values()))
+        if frequencies or query_norm > 0:
+            n_docs = max(1, len(passages))
+            avg_dl = (sum(doc_lengths) / n_docs) if doc_lengths else 1.0
+            k1 = 1.5
+            b = 0.75
+            idf = {
+                term: math.log1p((n_docs - freq + 0.5) / (freq + 0.5)) * (3.0 if term in current else 1.0)
+                for term, freq in frequencies.items()
+            }
+            scored: list[tuple[float, int, DocumentPassage]] = []
+            for idx, passage in enumerate(passages):
                 check_cancelled()
-                return -sum(weights[term] for term in item[1])
-
-            passages = [passage for passage, _ in sorted(zip(passages, matches), key=score)]
+                bm25 = 0.0
+                if idx < len(matches) and matches[idx]:
+                    counts = term_maps[idx]
+                    dl = doc_lengths[idx]
+                    denom_base = k1 * (1.0 - b + b * (dl / max(1.0, avg_dl)))
+                    for term in matches[idx]:
+                        tf = counts[term]
+                        bm25 += idf[term] * ((tf * (k1 + 1.0)) / (tf + denom_base))
+                sem = _cosine_similarity(query_trigrams, query_norm, _trigram_counts(passage["text"])) if query_norm > 0 else 0.0
+                # Hybrid score: BM25 exact/IDF lexical precision + trigram cosine semantic recall.
+                combined = bm25 + (sem * 2.5)
+                scored.append((-combined, idx, passage))
+            if any(score < -0.05 for score, _, _ in scored):
+                scored.sort(key=lambda item: (item[0], item[1]))
+                passages = [item[2] for item in scored]
+            else:
+                passages = list(_sample_document_order(passages))
         else:
             passages = list(_sample_document_order(passages))
 

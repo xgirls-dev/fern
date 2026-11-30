@@ -24,7 +24,8 @@ try {
   await page.evaluate(() => {
     navigator.storage.estimate = async () => ({ usage: 5 * 1024 * 1024 });
   });
-  await page.getByRole("button", { name: "Local data", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await expect(page.getByRole("article", { name: "Workspace data", exact: true })).toContainText("5 MB");
   const trigger = page.getByRole("button", { name: "Clear Local Data", exact: true });
   await page.evaluate(() => {

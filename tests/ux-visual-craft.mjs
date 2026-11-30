@@ -43,7 +43,7 @@ try {
     await page.keyboard.press("Shift+Tab");
     assert(await chat.evaluate((element) => element.matches(":focus-visible")));
     await expect(chat).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(chatComposer).not.toHaveCSS("background-color", resting);
+    await expect(chatComposer).toHaveCSS("background-color", resting);
     await expect(chat).toHaveCSS("outline-style", "none");
     await expect(chatComposer).toHaveCSS("outline-style", "none");
     await page.mouse.move(0, 0);
@@ -77,7 +77,7 @@ try {
     const resting = await settings.evaluate((element) => getComputedStyle(element).backgroundColor);
     await settings.focus();
     await expect(settings).toHaveCSS("outline-style", "none");
-    assert.notEqual(await settings.evaluate((element) => getComputedStyle(element).backgroundColor), resting);
+    await expect(settings).toHaveCSS("background-color", resting);
     await imagePrompt.focus();
     await page.screenshot({ path: `${dir}/design-compact-image-${theme}.png` });
   }

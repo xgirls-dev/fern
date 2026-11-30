@@ -117,7 +117,8 @@ try {
   assert(generated.referenceImage.startsWith("data:image/png;base64,"));
   await toggleActivity.click();
   await expect(scrollback).toContainText("Loading Wan 2.2 on Intel GPU…");
-  await navigation.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   job = { ...job, phase: "Decoding the clip…", logs: [...job.logs, "Decoding the clip…"] };
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toContain("Decoding the clip…");
   await navigation.getByRole("button", { name: "Video", exact: true }).click();
@@ -190,7 +191,7 @@ try {
   await page.keyboard.press("Tab");
   await firstFrame.focus();
   await expect(firstFrame).toHaveCSS("outline-style", "none");
-  await expect(firstFrame).not.toHaveCSS("background-color", fieldFill);
+  await expect(firstFrame).toHaveCSS("background-color", fieldFill);
   await page.screenshot({ path: `${dir}/video-activity-dark.png` });
   const resizeActivity = terminal.getByRole("separator", { name: "Resize activity terminal" });
   await resizeActivity.press("ArrowUp");
@@ -218,7 +219,8 @@ try {
   };
   await page.route("**/api/storage/status", (route) => route.fulfill({ json: storage }));
   await page.route("**/api/storage/clear-local-data", (route) => route.fulfill({ json: { storage } }));
-  await page.getByRole("button", { name: "Local data", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await page.getByRole("button", { name: "Clear Local Data", exact: true }).click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toBeNull();

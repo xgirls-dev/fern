@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useState, type RefObject } from "react";
-import ChevronUp from "lucide-react/dist/esm/icons/chevron-up.mjs";
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { CaretUpIcon as ChevronUp } from "@phosphor-icons/react/dist/csr/CaretUp";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { IconButton, Input } from "./ui/controls";
 import { Tooltip } from "./ui/Tooltip";
 import { useChatSearch } from "../hooks/useChatSearch";

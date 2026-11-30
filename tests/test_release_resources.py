@@ -89,7 +89,13 @@ class ReleaseResourceTests(unittest.TestCase):
     def test_runtime_archive_excludes_caches_and_writes_revision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'runtime'
-            for name in ['python-home/python.exe', 'site-packages/lib.py', 'python-home/Lib/__pycache__/lib.pyc']:
+            for name in [
+                'python-home/python.exe',
+                'site-packages/lib.py',
+                'python-home/Lib/__pycache__/lib.pyc',
+                'site-packages/torch/include/header.h',
+                'site-packages/pkg/tests/test_pkg.py',
+            ]:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b'fixture')
@@ -99,6 +105,11 @@ class ReleaseResourceTests(unittest.TestCase):
                 self.assertEqual(set(archive.namelist()), {'python-home/python.exe', 'site-packages/lib.py'})
             self.assertEqual(len(result['archiveSha256']), 64)
             self.assertTrue(target.with_suffix('.json').is_file())
+            # Deterministic timestamps ensure identical content produces an identical SHA-256.
+            import os
+            os.utime(root / 'site-packages/lib.py', (1700000000, 1700000000))
+            second = runtime_archive.create_archive(root, target)
+            self.assertEqual(second['archiveSha256'], result['archiveSha256'])
 
     def test_bad_runtime_asset_never_replaces_archive(self):
         with tempfile.TemporaryDirectory() as directory:

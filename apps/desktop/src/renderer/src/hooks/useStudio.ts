@@ -744,7 +744,10 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   useEffect(() => {
     if (!ready) return;
     const intervalMs = running ? 750 : 3000;
-    const timer = setInterval(() => void refresh(), intervalMs);
+    const timer = setInterval(() => {
+      if (document.hidden && !running) return;
+      void refresh();
+    }, intervalMs);
     return () => clearInterval(timer);
   }, [ready, refresh, running]);
 

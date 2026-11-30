@@ -1,4 +1,4 @@
-export type CodeHighlightGroup = "keyword" | "string" | "value" | "comment" | "name";
+export type CodeHighlightGroup = "keyword" | "string" | "value" | "comment" | "name" | "type" | "addition" | "deletion";
 export type CodeHighlightToken = { group: CodeHighlightGroup; start: number; end: number };
 export type CodeHighlightRequest = { id: number; source: string; language: string };
 type CodeHighlightResponse = { id: number; tokens: CodeHighlightToken[] };
@@ -58,6 +58,13 @@ function applyCodeHighlights(text: Text, source: string, tokens: CodeHighlightTo
       if (!highlight.size && CSS.highlights.get(key) === highlight) CSS.highlights.delete(key);
     }
   };
+}
+
+export function clearAllCodeHighlights(): void {
+  if (typeof CSS === "undefined" || !CSS.highlights) return;
+  for (const key of Array.from(CSS.highlights.keys())) {
+    if (key.startsWith("fern-code-")) CSS.highlights.delete(key);
+  }
 }
 
 export function highlightChatCode(text: Text, language: string) {

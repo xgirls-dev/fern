@@ -1,12 +1,12 @@
 import { useMemo, type RefObject } from "react";
-import MoreHorizontal from "lucide-react/dist/esm/icons/more-horizontal.mjs";
-import type { LucideIcon } from "lucide-react";
+import { DotsThreeIcon as MoreHorizontal } from "@phosphor-icons/react/dist/csr/DotsThree";
+import type { Icon as PhosphorIcon } from "@phosphor-icons/react/dist/lib/types";
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import { IconButton } from "./ui/controls";
 
 export interface MessageAction {
   label: string;
-  icon: LucideIcon;
+  icon: PhosphorIcon;
   run: () => void;
   destructive?: boolean;
   disabled?: boolean;
@@ -25,7 +25,7 @@ export function TextMessageMenu({ actions, trigger, align }: {
     className="text-message-action-menu" align={align} side="top" {...menuProps} trigger={button}>
     {actions.map(({ label, icon: Icon, run, destructive, disabled }) =>
       <DropdownItem key={label} destructive={destructive} disabled={disabled} onClick={() => choose(run)}>
-        <Icon size={15} aria-hidden="true" /><span>{label}</span>
+        <Icon size={16} aria-hidden="true" /><span>{label}</span>
       </DropdownItem>)}
   </Dropdown>;
 }

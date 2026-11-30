@@ -89,6 +89,46 @@ class TextGenerationProcess:
         self._process: subprocess.Popen[str] | None = None
         self._key: tuple[str, str, tuple[str, ...]] | None = None
         self._residency: tuple[subprocess.Popen[str], dict[str, Any]] | None = None
+        self._idle_ttl_seconds: float = 0.0
+        self._idle_timer: threading.Timer | None = None
+
+    def idle_ttl_seconds(self) -> float:
+        with self._control_lock:
+            return self._idle_ttl_seconds
+
+    def set_idle_ttl(self, seconds: float) -> float:
+        ttl = max(0.0, float(seconds))
+        with self._control_lock:
+            self._idle_ttl_seconds = ttl
+            self._cancel_idle_timer_locked()
+            if ttl > 0 and self._active is None and self._residency is not None:
+                self._schedule_idle_timer_locked()
+        return ttl
+
+    def _cancel_idle_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+
+    def _schedule_idle_timer_locked(self) -> None:
+        self._cancel_idle_timer_locked()
+        if self._idle_ttl_seconds <= 0 or self._residency is None:
+            return
+        timer = threading.Timer(self._idle_ttl_seconds, self._on_idle_timeout)
+        timer.daemon = True
+        self._idle_timer = timer
+        timer.start()
+
+    def _on_idle_timeout(self) -> None:
+        with self._control_lock:
+            if self._active is not None or self._residency is None:
+                return
+            model_id = str(self._residency[1].get("modelId") or "")
+        if model_id:
+            try:
+                self.unload(model_id)
+            except Exception:
+                logger.debug("Idle TTL unload skipped for %s", model_id, exc_info=True)
 
     def _live_residency(self) -> tuple[dict[str, Any], psutil.Process | None] | None:
         with self._control_lock:
@@ -130,6 +170,7 @@ class TextGenerationProcess:
     def _stop_unlocked(self) -> None:
         process = self._process
         with self._control_lock:
+            self._cancel_idle_timer_locked()
             self._residency = None
         self._process = None
         self._key = None
@@ -248,6 +289,7 @@ class TextGenerationProcess:
             assert process is not None and process.stdin is not None and process.stdout is not None
             active = _ActiveRequest(process, cancel_event)
             with self._control_lock:
+                self._cancel_idle_timer_locked()
                 if cancel_event is not None and cancel_event.is_set():
                     raise _GenerationStopped("Generation stopped.")
                 self._active = active
@@ -319,3 +361,7 @@ class TextGenerationProcess:
                         active.timeout.cancel()
                 if reset_worker:
                     self._stop_unlocked()
+                else:
+                    with self._control_lock:
+                        if self._active is None and self._residency is not None:
+                            self._schedule_idle_timer_locked()

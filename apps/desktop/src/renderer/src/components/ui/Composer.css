@@ -1,0 +1,525 @@
+/* Fern Master Composer — tight, tactile, monochrome studio command deck.
+ * Zero focus outlines or background fills; whisper-light light-mode hovers;
+ * strictly 3 font weights (400 / 500 / 600) and canonical desktop type scale. */
+
+.ui-composer-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.ui-composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--composer-bg);
+  transition: border-color var(--duration-fast) ease;
+}
+
+.ui-composer.is-file-over {
+  transition: none;
+  border-color: var(--brand);
+  outline: 1.5px solid var(--brand);
+  outline-offset: -1px;
+}
+
+.ui-composer--dock {
+  padding: 10px 12px 8px;
+  border-radius: var(--ui-composer-radius);
+  box-shadow: var(--ui-composer-shadow);
+}
+
+.ui-composer--embedded {
+  padding: 0;
+  border-radius: var(--ui-radius-surface);
+  background: var(--input-bg);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.ui-composer--embedded .ui-composer-editor-wrap {
+  padding: 10px 12px 6px;
+}
+
+.ui-composer--embedded .ui-composer-toolbar {
+  padding: 6px 8px 6px 10px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary-bg) 52%, transparent);
+}
+
+/* Built-in non-shifting dropzone overlay */
+.ui-composer-drop-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: calc(var(--ui-composer-radius) - 4px);
+  background: color-mix(in srgb, var(--composer-bg) 92%, transparent);
+  backdrop-filter: blur(4px);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  pointer-events: none;
+  animation: ui-fade-in var(--duration-fast) var(--ease-out-desktop);
+}
+
+.ui-composer--embedded .ui-composer-drop-overlay {
+  border-radius: calc(var(--ui-radius-surface) - 4px);
+}
+
+.ui-composer-drop-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  box-shadow: var(--ui-composer-shadow);
+}
+
+/* Editor area — crisp Geist 14px, smooth autosize, zero focus chrome */
+.ui-composer-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ui-composer .ui-composer-editor {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  max-height: clamp(72px, calc(72px + (100dvh - 520px) / 2), 200px);
+  margin: 0;
+  padding: 2px 4px 8px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: var(--text-base);
+  font-weight: 400;
+  line-height: 1.58;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+.ui-composer--embedded .ui-composer-editor {
+  min-height: 92px;
+  max-height: 220px;
+  padding: 0;
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+.ui-composer.is-expanded .ui-composer-editor {
+  min-height: 180px;
+  max-height: min(420px, 52dvh);
+}
+
+.ui-composer-editor::placeholder {
+  color: var(--muted);
+}
+
+.ui-composer-editor:focus,
+.ui-composer-editor:focus-visible {
+  outline: none;
+  border: 0;
+  box-shadow: none;
+  background-color: transparent;
+}
+
+/* Unified Toolbar */
+.ui-composer-toolbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  min-width: 0;
+}
+
+.ui-composer-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ui-composer-tool-group--left {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+
+.ui-composer-tool-group--right {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.ui-composer-divider {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+/* Whisper-light hover on all toolbar icon buttons inside the composer */
+.ui-composer-toolbar .ui-icon-button:not(.ui-icon-button--primary),
+.ui-composer-toolbar .ui-button--ghost {
+  height: 28px;
+  min-height: 28px;
+  border-radius: var(--ui-radius-control);
+  color: var(--muted);
+}
+
+.ui-composer-toolbar .ui-icon-button:not(.ui-icon-button--primary) {
+  width: 28px;
+  min-width: 28px;
+}
+
+.ui-composer-toolbar .ui-icon-button:not(.ui-icon-button--primary):hover:not(:disabled),
+.ui-composer-toolbar .ui-button--ghost:hover:not(:disabled),
+.ui-composer-toolbar .ui-icon-button:not(.ui-icon-button--primary)[aria-expanded="true"],
+.ui-composer-toolbar .ui-icon-button:not(.ui-icon-button--primary)[data-active="true"] {
+  background: var(--ghost-hover);
+  color: var(--foreground);
+}
+
+/* Active indicator dot on toolbar icon buttons (e.g., locked seed) */
+.ui-composer-tool-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ui-composer-tool-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--brand);
+  pointer-events: none;
+}
+
+/* Compact interactive/static telemetry spec pill inside toolbar */
+.ui-composer-spec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-control);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+}
+
+button.ui-composer-spec-pill {
+  cursor: pointer;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+
+button.ui-composer-spec-pill:hover:not(:disabled) {
+  background: var(--ghost-hover);
+  color: var(--foreground);
+}
+
+button.ui-composer-spec-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-composer-spec-pill[data-tone="warn"] {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 35%, var(--border));
+}
+
+.ui-composer-spec-pill[data-tone="danger"] {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+}
+
+/* Quiet mono metric text inside toolbar (e.g. char/word/duration counter) */
+.ui-composer-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ui-composer-metric[data-tone="warn"] {
+  color: var(--warning);
+}
+
+.ui-composer-metric[data-tone="danger"] {
+  color: var(--danger);
+}
+
+/* Quick modifiers / presets popover panel */
+.ui-composer-quick-menu {
+  width: 288px;
+  max-width: calc(100vw - 32px);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ui-composer-quick-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ui-composer-quick-header strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.ui-composer-quick-header span {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--muted-2);
+}
+
+.ui-composer-quick-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ui-composer-quick-group-label {
+  padding: 0 2px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--muted-2);
+  user-select: none;
+}
+
+.ui-composer-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ui-composer-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-control);
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.ui-composer-quick-chip:hover:not(:disabled) {
+  background: var(--ghost-hover);
+  color: var(--foreground);
+}
+
+.ui-composer-quick-chip[data-applied="true"] {
+  background: var(--foreground);
+  border-color: transparent;
+  color: var(--background);
+}
+
+.ui-composer-quick-chip[data-applied="true"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--background);
+}
+
+/* Upgraded Slash Command & @Mention floating popover */
+.ui-composer-popover-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--ui-radius-surface);
+  background: var(--card);
+  box-shadow: var(--ui-menu-shadow);
+  overflow: hidden;
+  animation: ui-fade-in var(--duration-fast) var(--ease-out-desktop);
+}
+
+.ui-composer-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  user-select: none;
+}
+
+.ui-composer-popover-header span:last-child {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-composer-popover-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 232px;
+  padding: 4px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+.ui-composer-popover-footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--secondary-bg) 55%, transparent);
+  color: var(--muted-2);
+  font-size: var(--text-xs);
+  user-select: none;
+}
+
+.ui-composer-popover-footer span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Keyboard shortcut micro-keycap */
+.ui-composer-kbd {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-2);
+}
+
+/* Unified attachment tray inside top of composer */
+.ui-composer-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Primary circular Submit / Stop action button */
+.ui-composer-submit {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: var(--ui-icon-size);
+  height: var(--ui-icon-size);
+  min-width: var(--ui-icon-size);
+  min-height: var(--ui-icon-size);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+}
+
+/* Caption / Footer bar under dock composers */
+.ui-composer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 7px 4px 0;
+  color: var(--muted-2);
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 560px) {
+  .ui-composer-spec-pill--hide-narrow {
+    display: none;
+  }
+  .ui-composer-popover-footer {
+    display: none;
+  }
+}
+
+@media (max-height: 680px) {
+  .ui-composer--dock {
+    padding: 8px 10px 6px;
+  }
+  .ui-composer--dock .ui-composer-editor {
+    min-height: 32px;
+    max-height: min(156px, 26vh);
+    padding: 2px 4px 6px;
+  }
+}
+
+@media (max-height: 560px) {
+  .ui-composer--dock {
+    padding: 4px 8px 3px;
+  }
+  .ui-composer--dock .ui-composer-editor {
+    min-height: 22px;
+    max-height: 44px;
+    padding: 0 4px 2px;
+  }
+  .ui-composer-toolbar {
+    margin-top: 2px;
+  }
+}

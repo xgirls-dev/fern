@@ -1,16 +1,25 @@
-import Clapperboard from "lucide-react/dist/esm/icons/clapperboard.mjs";
-import Command from "lucide-react/dist/esm/icons/command.mjs";
-import Copy from "lucide-react/dist/esm/icons/copy.mjs";
-import Download from "lucide-react/dist/esm/icons/download.mjs";
-import HardDrive from "lucide-react/dist/esm/icons/hard-drive.mjs";
-import Images from "lucide-react/dist/esm/icons/images.mjs";
-import PanelLeft from "lucide-react/dist/esm/icons/panel-left.mjs";
-import Search from "lucide-react/dist/esm/icons/search.mjs";
-import Settings2 from "lucide-react/dist/esm/icons/settings-2.mjs";
-import Sparkles from "lucide-react/dist/esm/icons/sparkles.mjs";
-import AudioLines from "lucide-react/dist/esm/icons/audio-lines.mjs";
-import MessageSquare from "lucide-react/dist/esm/icons/message-square.mjs";
-import Square from "lucide-react/dist/esm/icons/square.mjs";
+import { ArrowDownIcon as ArrowDown } from "@phosphor-icons/react/dist/csr/ArrowDown";
+import { ArrowUpIcon as ArrowUp } from "@phosphor-icons/react/dist/csr/ArrowUp";
+import { CubeIcon as Box } from "@phosphor-icons/react/dist/csr/Cube";
+import { GaugeIcon as Gauge } from "@phosphor-icons/react/dist/csr/Gauge";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
+import { CommandIcon as Command } from "@phosphor-icons/react/dist/csr/Command";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { CpuIcon as Cpu } from "@phosphor-icons/react/dist/csr/Cpu";
+import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
+import { HardDriveIcon as HardDrive } from "@phosphor-icons/react/dist/csr/HardDrive";
+import { ImagesIcon as Images } from "@phosphor-icons/react/dist/csr/Images";
+import { KeyReturnIcon as KeyReturn } from "@phosphor-icons/react/dist/csr/KeyReturn";
+import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
+import { PowerIcon as Power } from "@phosphor-icons/react/dist/csr/Power";
+import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { SlidersHorizontalIcon as Settings2 } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { SparkleIcon as Sparkles } from "@phosphor-icons/react/dist/csr/Sparkle";
+import { TerminalWindowIcon as Terminal } from "@phosphor-icons/react/dist/csr/TerminalWindow";
+import { TextAaIcon as TextAa } from "@phosphor-icons/react/dist/csr/TextAa";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { ChatCircleIcon as MessageSquare } from "@phosphor-icons/react/dist/csr/ChatCircle";
+import { StopIcon as Square } from "@phosphor-icons/react/dist/csr/Stop";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogTitle } from "./ui/Dialog";
 import { SearchDialogField } from "./ui/SearchDialogField";
@@ -39,6 +48,8 @@ interface CommandPaletteProps {
   onOpenText: () => void;
   onExportChat?: (destination: TranscriptDestination) => void;
   onOpenLibrary: () => void;
+  onOpenDeck?: () => void;
+  onOpenDeveloper?: () => void;
   onOpenData: () => void;
   onOpenPreferences: () => void;
   onToggleTheme: () => void;
@@ -46,6 +57,13 @@ interface CommandPaletteProps {
   onStop: () => void;
   onStopAudio: () => void;
   onStopText: () => void;
+  residentModelName?: string;
+  onUnloadTextModel?: () => void;
+  computeDevice?: "GPU" | "CPU";
+  onToggleComputeDevice?: () => void;
+  uiFont?: "geist" | "inter";
+  onToggleFont?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 interface PaletteAction {
@@ -77,6 +95,8 @@ export function CommandPalette({
   onOpenText,
   onExportChat,
   onOpenLibrary,
+  onOpenDeck,
+  onOpenDeveloper,
   onOpenData,
   onOpenPreferences,
   onToggleTheme,
@@ -84,6 +104,13 @@ export function CommandPalette({
   onStop,
   onStopAudio,
   onStopText,
+  residentModelName,
+  onUnloadTextModel,
+  computeDevice,
+  onToggleComputeDevice,
+  uiFont,
+  onToggleFont,
+  onOpenShortcuts,
 }: CommandPaletteProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -122,7 +149,23 @@ export function CommandPalette({
         onSelect: onOpenLibrary,
       },
       { id: "video", label: "Open Video", description: "Animate an image or browse saved clips", icon: <Clapperboard size={16} aria-hidden="true" />, onSelect: onOpenVideo },
-      { id: "models", label: "Manage models", description: "Install image, text, audio, and video models", icon: <Images size={16} aria-hidden="true" />, onSelect: () => window.dispatchEvent(new CustomEvent("fern-models")) },
+      { id: "models", label: "Manage models", description: "Install image, text, audio, and video models", icon: <Box size={16} aria-hidden="true" />, onSelect: () => window.dispatchEvent(new CustomEvent("fern-models")) },
+      ...(onOpenDeck ? [{ id: "deck", label: "Open Model Deck", description: "Load two local models, inspect GPU VRAM budget, and eject slots", icon: <Gauge size={16} aria-hidden="true" />, onSelect: onOpenDeck }] : []),
+      ...(onOpenDeveloper ? [{ id: "developer", label: "Developer & Local AI Server", description: "OpenAI & Anthropic API server, GPU/NPU telemetry, and MCP tools", icon: <Terminal size={16} aria-hidden="true" />, onSelect: onOpenDeveloper }] : []),
+      ...(residentModelName && onUnloadTextModel && !textRunning ? [{
+        id: "unload-text-model",
+        label: `Unload ${residentModelName}`,
+        description: "Free GPU and system memory held by the loaded chat model",
+        icon: <Power size={16} aria-hidden="true" />,
+        onSelect: onUnloadTextModel,
+      }] : []),
+      ...(computeDevice && onToggleComputeDevice ? [{
+        id: "toggle-compute-device",
+        label: computeDevice === "GPU" ? "Switch compute to CPU" : "Switch compute to Available GPU",
+        description: `Currently using ${computeDevice === "GPU" ? "Available GPU" : "CPU"} for local inference`,
+        icon: <Cpu size={16} aria-hidden="true" />,
+        onSelect: onToggleComputeDevice,
+      }] : []),
       {
         id: "toggle-sidebar",
         label: sidebarCollapsed ? "Show sidebar" : "Hide sidebar",
@@ -138,6 +181,13 @@ export function CommandPalette({
         icon: <Command size={16} aria-hidden="true" />,
         onSelect: onToggleTheme,
       },
+      ...(uiFont && onToggleFont ? [{
+        id: "toggle-font",
+        label: uiFont === "geist" ? "Switch interface font to Inter" : "Switch interface font to Geist",
+        description: `Currently using ${uiFont === "geist" ? "Geist" : "Inter"} across the interface`,
+        icon: <TextAa size={16} aria-hidden="true" />,
+        onSelect: onToggleFont,
+      }] : []),
       {
         id: "local-data",
         label: "Manage local data",
@@ -152,28 +202,42 @@ export function CommandPalette({
         icon: <Settings2 size={16} aria-hidden="true" />,
         onSelect: onOpenPreferences,
       },
+      ...(onOpenShortcuts
+        ? [
+            {
+              id: "keyboard-shortcuts",
+              label: "Keyboard shortcuts",
+              description: "View all shortcuts and G-chord workspace navigation",
+              shortcut: window.studio.platform === "darwin" ? "Cmd /" : "Ctrl /",
+              icon: <Command size={16} aria-hidden="true" />,
+              onSelect: onOpenShortcuts,
+            },
+          ]
+        : []),
       ...(running
         ? [
             {
               id: "stop-generation",
               label: "Stop generation",
               description: "Cancel the current render",
-              icon: <Square size={16} fill="currentColor" aria-hidden="true" />,
+              icon: <Square size={16} weight="fill" aria-hidden="true" />,
               onSelect: onStop,
             },
           ]
         : []),
-      ...(videoRunning ? [{ id: "stop-video", label: "Stop video generation", description: "Cancel the active video render", icon: <Square size={16} fill="currentColor" aria-hidden="true" />, onSelect: onStopVideo }] : []),
-      ...(audioRunning ? [{ id: "stop-audio", label: "Stop audio job", description: "Cancel Qwen3-TTS setup or generation", icon: <Square size={16} fill="currentColor" aria-hidden="true" />, onSelect: onStopAudio }] : []),
+      ...(videoRunning ? [{ id: "stop-video", label: "Stop video generation", description: "Cancel the active video render", icon: <Square size={16} weight="fill" aria-hidden="true" />, onSelect: onStopVideo }] : []),
+      ...(audioRunning ? [{ id: "stop-audio", label: "Stop audio job", description: "Cancel Qwen3-TTS setup or generation", icon: <Square size={16} weight="fill" aria-hidden="true" />, onSelect: onStopAudio }] : []),
       ...(textRunning ? [{ id: "stop-text", label: textModelLoading ? "Cancel model load" : "Stop text generation",
         description: textModelLoading ? "Stop loading the local chat model" : "Stop the active local LLM response",
-        icon: <Square size={16} fill="currentColor" aria-hidden="true" />, onSelect: onStopText }] : []),
+        icon: <Square size={16} weight="fill" aria-hidden="true" />, onSelect: onStopText }] : []),
     ],
     [
       onNewRender,
       onNewAudio,
       onOpenAudio,
       onOpenLibrary,
+      onOpenDeck,
+      onOpenDeveloper,
       onToggleSidebar,
       onToggleTheme,
       onOpenData,
@@ -192,6 +256,13 @@ export function CommandPalette({
       textRunning,
       textModelLoading,
       sidebarCollapsed,
+      residentModelName,
+      onUnloadTextModel,
+      computeDevice,
+      onToggleComputeDevice,
+      uiFont,
+      onToggleFont,
+      onOpenShortcuts,
     ],
   );
 
@@ -340,11 +411,11 @@ export function CommandPalette({
 
       <footer className="command-palette-footer">
         <span>
-          <span className="kbd">↑</span>
-          <span className="kbd">↓</span> Navigate
+          <span className="kbd"><ArrowUp size={14} aria-hidden="true" /></span>
+          <span className="kbd"><ArrowDown size={14} aria-hidden="true" /></span> Navigate
         </span>
         <span>
-          <span className="kbd">↵</span> Open result
+          <span className="kbd"><KeyReturn size={14} aria-hidden="true" /></span> Open result
         </span>
         <span>
           <span className="kbd">Esc</span> Close

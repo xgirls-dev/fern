@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import ArrowUp from "lucide-react/dist/esm/icons/arrow-up.mjs";
-import ArrowDown from "lucide-react/dist/esm/icons/arrow-down.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { ArrowUpIcon as ArrowUp } from "@phosphor-icons/react/dist/csr/ArrowUp";
+import { ArrowDownIcon as ArrowDown } from "@phosphor-icons/react/dist/csr/ArrowDown";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { resolveAssetUrl, uploadChatImage } from "../lib/api";
 import type { ChatImageSettings } from "../lib/chatImageSettings";
 import { readReference } from "../lib/reference";

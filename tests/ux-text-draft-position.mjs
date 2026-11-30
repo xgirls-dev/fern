@@ -70,7 +70,8 @@ try {
   await open("Notebook");
   await expect(composer).toHaveValue(notebookText);
   await expect.poll(() => capture(composer)).toEqual(first);
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(composer).toHaveCount(0);
   await open("Notebook");
   await expect(composer).toHaveValue(notebookText);

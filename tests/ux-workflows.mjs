@@ -116,7 +116,8 @@ try {
   await page.waitForTimeout(400);
   assert.equal(state.images.length, 2);
   assert.equal(await page.locator(".image-viewer").count(), 0);
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   const devicePreference = page.getByLabel("Generation device");
   assert.equal(await devicePreference.innerText(), "Available GPU");
   assert.deepEqual(await (await openSelect(devicePreference)).getByRole("option").allTextContents(), ["Available GPU", "CPU"]);

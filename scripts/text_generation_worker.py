@@ -37,6 +37,21 @@ def emit(payload: dict[str, Any]) -> None:
     print(PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
 
 
+def _prefers_vulkan_for_non_intel_gpu() -> bool:
+    """Prefer llama.cpp Vulkan directly when a discrete NVIDIA or AMD GPU is the primary accelerator."""
+    if sys.platform == "darwin":
+        return False
+    try:
+        import hardware_inventory
+        hw = hardware_inventory.probe_hardware(include_openvino=False)
+        primary = hw.get("primaryGpu")
+        if isinstance(primary, dict) and primary.get("vendor") in ("nvidia", "amd"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def run_gguf(file: Path, device: str, projector: Path | None) -> int:
     from chat_context import DEFAULT_CONTEXT_SIZE
     from gguf_runtime import CompletionCancellation, GGUFComputeError, GGUFServer, ensure_runtime, windows_arc_b390
@@ -85,10 +100,30 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 load_only = request.get("op") == "load"
                 if not load_only and request.get("op") != "generate":
                     raise ValueError("Unsupported text worker request.")
-                vision = not load_only and (bool(request.get("tools")) or any(message.get("imagePath") for message in request["messages"]))
+                raw_messages = request.get("messages")
+                if not load_only:
+                    if not isinstance(raw_messages, list) or not raw_messages:
+                        raise ValueError("The conversation must contain at least one message.")
+                    messages_seq = raw_messages
+                else:
+                    messages_seq = raw_messages if isinstance(raw_messages, list) else ()
+                has_images = any(
+                    isinstance(message, dict) and message.get("imagePath")
+                    for message in messages_seq
+                )
+                tools = request.get("tools")
+                has_image_tool = isinstance(tools, list) and any(
+                    isinstance(tool, dict)
+                    and (
+                        (isinstance(tool.get("function"), dict) and tool["function"].get("name") == "generate_image")
+                        or tool.get("name") == "generate_image"
+                    )
+                    for tool in tools
+                )
+                vision = not load_only and (has_images or (has_image_tool and bool(projector)))
                 context_size = request.get("contextSize", DEFAULT_CONTEXT_SIZE)
                 load_options = request.get("loadOptions") or {}
-                if vision and not projector:
+                if has_images and not projector:
                     raise ValueError("Add the model's vision projector before sending an image.")
                 if device not in ("AUTO", "GPU", "CPU"):
                     raise ValueError("Choose Auto, Intel GPU, or CPU.")
@@ -116,7 +151,10 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                     if arc_b390 is None:
                         arc_b390 = windows_arc_b390()
                     preferred_vulkan = arc_b390
-                    backend = "vulkan" if preferred_vulkan else "openvino"
+                    backend = "vulkan" if preferred_vulkan else ("vulkan" if _prefers_vulkan_for_non_intel_gpu() else "openvino")
+                elif _prefers_vulkan_for_non_intel_gpu():
+                    preferred_vulkan = True
+                    backend = "vulkan"
                 else:
                     backend = "openvino"
                 requested_projector = projector if vision else None
@@ -179,7 +217,27 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                         cancellation.check()
                         arc_b390 = False
                         startup_phase("setting-up-runtime", "Vulkan setup failed. Trying OpenVINO…")
-                        result = complete("openvino", False)
+                        try:
+                            result = complete("openvino", False)
+                        except (OSError, RuntimeError):
+                            if device == "AUTO" and target == "GPU":
+                                target = "CPU"
+                                startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
+                                result = complete("cpu", False)
+                            else:
+                                raise
+                    elif backend == "openvino" and target == "GPU" and server is None and text_runtime_error_code(error) != OUT_OF_MEMORY:
+                        cancellation.check()
+                        startup_phase("setting-up-runtime", "OpenVINO GPU unavailable. Trying Vulkan…")
+                        try:
+                            result = complete("vulkan", False)
+                        except (OSError, RuntimeError):
+                            if device == "AUTO":
+                                target = "CPU"
+                                startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
+                                result = complete("cpu", False)
+                            else:
+                                raise
                     elif (isinstance(error, GGUFComputeError) and backend == "openvino" and target == "GPU"
                           and not cancellation.streaming
                           and "argument shapes are inconsistent" in server.runtime_log_tail(after=log_offset or 0).lower()):
@@ -261,9 +319,12 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 continue
             emit({"type": "phase", "stage": "preparing-conversation", "text": "Preparing conversation…"})
 
-            messages = request["messages"]
-            if request.get("systemPrompt", "").strip():
-                messages = [{"role": "system", "content": request["systemPrompt"].strip()}, *messages]
+            messages = request.get("messages")
+            if not isinstance(messages, list) or not messages:
+                raise ValueError("The conversation must contain at least one message.")
+            system_prompt = (request.get("systemPrompt") or "").strip()
+            if system_prompt:
+                messages = [{"role": "system", "content": system_prompt}, *messages]
             sources = []
             if passages := request.get("documentPassages"):
                 def characters(turns):
@@ -278,7 +339,8 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             config.temperature = max(float(request["temperature"]), 0.01)
             config.top_p = float(request["topP"])
             config.do_sample = float(request["temperature"]) > 0
-            config.rng_seed = int(request.get("seed", 0))
+            raw_seed = request.get("seed")
+            config.rng_seed = int(raw_seed) if raw_seed is not None else 0
             sampling = request.get("sampling") or {}
             for option, attribute in (("topK", "top_k"), ("minP", "min_p"), ("repeatPenalty", "repetition_penalty")):
                 if option in sampling:

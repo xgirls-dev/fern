@@ -35,7 +35,8 @@ try {
   await expect(choice(reed.name)).toBeDisabled();
   await page.keyboard.press("Escape");
 
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(runtime.getByText("Ready to load", { exact: true })).toBeVisible();
   state.textStatus.job = { status: "running", id: "busy-elsewhere", threadId: "text-thread-elsewhere", modelId: river.id };
   await expect(runtime.getByRole("status")).toHaveText("In use");
@@ -60,7 +61,8 @@ try {
   await page.keyboard.press("Escape");
   state.textStatus.ggufAvailable = false;
   state.textStatus.ggufUnavailableReason = "The GGUF runtime is unsupported on this device.";
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(runtime.getByText("Runtime unavailable", { exact: true })).toBeVisible();
   await expect(runtime.getByText(state.textStatus.ggufUnavailableReason, { exact: true })).toBeVisible();
   await button("Manage text models").click();

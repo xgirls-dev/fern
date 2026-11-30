@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
-import MoreHorizontal from "lucide-react/dist/esm/icons/more-horizontal.mjs";
+import { DotsThreeIcon as MoreHorizontal } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { trashName } from "../lib/trash";
 import type { ImageRecord } from "../lib/types";
 import { resolveAssetUrl } from "../lib/api";

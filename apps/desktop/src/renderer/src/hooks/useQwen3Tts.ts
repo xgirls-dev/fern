@@ -52,7 +52,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
   return data as T;
 }
 
-export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "GPU") {
+export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "GPU", active = true) {
   const [workspace, setWorkspace] = useState<AudioThreadWorkspace>(loadAudioThreads);
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
@@ -173,6 +173,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
 
   useEffect(() => {
     if (!apiReady) return;
+    if (!active && !pendingJob.current && !statusLoaded) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = Date.now() + 90_000;
@@ -183,7 +184,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     };
     void connect();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
-  }, [apiReady, refresh]);
+  }, [active, apiReady, refresh, statusLoaded]);
 
   const jobRunning = status.status === "running" || status.status === "setting_up" || status.status === "stopping";
   useEffect(() => {

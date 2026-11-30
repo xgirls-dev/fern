@@ -1,9 +1,10 @@
-import Clapperboard from "lucide-react/dist/esm/icons/clapperboard.mjs";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
 import { useEffect, useId, useRef, useState } from "react";
-import ImageIcon from "lucide-react/dist/esm/icons/image.mjs";
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
-import Plus from "lucide-react/dist/esm/icons/plus.mjs";
+import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
 import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, Select } from "./ui/controls";
+import { Disclosure } from "./ui/Disclosure";
 import { getApiBaseUrl } from "../lib/api";
 import { isKleinLoraModel } from "../lib/imageModels";
 import type { DeviceId } from "../lib/types";
@@ -74,7 +75,8 @@ const CUSTOM_GGUF_FAMILIES = [
   ["sdxl-gguf", "Stable Diffusion XL · GGUF"],
   ["sdxl-gguf-split", "Stable Diffusion XL · split GGUF"],
 ] as const;
-export function ModelLibrary({ recommendedId, category = "image", onCatalogChange }: {
+export function ModelLibrary({ active = true, recommendedId, category = "image", onCatalogChange }: {
+  active?: boolean;
   category?: "image" | "video";
   recommendedId?: string;
   onCatalogChange?: (models: InstalledModel[]) => void;
@@ -105,10 +107,15 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
     if (["checking", "downloading", "validating", "failed"].includes(customDownload.status) && customDetails.current) customDetails.current.open = true;
   }, [customDownload.status]);
   useEffect(() => {
+    if (!active) return;
     let alive = true;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     const poll = async () => {
+      if (!alive || document.hidden) {
+        if (alive) timer = setTimeout(poll, 4_000);
+        return;
+      }
       let setupActive = false;
       let customDownloadActive = false;
       let encoderDownloadActive = false;
@@ -144,9 +151,9 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
     void poll();
     return () => {
       alive = false;
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
     };
-  }, [customDownload.status]);
+  }, [active, customDownload.status]);
   const action = async (id: string, operation: string) => {
     setBusy(true);
     setActionError("");
@@ -183,6 +190,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
   const addCustomModel = async () => {
     setAddingCustom(true);
     setCustomAddError("");
+    setActionError("");
     try {
       const path = await window.studio.pickCustomImageModel(customGguf ? "gguf" : "folder");
       if (!path) return;
@@ -266,7 +274,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
         </div>
       </div>
       {category === "image" && window.studio.platform !== "darwin" ? <details className="model-library-custom" ref={customDetails}>
-      <summary className="ui-disclosure-trigger model-library-custom-trigger"><Plus size={15} aria-hidden="true" />Add custom model<ChevronDown className="model-library-custom-chevron" size={14} aria-hidden="true" /></summary>
+      <summary className="ui-disclosure-trigger model-library-custom-trigger"><Plus size={16} aria-hidden="true" />Add custom model<ChevronDown className="model-library-custom-chevron" size={14} aria-hidden="true" /></summary>
       <div className="model-library-import">
         <label>
           <span>Model family</span>
@@ -277,7 +285,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
         {!customGguf ? <div className="model-library-hub-repo">
           <label htmlFor="custom-model-repository">Hugging Face repository</label>
           <div className="model-library-download-row">
-            <Input id="custom-model-repository" name="repository" autoComplete="off" spellCheck={false} placeholder="owner/model or Hugging Face URL…" value={customRepo} disabled={startingDownload || downloading || busy} onChange={(event) => setCustomRepo(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && customRepo.trim() && !startingDownload && !downloading && !busy && !addingCustom && !error) void downloadCustomModel(); }} />
+            <Input id="custom-model-repository" name="repository" autoComplete="off" spellCheck={false} placeholder="owner/model or Hugging Face URL…" value={customRepo} disabled={startingDownload || downloading || busy} onChange={(event) => { setCustomRepo(event.target.value); setCustomAddError(""); setActionError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && customRepo.trim() && !startingDownload && !downloading && !busy && !addingCustom && !error) void downloadCustomModel(); }} />
             {customDownloadActive ? (
               <Button disabled={busy} onClick={() => void cancelCustomDownload()}>Cancel download</Button>
             ) : (
@@ -323,7 +331,7 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
             key={model.id}
             aria-busy={["downloading", "verifying", "preparing", "installing", "checking-runtime"].includes(model.state) || undefined}
           >
-            <ModelCardHeading icon={category === "video" ? <Clapperboard size={17} /> : <ImageIcon size={17} />}>
+            <ModelCardHeading icon={category === "video" ? <Clapperboard size={16} /> : <ImageIcon size={16} />}>
               <div className="model-card-heading">
                 <h4 id={`${cardPrefix}${model.id}-name`} title={model.label}>{model.label}</h4>
                 {model.id === recommendedId && !model.installed && <span className="model-card-badge">Recommended</span>}
@@ -353,28 +361,28 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
               {model.id.startsWith("custom-") ? (
               <p className="model-library-note" title={model.repoId}>Text to image · {model.sourceType === "huggingface" ? model.repoId : "Linked in place; source files are kept on removal."}</p>
             ) : model.id.startsWith("tame-pony-") ? (
-              <details className="model-library-details"><summary>Model details</summary><p>Text to image · 1024 × 1024 · 30 steps · guidance 7.0. Licensed under FAIPL-1.0-SD.</p></details>
+              <Disclosure className="model-library-details" label="Model details"><p>Text to image · 1024 × 1024 · 30 steps · guidance 7.0. Licensed under FAIPL-1.0-SD.</p></Disclosure>
             ) : null}
             {isKleinLoraModel(model.id) ? <p className="model-library-note">Use LoRAs trained for this model size.{model.repo ? <> <a className="ui-link" href={`https://huggingface.co/${model.repo}`} target="_blank" rel="noreferrer">Model details</a></> : null}</p> : null}
             {model.id === "qwen21-turbo" ? (
-              <details className="model-library-details"><summary>Model details</summary>
+              <Disclosure className="model-library-details" label="Model details">
                 <p className="model-library-note">
                   Qwen Research License · non-commercial research/evaluation only.
                 </p>
                 <p className="model-library-note">
                   Setup needs additional disk space. Fern uses an available GPU automatically; CPU can be enabled in Preferences. One image per request.
                 </p>
-              </details>
+              </Disclosure>
             ) : null}
             {model.id === "flux3-klein" ? (
-              <details className="model-library-details"><summary>Model details</summary>
+              <Disclosure className="model-library-details" label="Model details">
                 <p className="model-library-note">FLUX Kommunity License · the model card includes the required license and attribution notice.</p>
                 <p className="model-library-note">Experimental · Text to image at 1024 × 1024. Output quality on Intel GPU is not yet verified.</p>
-              </details>
+              </Disclosure>
             ) : null}
             {["4b", "4b-lora"].includes(model.id) && model.uncensoredTextEncoder ? (
               <details className="model-library-encoder-option" ref={(element) => { if (element) encoderDetails.current.set(model.id, element); else encoderDetails.current.delete(model.id); }}>
-                <summary><span>Uncensored text encoder</span><span className="model-library-encoder-summary">{model.uncensoredTextEncoder.enabled ? "Enabled" : model.uncensoredTextEncoder.installed ? "Downloaded" : "+ 2.1 GB"}</span><ChevronDown className="model-library-encoder-chevron" size={15} aria-hidden="true" /></summary>
+                <summary><span>Uncensored text encoder</span><span className="model-library-encoder-summary">{model.uncensoredTextEncoder.enabled ? "Enabled" : model.uncensoredTextEncoder.installed ? "Downloaded" : "+ 2.1 GB"}</span><ChevronDown className="model-library-encoder-chevron" size={16} aria-hidden="true" /></summary>
                 <div className="model-library-encoder-content">
                 <p className="model-library-note">Use one optional encoder with Klein 4B and Klein 4B LoRA. The standard encoders stay available. <a className="ui-link" href={`https://huggingface.co/${model.uncensoredTextEncoder.repoId}`} target="_blank" rel="noreferrer">Model details and license</a></p>
                 {!model.installed ? (
@@ -499,22 +507,19 @@ export function ModelLibrary({ recommendedId, category = "image", onCatalogChang
               </>
             ) : null}
             {model.error && model.state === "repair-needed" && model.id.startsWith("custom-") ? (
-              <details className="model-library-error-details">
-                <summary>Technical details</summary>
+              <Disclosure className="model-library-error-details" label="Technical details">
                 <pre>{model.error}</pre>
-              </details>
+              </Disclosure>
             ) : model.error ? <ErrorMessage>{model.error}</ErrorMessage> : null}
             {model.id === "qwen21-turbo" && model.logs?.length ? (
-              <details>
-                <summary>Setup details</summary>
+              <Disclosure className="model-library-details" label="Setup details">
                 <ul>{model.logs.slice(-8).map((line, index) => <li key={`${index}-${line}`}>{line.replace("FERN_QWEN_PROGRESS:", "")}</li>)}</ul>
-              </details>
+              </Disclosure>
             ) : null}
             {model.id === "flux3-klein" && model.logs?.length ? (
-              <details>
-                <summary>Setup details</summary>
+              <Disclosure className="model-library-details" label="Setup details">
                 <ul>{model.logs.slice(-12).map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
-              </details>
+              </Disclosure>
             ) : null}
             {!model.installed && model.setupUnavailableReason ? <p>{model.setupUnavailableReason}</p> : null}
             <ModelCardActions>

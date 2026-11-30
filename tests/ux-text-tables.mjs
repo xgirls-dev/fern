@@ -77,7 +77,7 @@ try {
   const dense = reply.locator(".text-table-block").nth(1);
   state.textStatus.job = { ...state.textStatus.job, partialText: `${updates}\n\n${secondary}` };
   await expect(dense).toHaveCSS("margin-bottom", "0px");
-  await expect(block).toHaveCSS("margin-bottom", "16px");
+  await expect(block).toHaveCSS("margin-bottom", "14px");
   state.textStatus.job = { ...state.textStatus.job, status: "complete", finishedAt: Date.now() / 1000 };
   await expect(reply).not.toHaveClass(/text-message--streaming/);
   await expect(fit).toHaveAttribute("aria-pressed", "true");

@@ -46,7 +46,8 @@ try {
       recommendedModels: state.textStatus.recommendedModels,
     } });
   });
-  await button("Models").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Text", exact: true }).click();
   await expect(library.getByText("Downloaded by Fern", { exact: false })).toBeVisible();
   await expect(library.getByText("Linked files", { exact: false })).toBeVisible();

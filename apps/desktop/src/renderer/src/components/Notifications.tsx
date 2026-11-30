@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import type { Notification } from "../lib/notifications";
 import { Button, IconButton } from "./ui/controls";
 
@@ -49,7 +49,7 @@ function Toast({
         aria-label="Dismiss notification"
         onClick={() => dismiss(item.id)}
       >
-        <X size={15} />
+        <X size={16} />
       </IconButton>
     </div>
   );

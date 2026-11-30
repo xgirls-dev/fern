@@ -57,7 +57,8 @@ try {
   const playBackground = await play.evaluate((element) => getComputedStyle(element).backgroundColor);
   await button("View take").press("Enter");
   await expect(play).toBeFocused();
-  await expect(play).not.toHaveCSS("background-color", playBackground);
+  await expect(play).toHaveCSS("outline-style", "none");
+  await expect(play).toHaveCSS("background-color", playBackground);
   await expect(card).toHaveCSS("border-top-color", cardBorder);
   await expect(card).toHaveCSS("outline-style", "none");
   await expect(script).toHaveValue(original);

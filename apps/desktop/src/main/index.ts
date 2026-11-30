@@ -1,17 +1,20 @@
-import { existsSync } from "node:fs";
-import { createServer } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
 import {
   app,
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeTheme,
   screen,
   shell,
+  Tray,
+  type IpcMainInvokeEvent,
   type OpenDialogOptions,
+  type Session,
 } from "electron";
 import { PythonBackend } from "./python-backend";
 import { resolveDataProfile } from "./data-profile";
@@ -21,34 +24,70 @@ import { registerWorkspaceIpc } from "./workspace-backup";
 import { WorkspaceProfiles } from "./workspace-profiles";
 import { publishWallpaperConnection } from "./wallpaper-connection";
 import { getAppIconPath, getOutputsDir, resolveProjectRoot } from "./paths";
+import { checkForAppUpdates, getUpdateState, initAutoUpdater, installAppUpdate } from "./updater";
 import type { BackendFailure, BackendFailureStage } from "../preload/types";
 
 const isDev = !app.isPackaged;
 let mainWindow: BrowserWindow | null = null;
+let quickChatWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
+let keepInTray = false;
+
+function getDesktopPrefsPath(): string {
+  return join(app.getPath("userData"), "fern-prefs.json");
+}
+
+function loadDesktopPrefs(): void {
+  try {
+    const file = getDesktopPrefsPath();
+    if (!existsSync(file)) return;
+    const data = JSON.parse(readFileSync(file, "utf8")) as { keepInTray?: boolean };
+    keepInTray = Boolean(data?.keepInTray);
+  } catch {
+    keepInTray = false;
+  }
+}
+
+function saveDesktopPrefs(): void {
+  try {
+    writeFileSync(getDesktopPrefsPath(), JSON.stringify({ keepInTray }, null, 2) + "\n", "utf8");
+  } catch {
+    // Ignore disk write issues on read-only profiles.
+  }
+}
 let backend: PythonBackend | null = null;
 let backendReady = false;
 let backendFailure: BackendFailure | null = null;
 let backendStartup: Promise<void> | null = null;
 let isShuttingDown = false;
+let shutdownPromise: Promise<void> | null = null;
+let shutdownComplete = false;
 let workspaces: WorkspaceProfiles;
 let removeWallpaperConnection: (() => void) | undefined;
+const authenticatedSessions = new WeakSet<Session>();
+const approvedReferenceFiles = new Set<string>();
+const approvedSaveImageTargets = new Set<string>();
+const MAX_REFERENCE_FILE_BYTES = 25 * 1024 * 1024;
+const ALLOWED_REFERENCE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
-async function allocatePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => resolve());
-  });
-  const address = probe.address();
-  if (!address || typeof address === "string") {
-    probe.close();
-    throw new Error("Could not allocate a local backend port.");
+function assertMainFrame(event: IpcMainInvokeEvent): void {
+  if (event.senderFrame !== event.sender.mainFrame) {
+    throw new Error("IPC calls are only allowed from the main Fern window.");
   }
-  const port = address.port;
-  await new Promise<void>((resolve, reject) => {
-    probe.close((error) => (error ? reject(error) : resolve()));
-  });
-  return port;
+}
+
+function attachBackendAuth(session: Session): void {
+  if (authenticatedSessions.has(session)) return;
+  authenticatedSessions.add(session);
+  session.webRequest.onBeforeSendHeaders(
+    { urls: ["http://127.0.0.1:*/*"] },
+    (details, callback) => {
+      if (backend && backend.port > 0 && details.url.startsWith(`${backend.baseUrl}/`)) {
+        details.requestHeaders["Authorization"] = `Bearer ${backend.authToken}`;
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
 }
 
 function publishBackendState(channel: "studio:backend-starting" | "studio:api-base-url" | "studio:backend-error", message?: string, stage?: BackendFailureStage) {
@@ -64,10 +103,9 @@ function startBackend(allowWallpaperConnection: boolean): Promise<void> {
   publishBackendState("studio:backend-starting");
   backendStartup = (async () => {
     try {
-      await backend?.stop();
-      const port = await allocatePort();
+      if (backend) await backend.stop();
       if (isShuttingDown) return;
-      const current = new PythonBackend(port, () => {
+      const current = new PythonBackend(true, () => {
         if (isShuttingDown || backend !== current || !backendReady) return;
         backendReady = false;
         removeWallpaperConnection?.();
@@ -81,7 +119,7 @@ function startBackend(allowWallpaperConnection: boolean): Promise<void> {
       backendReady = true;
       if (allowWallpaperConnection) {
         try {
-          removeWallpaperConnection = publishWallpaperConnection(port, getOutputsDir());
+          removeWallpaperConnection = publishWallpaperConnection(current.port, getOutputsDir(), current.authToken);
         } catch (error) {
           console.warn("Could not connect the Omarchy wallpaper panel:", error);
         }
@@ -137,7 +175,7 @@ function createWindow(apiBaseUrl?: string): BrowserWindow {
     minHeight: Math.min(520, height),
     show: false,
     icon: getAppIconPath(),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#212121" : "#fafafa",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#161616" : "#ffffff",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
     ...(process.platform === "win32"
       ? {
@@ -159,11 +197,13 @@ function createWindow(apiBaseUrl?: string): BrowserWindow {
       ],
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       devTools: isDev,
       spellcheck: true,
     },
   });
+
+  attachBackendAuth(window.webContents.session);
 
   const publishMaximized = () => {
     window.webContents.send("studio:window-maximized-changed", window.isMaximized());
@@ -222,15 +262,32 @@ function createWindow(apiBaseUrl?: string): BrowserWindow {
     } else {
       await window.loadFile(join(__dirname, "../renderer/index.html"));
     }
-    if (apiBaseUrl && !window.isDestroyed()) {
-      window.webContents.send("studio:api-base-url", apiBaseUrl);
+    const currentApiBase = backendReady && backend ? backend.baseUrl : apiBaseUrl;
+    if (currentApiBase && !window.isDestroyed()) {
+      window.webContents.send("studio:api-base-url", currentApiBase);
     }
   };
 
   window.webContents.on("did-finish-load", () => {
-    if (apiBaseUrl && !window.isDestroyed()) {
-      window.webContents.send("studio:api-base-url", apiBaseUrl);
+    const currentApiBase = backendReady && backend ? backend.baseUrl : apiBaseUrl;
+    if (currentApiBase && !window.isDestroyed()) {
+      window.webContents.send("studio:api-base-url", currentApiBase);
     }
+  });
+
+  window.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+
+  window.webContents.on("will-navigate", (event, targetUrl) => {
+    if (isDev && process.env.ELECTRON_RENDERER_URL && targetUrl.startsWith(process.env.ELECTRON_RENDERER_URL)) {
+      return;
+    }
+    const allowedRendererUrl = new URL(`file://${join(__dirname, "../renderer/index.html").replace(/\\/g, "/")}`).href.toLowerCase();
+    if (targetUrl.toLowerCase().split("#")[0].split("?")[0] === allowedRendererUrl) {
+      return;
+    }
+    event.preventDefault();
   });
 
   let lastRendererRecovery = -Infinity;
@@ -250,17 +307,208 @@ function createWindow(apiBaseUrl?: string): BrowserWindow {
   openRenderer();
 
   window.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed external URLs.
+    }
     return { action: "deny" };
+  });
+
+  window.on("close", (event) => {
+    if (keepInTray && !isShuttingDown && process.env.FERN_E2E_HEADLESS !== "1") {
+      event.preventDefault();
+      window.hide();
+    }
   });
 
   window.on("closed", () => {
     if (mainWindow === window) {
       mainWindow = null;
+      if (!keepInTray && process.platform !== "darwin" && quickChatWindow && !quickChatWindow.isDestroyed()) {
+        quickChatWindow.destroy();
+        quickChatWindow = null;
+      }
     }
   });
 
   return window;
+}
+
+function createQuickChatWindow(): BrowserWindow {
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const width = 660;
+  const height = 430;
+  const x = Math.round(workArea.x + (workArea.width - width) / 2);
+  const y = Math.round(workArea.y + Math.min(140, workArea.height * 0.14));
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    show: false,
+    frame: false,
+    resizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1c1c" : "#ffffff",
+    icon: getAppIconPath(),
+    webPreferences: {
+      preload: resolvePreloadPath(),
+      ...(workspaces?.active ? { partition: `persist:fern-workspace-${workspaces.active.id}` } : {}),
+      additionalArguments: [`--fern-app-version=${app.getVersion()}`],
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      devTools: isDev,
+      spellcheck: true,
+    },
+  });
+
+  attachBackendAuth(win.webContents.session);
+
+  win.webContents.on("will-navigate", (event, targetUrl) => {
+    if (isDev && process.env.ELECTRON_RENDERER_URL && targetUrl.startsWith(process.env.ELECTRON_RENDERER_URL)) {
+      return;
+    }
+    const allowedRendererUrl = new URL(`file://${join(__dirname, "../renderer/index.html").replace(/\\/g, "/")}`).href.toLowerCase();
+    if (targetUrl.toLowerCase().split("#")[0].split("?")[0] === allowedRendererUrl) {
+      return;
+    }
+    event.preventDefault();
+  });
+
+  win.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch {
+      // Ignore malformed external URLs.
+    }
+    return { action: "deny" };
+  });
+
+  const loadQuickChat = async () => {
+    if (isDev && process.env.ELECTRON_RENDERER_URL) {
+      const sep = process.env.ELECTRON_RENDERER_URL.includes("?") ? "&" : "?";
+      await win.loadURL(`${process.env.ELECTRON_RENDERER_URL}${sep}mode=quick-chat`);
+    } else {
+      await win.loadFile(join(__dirname, "../renderer/index.html"), { query: { mode: "quick-chat" } });
+    }
+    if (backendReady && backend && !win.isDestroyed()) {
+      win.webContents.send("studio:api-base-url", backend.baseUrl);
+    }
+  };
+  void loadQuickChat().catch(() => {});
+
+  win.webContents.on("did-finish-load", () => {
+    if (backendReady && backend && !win.isDestroyed()) {
+      win.webContents.send("studio:api-base-url", backend.baseUrl);
+    }
+  });
+
+  win.on("blur", () => {
+    if (!win.isDestroyed() && win.isVisible()) win.hide();
+  });
+  win.on("closed", () => {
+    if (quickChatWindow === win) quickChatWindow = null;
+  });
+  return win;
+}
+
+function toggleQuickChatWindow(): void {
+  if (isShuttingDown || process.env.FERN_E2E_HEADLESS === "1") return;
+  if (!quickChatWindow || quickChatWindow.isDestroyed()) {
+    quickChatWindow = createQuickChatWindow();
+  }
+  if (quickChatWindow.isVisible()) {
+    quickChatWindow.hide();
+    return;
+  }
+  const cursorPoint = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursorPoint);
+  const { width } = quickChatWindow.getBounds();
+  const x = Math.round(display.workArea.x + (display.workArea.width - width) / 2);
+  const y = Math.round(display.workArea.y + Math.min(140, display.workArea.height * 0.14));
+  quickChatWindow.setPosition(x, y, false);
+  quickChatWindow.show();
+  quickChatWindow.focus();
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (backend) mainWindow = createWindow(backendReady ? backend.baseUrl : undefined);
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+async function ejectAllModelsFromTray(): Promise<void> {
+  if (!backend || !backendReady) return;
+  try {
+    await fetch(`${backend.baseUrl}/api/deck/unload-all`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${backend.authToken}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    // Best-effort tray unload.
+  }
+}
+
+function rebuildTrayMenu(): void {
+  if (!appTray || appTray.isDestroyed()) return;
+  const menu = Menu.buildFromTemplate([
+    { label: "Open Fern", click: () => showMainWindow() },
+    { label: "Quick-Chat Spotlight", accelerator: "CommandOrControl+Shift+Space", click: () => toggleQuickChatWindow() },
+    { type: "separator" },
+    { label: "Eject All Loaded Models", click: () => { void ejectAllModelsFromTray(); } },
+    {
+      label: "Keep Running in Tray on Close",
+      type: "checkbox",
+      checked: keepInTray,
+      click: (item) => {
+        keepInTray = item.checked;
+        saveDesktopPrefs();
+        rebuildTrayMenu();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Quit Fern",
+      click: () => {
+        keepInTray = false;
+        app.quit();
+      },
+    },
+  ]);
+  appTray.setContextMenu(menu);
+}
+
+function ensureTray(): void {
+  if (appTray || process.env.FERN_E2E_HEADLESS === "1") return;
+  const iconPath = getAppIconPath();
+  if (!iconPath || !existsSync(iconPath)) return;
+  try {
+    appTray = new Tray(iconPath);
+    appTray.setToolTip("Fern — Local AI Studio");
+    appTray.on("double-click", () => showMainWindow());
+    rebuildTrayMenu();
+  } catch {
+    appTray = null;
+  }
 }
 
 function buildMenu(): void {
@@ -304,6 +552,7 @@ function registerIpc(): void {
   ipcMain.handle(
     "studio:adjust-zoom",
     (event, action: "in" | "out" | "reset") => {
+      assertMainFrame(event);
       const contents = event.sender;
       if (action === "reset") {
         contents.setZoomLevel(0);
@@ -318,27 +567,35 @@ function registerIpc(): void {
     },
   );
 
-  ipcMain.handle("studio:get-theme", () => {
+  ipcMain.handle("studio:get-theme", (event) => {
+    assertMainFrame(event);
     return nativeTheme.shouldUseDarkColors ? "dark" : "light";
   });
 
   ipcMain.handle(
     "studio:set-theme",
-    (_event, theme: "light" | "dark" | "system") => {
+    (event, theme: unknown) => {
+      assertMainFrame(event);
+      if (theme !== "light" && theme !== "dark" && theme !== "system") {
+        throw new Error("Invalid theme preference.");
+      }
       nativeTheme.themeSource = theme;
       return nativeTheme.shouldUseDarkColors ? "dark" : "light";
     },
   );
 
   ipcMain.handle("studio:window-minimize", (event) => {
+    assertMainFrame(event);
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
 
-  ipcMain.handle("studio:window-is-maximized", (event) =>
-    BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false,
-  );
+  ipcMain.handle("studio:window-is-maximized", (event) => {
+    assertMainFrame(event);
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+  });
 
   ipcMain.handle("studio:window-toggle-maximize", (event) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window) return false;
     if (window.isMaximized()) {
@@ -350,10 +607,12 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("studio:window-close", (event) => {
+    assertMainFrame(event);
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
   ipcMain.handle("studio:open-application-menu", (event, left: number, bottom: number) => {
+    assertMainFrame(event);
     if (process.platform !== "linux" || !Number.isFinite(left) || !Number.isFinite(bottom)) return;
     const window = BrowserWindow.fromWebContents(event.sender);
     const menu = Menu.getApplicationMenu();
@@ -365,11 +624,14 @@ function registerIpc(): void {
     return new Promise<void>((resolve) => menu.popup({ window, x, y, callback: resolve }));
   });
 
-  ipcMain.handle("studio:copy-text", (_event, text: string) => {
+  ipcMain.handle("studio:copy-text", (event, text: unknown) => {
+    assertMainFrame(event);
+    if (typeof text !== "string") throw new Error("Invalid clipboard text.");
     clipboard.writeText(text);
   });
 
   ipcMain.handle("studio:save-chat-transcript", async (event, title: unknown, markdown: unknown) => {
+    assertMainFrame(event);
     if (typeof title !== "string" || typeof markdown !== "string" || !markdown.trim()) throw new Error("Invalid chat transcript.");
     const cleanName = [...title.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim()].slice(0, 80)
       .join("").replace(/^[. ]+|[. ]+$/g, "");
@@ -398,6 +660,7 @@ function registerIpc(): void {
   registerWorkspaceIpc(workspaces, () => mainWindow);
 
   ipcMain.handle("studio:clear-web-cache", async (event) => {
+    assertMainFrame(event);
     await Promise.all([
       event.sender.session.clearCache(),
       event.sender.session.clearStorageData({
@@ -406,20 +669,19 @@ function registerIpc(): void {
     ]);
   });
 
-  ipcMain.handle("studio:open-outputs-folder", async () => {
+  ipcMain.handle("studio:open-outputs-folder", async (event) => {
+    assertMainFrame(event);
     const error = await shell.openPath(getOutputsDir());
     if (error) throw new Error(error);
     return "";
   });
 
-  ipcMain.handle("studio:open-path", async (_event, filePath: string) => {
-    return shell.openPath(filePath);
-  });
-
   ipcMain.handle(
     "studio:open-output-image",
-    async (_event, imageName: string) => {
+    async (event, imageName: unknown) => {
+      assertMainFrame(event);
       if (
+        typeof imageName !== "string" ||
         !imageName ||
         /[\\/]/.test(imageName) ||
         !imageName.toLowerCase().endsWith(".png")
@@ -434,8 +696,10 @@ function registerIpc(): void {
 
   ipcMain.handle(
     "studio:delete-output-image",
-    async (_event, imageName: string) => {
+    async (event, imageName: unknown) => {
+      assertMainFrame(event);
       if (
+        typeof imageName !== "string" ||
         !imageName ||
         /[\\/]/.test(imageName) ||
         !imageName.toLowerCase().endsWith(".png")
@@ -451,22 +715,26 @@ function registerIpc(): void {
     return join(getOutputsDir(), audioName);
   };
 
-  ipcMain.handle("studio:open-output-audio", async (_event, audioName: unknown) => {
+  ipcMain.handle("studio:open-output-audio", async (event, audioName: unknown) => {
+    assertMainFrame(event);
     const error = await shell.openPath(audioOutputPath(audioName));
     if (error) throw new Error(error);
     return "";
   });
 
-  ipcMain.handle("studio:reveal-output-audio", (_event, audioName: unknown) => {
+  ipcMain.handle("studio:reveal-output-audio", (event, audioName: unknown) => {
+    assertMainFrame(event);
     shell.showItemInFolder(audioOutputPath(audioName));
   });
 
-  ipcMain.handle("studio:delete-output-audio", async (_event, audioName: unknown) => {
+  ipcMain.handle("studio:delete-output-audio", async (event, audioName: unknown) => {
+    assertMainFrame(event);
     const path = audioOutputPath(audioName);
     if (existsSync(path)) await shell.trashItem(path);
   });
 
   ipcMain.handle("studio:save-output-audio", async (event, audioName: unknown) => {
+    assertMainFrame(event);
     const sourcePath = audioOutputPath(audioName);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options = {
@@ -484,6 +752,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("studio:save-output-video", async (event, name: unknown) => {
+    assertMainFrame(event);
     if (typeof name !== "string" || !/^wan-\d{13}-[a-f0-9]{8}\.webm$/.test(name)) {
       throw new Error("Invalid video output name.");
     }
@@ -499,14 +768,8 @@ function registerIpc(): void {
     return result.filePath;
   });
 
-  ipcMain.handle(
-    "studio:show-image-in-folder",
-    async (_event, filePath: string) => {
-      shell.showItemInFolder(filePath);
-    },
-  );
-
   ipcMain.handle("studio:pick-reference-image", async (event) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const result = window
       ? await dialog.showOpenDialog(window, {
@@ -528,10 +791,13 @@ function registerIpc(): void {
       return null;
     }
 
-    return result.filePaths[0];
+    const picked = resolve(result.filePaths[0]);
+    approvedReferenceFiles.add(picked);
+    return picked;
   });
 
   ipcMain.handle("studio:pick-lora-files", async (event) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options = {
       title: "Choose LoRA files",
@@ -543,6 +809,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("studio:pick-text-model-folder", async (event) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options = {
       title: "Choose an OpenVINO text model folder",
@@ -555,6 +822,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("studio:pick-gguf-files", async (event) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options = {
       title: "Choose a GGUF model and optional vision projector",
@@ -566,6 +834,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle("studio:pick-custom-image-model", async (event, kind: unknown) => {
+    assertMainFrame(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options: OpenDialogOptions = kind === "gguf"
       ? { title: "Choose an SDXL GGUF model", properties: ["openFile"], filters: [{ name: "GGUF", extensions: ["gguf"] }] }
@@ -586,11 +855,35 @@ function registerIpc(): void {
 
   ipcMain.handle(
     "studio:read-file-as-data-url",
-    async (_event, filePath: string) => {
-      const { readFile } = await import("node:fs/promises");
-      const { extname } = await import("node:path");
-      const data = await readFile(filePath);
-      const ext = extname(filePath).toLowerCase();
+    async (event, filePath: string) => {
+      assertMainFrame(event);
+      if (typeof filePath !== "string" || !filePath.trim()) {
+        throw new Error("Invalid reference image path.");
+      }
+      const { readFile, realpath, stat } = await import("node:fs/promises");
+      const normalized = resolve(filePath);
+      const realTarget = await realpath(normalized);
+      const outputsDir = resolve(getOutputsDir());
+      let realOutputs = outputsDir;
+      try {
+        realOutputs = await realpath(outputsDir);
+      } catch {
+        // outputs dir may not exist yet
+      }
+      const sep = process.platform === "win32" ? "\\" : "/";
+      const inOutputs = realTarget.toLowerCase().startsWith((realOutputs + sep).toLowerCase());
+      if (!approvedReferenceFiles.has(normalized) && !approvedReferenceFiles.has(realTarget) && !inOutputs) {
+        throw new Error("Choose a reference image through the file picker.");
+      }
+      const ext = extname(realTarget).toLowerCase();
+      if (!ALLOWED_REFERENCE_EXTENSIONS.has(ext)) {
+        throw new Error("Choose a PNG, JPEG, or WebP reference image.");
+      }
+      const info = await stat(realTarget);
+      if (!info.isFile() || info.size > MAX_REFERENCE_FILE_BYTES) {
+        throw new Error("Reference images must be 25 MB or smaller.");
+      }
+      const data = await readFile(realTarget);
       const mime =
         ext === ".png"
           ? "image/png"
@@ -602,16 +895,21 @@ function registerIpc(): void {
   );
 
   ipcMain.handle("studio:save-image-as", async (event, defaultName: string) => {
+    assertMainFrame(event);
+    const safeName = (typeof defaultName === "string" ? defaultName : "fern-image.png")
+      .replace(/^.*[\\/]/, "")
+      .replace(/[<>:"|?*\x00-\x1f]/g, "")
+      .trim() || "fern-image.png";
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const result = window
       ? await dialog.showSaveDialog(window, {
           title: "Save generated image",
-          defaultPath: defaultName,
+          defaultPath: safeName,
           filters: [{ name: "PNG Image", extensions: ["png"] }],
         })
       : await dialog.showSaveDialog({
           title: "Save generated image",
-          defaultPath: defaultName,
+          defaultPath: safeName,
           filters: [{ name: "PNG Image", extensions: ["png"] }],
         });
 
@@ -619,29 +917,106 @@ function registerIpc(): void {
       return null;
     }
 
-    return result.filePath;
+    const chosen = resolve(result.filePath);
+    approvedSaveImageTargets.add(chosen);
+    return chosen;
   });
 
   ipcMain.handle(
     "studio:write-image-file",
-    async (_event, targetPath: string, sourceUrl: string) => {
-      const response = await fetch(sourceUrl);
+    async (event, targetPath: string, sourceUrl: string) => {
+      assertMainFrame(event);
+      if (typeof targetPath !== "string" || typeof sourceUrl !== "string") {
+        throw new Error("Invalid image save request.");
+      }
+      const normalizedTarget = resolve(targetPath);
+      if (!approvedSaveImageTargets.delete(normalizedTarget)) {
+        throw new Error("Choose a destination with the Save dialog first.");
+      }
+      if (!backend || !backendReady) {
+        throw new Error("Fern’s local service is not ready.");
+      }
+      const allowedPrefix = `${backend.baseUrl}/`;
+      if (!sourceUrl.startsWith(allowedPrefix)) {
+        throw new Error("Images can only be saved from Fern’s local service.");
+      }
+      const parsed = new URL(sourceUrl);
+      if (!parsed.pathname.startsWith("/outputs/") && !parsed.pathname.startsWith("/references/")) {
+        throw new Error("Unsupported local image source.");
+      }
+      const response = await fetch(parsed.toString(), {
+        headers: { Authorization: `Bearer ${backend.authToken}` },
+      });
       if (!response.ok) {
         throw new Error(`Could not download image (${response.status}).`);
       }
       const { writeFile } = await import("node:fs/promises");
       const buffer = Buffer.from(await response.arrayBuffer());
-      await writeFile(targetPath, buffer);
-      return targetPath;
+      await writeFile(normalizedTarget, buffer);
+      return normalizedTarget;
     },
   );
+
+  ipcMain.handle("studio:quick-chat-toggle", (event) => {
+    assertMainFrame(event);
+    toggleQuickChatWindow();
+  });
+  ipcMain.handle("studio:quick-chat-hide", (event) => {
+    assertMainFrame(event);
+    if (quickChatWindow && !quickChatWindow.isDestroyed()) quickChatWindow.hide();
+  });
+  ipcMain.handle("studio:quick-chat-open-main", (event, draft?: string) => {
+    assertMainFrame(event);
+    if (quickChatWindow && !quickChatWindow.isDestroyed()) quickChatWindow.hide();
+    showMainWindow();
+    const payload = typeof draft === "string" ? draft : undefined;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const target = mainWindow;
+      if (target.webContents.isLoading()) {
+        target.webContents.once("did-finish-load", () => {
+          if (!target.isDestroyed()) {
+            target.webContents.send("studio:quick-chat-handoff", payload);
+          }
+        });
+      } else {
+        target.webContents.send("studio:quick-chat-handoff", payload);
+      }
+    }
+  });
+  ipcMain.handle("studio:get-tray-pref", (event) => {
+    assertMainFrame(event);
+    return keepInTray;
+  });
+  ipcMain.handle("studio:set-tray-pref", (event, enabled: boolean) => {
+    assertMainFrame(event);
+    keepInTray = Boolean(enabled);
+    saveDesktopPrefs();
+    rebuildTrayMenu();
+    return keepInTray;
+  });
+  ipcMain.handle("studio:check-updates", (event) => {
+    assertMainFrame(event);
+    return checkForAppUpdates();
+  });
+  ipcMain.handle("studio:install-update", (event) => {
+    assertMainFrame(event);
+    return installAppUpdate(() => {
+      // Allow before-quit to run graceful backend shutdown without blocking tray-hide.
+      keepInTray = false;
+    });
+  });
+  ipcMain.handle("studio:get-update-state", (event) => {
+    assertMainFrame(event);
+    return getUpdateState();
+  });
 
   nativeTheme.on("updated", () => {
     const theme = nativeTheme.shouldUseDarkColors ? "dark" : "light";
     for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue;
       window.webContents.send("studio:theme-changed", theme);
-      window.setBackgroundColor(theme === "dark" ? "#212121" : "#fafafa");
-      if (process.platform === "win32") {
+      window.setBackgroundColor(theme === "dark" ? "#161616" : "#ffffff");
+      if (process.platform === "win32" && window === mainWindow) {
         window.setTitleBarOverlay({
           color: "#00000000",
           symbolColor: theme === "dark" ? "#ededed" : "#171717",
@@ -676,10 +1051,7 @@ async function bootstrap(): Promise<void> {
   }
 
   app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   await app.whenReady();
@@ -714,31 +1086,69 @@ async function bootstrap(): Promise<void> {
   buildMenu();
   registerIpc();
 
+  const allowWallpaperConnection = app.isPackaged && !profileOverride;
+  ipcMain.handle("studio:retry-backend", (event) => {
+    assertMainFrame(event);
+    return startBackend(allowWallpaperConnection);
+  });
+  // Start the Python local service in parallel with BrowserWindow creation.
+  void startBackend(allowWallpaperConnection);
   mainWindow = createWindow();
   if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
-  const allowWallpaperConnection = app.isPackaged && !profileOverride;
-  ipcMain.handle("studio:retry-backend", () => startBackend(allowWallpaperConnection));
-  void startBackend(allowWallpaperConnection);
+
+  if (process.env.FERN_E2E_HEADLESS !== "1") {
+    loadDesktopPrefs();
+    ensureTray();
+    void initAutoUpdater();
+    setTimeout(() => {
+      if (!isShuttingDown && !quickChatWindow && (mainWindow || keepInTray)) {
+        quickChatWindow = createQuickChatWindow();
+      }
+    }, 1500);
+    try {
+      globalShortcut.register("CommandOrControl+Shift+Space", () => {
+        toggleQuickChatWindow();
+      });
+    } catch {
+      // Ignore shortcut conflicts with other desktop utilities.
+    }
+  }
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0 && backend) {
-      mainWindow = createWindow(backendReady ? backend.baseUrl : undefined);
+    if ((!mainWindow || mainWindow.isDestroyed()) && !isShuttingDown) {
+      showMainWindow();
     }
   });
 }
 
 async function shutdown(): Promise<void> {
-  if (isShuttingDown) {
-    return;
+  if (shutdownPromise) {
+    return shutdownPromise;
   }
   isShuttingDown = true;
-
-  removeWallpaperConnection?.();
-  backendReady = false;
-  if (backend) {
-    await backend.stop();
-    backend = null;
-  }
+  shutdownPromise = (async () => {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // Ignore shutdown errors before app ready.
+    }
+    if (quickChatWindow && !quickChatWindow.isDestroyed()) {
+      quickChatWindow.destroy();
+      quickChatWindow = null;
+    }
+    if (appTray && !appTray.isDestroyed()) {
+      appTray.destroy();
+      appTray = null;
+    }
+    removeWallpaperConnection?.();
+    backendReady = false;
+    if (backend) {
+      await backend.stop();
+      backend = null;
+    }
+    shutdownComplete = true;
+  })();
+  return shutdownPromise;
 }
 
 app.on("window-all-closed", () => {
@@ -748,7 +1158,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (!isShuttingDown) {
+  if (!shutdownComplete) {
     event.preventDefault();
     void shutdown().finally(() => app.quit());
   }

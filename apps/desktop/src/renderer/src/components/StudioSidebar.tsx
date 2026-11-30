@@ -1,21 +1,18 @@
-import Clapperboard from "lucide-react/dist/esm/icons/clapperboard.mjs";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
 import { trashName } from "../lib/trash";
 import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
-import HardDrive from "lucide-react/dist/esm/icons/hard-drive.mjs";
-import Images from "lucide-react/dist/esm/icons/images.mjs";
-import LoaderCircle from "lucide-react/dist/esm/icons/loader-circle.mjs";
-import Plus from "lucide-react/dist/esm/icons/plus.mjs";
-import Settings2 from "lucide-react/dist/esm/icons/settings-2.mjs";
-import MessageSquare from "lucide-react/dist/esm/icons/message-square.mjs";
-import Search from "lucide-react/dist/esm/icons/search.mjs";
-import AudioLines from "lucide-react/dist/esm/icons/audio-lines.mjs";
-import Box from "lucide-react/dist/esm/icons/box.mjs";
-import ChevronDown from "lucide-react/dist/esm/icons/chevron-down.mjs";
-import MoreHorizontal from "lucide-react/dist/esm/icons/more-horizontal.mjs";
-import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
-import Folder from "lucide-react/dist/esm/icons/folder.mjs";
-import FolderOpen from "lucide-react/dist/esm/icons/folder-open.mjs";
-import FolderPlus from "lucide-react/dist/esm/icons/folder-plus.mjs";
+import { ImagesIcon as Images } from "@phosphor-icons/react/dist/csr/Images";
+import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
+import { SlidersHorizontalIcon as Settings2 } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { ChatCircleIcon as MessageSquare } from "@phosphor-icons/react/dist/csr/ChatCircle";
+import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { DotsThreeIcon as MoreHorizontal } from "@phosphor-icons/react/dist/csr/DotsThree";
+import { CaretRightIcon as ChevronRight } from "@phosphor-icons/react/dist/csr/CaretRight";
+import { FolderIcon as Folder } from "@phosphor-icons/react/dist/csr/Folder";
+import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
+import { FolderPlusIcon as FolderPlus } from "@phosphor-icons/react/dist/csr/FolderPlus";
 import { memo, useRef, useState, type DragEvent, type RefObject } from "react";
 import { Button, IconButton, Input, NavigationButton } from "./ui/controls";
 import { Dropdown, DropdownItem, DropdownSeparator, useDropdownActions } from "./ui/Dropdown";
@@ -25,6 +22,7 @@ import { hasAudioThreadWork, type AudioThread } from "../lib/ttsThreads";
 import type { TextSidebarRow } from "../hooks/useTextChat";
 import type { TranscriptDestination } from "../lib/textTranscript";
 import { canMoveChatFolder, CHAT_NAV_DRAG, chatFolderPath, chatFolderRows, type ChatFolder, type ChatOrganizationAction } from "../lib/chatFolders";
+import { prefetchRoute } from "../lib/routePrefetch";
 import { ChatFolderDialog, type ChatFolderDialogRequest } from "./ChatFolderDialog";
 
 type DraggedChatRow = { type: "move-chat" | "move-folder"; id: string; parentId?: string };
@@ -43,6 +41,7 @@ function ThreadActions({
   onMove,
   onNewChat,
   onNewFolder,
+  onProjectSettings,
 }: {
   title: string;
   kind: "image" | "text" | "audio" | "folder";
@@ -57,6 +56,7 @@ function ThreadActions({
   onMove?: () => void;
   onNewChat?: () => void;
   onNewFolder?: () => void;
+  onProjectSettings?: () => void;
 }) {
   const { trigger, choose, menuProps } = useDropdownActions();
   return <div className="sidebar-thread-actions">
@@ -68,6 +68,7 @@ function ThreadActions({
         <MoreHorizontal size={16} aria-hidden="true" />
       </IconButton>}>
       <DropdownItem onClick={() => choose(onRename)}>Rename</DropdownItem>
+      {onProjectSettings && <DropdownItem onClick={() => choose(onProjectSettings)}>Project settings…</DropdownItem>}
       {onDuplicate && <DropdownItem onClick={() => choose(onDuplicate)}>Duplicate</DropdownItem>}
       {onExport && <>
         <DropdownItem onClick={() => choose(() => onExport("clipboard"))}>Copy transcript</DropdownItem>
@@ -123,12 +124,11 @@ interface StudioSidebarProps {
   submitting: boolean;
   collapsed: boolean;
   onOpenVideo: () => void;
-  activeSection: "create" | "tts" | "text" | "video" | "library" | "models" | "preferences" | "storage";
+  activeSection: "create" | "tts" | "text" | "video" | "library" | "settings";
   onOpenLibrary: () => void;
   openingImages: boolean;
-  onOpenModels: () => void;
-  onOpenData: () => void;
-  onOpenPreferences: () => void;
+  onOpenSettings: () => void;
+  developerServerRunning?: boolean;
 }
 
 export const StudioSidebar = memo(function StudioSidebar({
@@ -169,10 +169,9 @@ export const StudioSidebar = memo(function StudioSidebar({
   activeSection,
   onOpenLibrary,
   openingImages,
-  onOpenModels,
+  onOpenSettings,
+  developerServerRunning,
   onOpenVideo,
-  onOpenData,
-  onOpenPreferences,
 }: StudioSidebarProps) {
   const newThreadButton = useRef<HTMLButtonElement>(null);
   const pendingCreation = useRef<(() => void) | null>(null);
@@ -314,7 +313,7 @@ export const StudioSidebar = memo(function StudioSidebar({
           }}
           trigger={<Button ref={newThreadButton} variant="ghost" className="sidebar-new-button" aria-label="New thread">
             <Plus size={16} aria-hidden="true" /><span>New thread</span>
-            <ChevronDown size={13} className="sidebar-new-chevron" aria-hidden="true" />
+            <ChevronDown size={14} className="sidebar-new-chevron" aria-hidden="true" />
           </Button>}
         >
           {[
@@ -333,12 +332,6 @@ export const StudioSidebar = memo(function StudioSidebar({
 
       <div className="sidebar-new-divider" />
       <nav className="sidebar-nav" aria-label="Studio">
-        <Tooltip content="Install and manage models" side="right"><NavigationButton
-          className="sidebar-nav-button"
-          selected={activeSection === "models"}
-          onClick={() => navigate(onOpenModels)}
-          aria-label="Models"
-        ><Box size={15} aria-hidden="true" /><span>Models</span></NavigationButton></Tooltip>
         <Tooltip content={`Images · ${shortcutLabel(shortcuts.images)}`} side="right"><NavigationButton
           className="sidebar-nav-button"
           selected={activeSection === "library"}
@@ -346,12 +339,13 @@ export const StudioSidebar = memo(function StudioSidebar({
           aria-label="Images"
           aria-busy={openingImages || undefined}
         >
-          {openingImages ? <LoaderCircle className="spinner" size={15} aria-hidden="true" /> : <Images size={15} aria-hidden="true" />}
-          <span>{openingImages ? "Opening Images…" : "Images"}</span>
+      <Images size={16} weight={activeSection === "library" ? "fill" : "regular"} aria-hidden="true" /><span>Images</span>
         </NavigationButton></Tooltip>
         <Tooltip content="Create and play videos" side="right"><NavigationButton className="sidebar-nav-button" selected={activeSection === "video"}
+          onPointerEnter={() => prefetchRoute("video")}
+          onFocus={() => prefetchRoute("video")}
           onClick={() => navigate(onOpenVideo)} aria-label="Video">
-          <Clapperboard size={15} aria-hidden="true" /><span>Video</span>
+          <Clapperboard size={16} weight={activeSection === "video" ? "fill" : "regular"} aria-hidden="true" /><span>Video</span>
         </NavigationButton></Tooltip>
       </nav>
 
@@ -364,7 +358,7 @@ export const StudioSidebar = memo(function StudioSidebar({
             key={thread.id}
           >
             {renamingId === thread.id ? (
-              <input
+              <Input
                 className="thread-name-input"
                 aria-label="Thread name"
                 autoFocus
@@ -526,7 +520,6 @@ export const StudioSidebar = memo(function StudioSidebar({
           const style = row.depth > 0 ? { marginInlineStart: Math.min(row.depth, 7) * 12 } : undefined;
           if (row.kind === "folder") {
             const folder = row.item;
-            const Chevron = folder.collapsed ? ChevronRight : ChevronDown;
             const FolderIcon = folder.collapsed ? Folder : FolderOpen;
             const movable = folder.parentId || chatFolders.some((target) =>
               target.id !== folder.id && canMoveChatFolder(folderIndex, folder.id, target.id));
@@ -535,11 +528,21 @@ export const StudioSidebar = memo(function StudioSidebar({
                 aria-expanded={!folder.collapsed}
                 draggable onDragStart={(event) => startDrag(event, { type: "move-folder", id: folder.id, parentId: folder.parentId })}
                 onDragEnd={stopDrag} onClick={() => onOrganizeChats({ type: "toggle", id: folder.id })}>
-                <Chevron size={12} aria-hidden="true" /><FolderIcon size={14} aria-hidden="true" /><span>{folder.name}</span>
+                <ChevronRight size={14} className="ui-caret" data-open={!folder.collapsed || undefined} aria-hidden="true" /><FolderIcon size={14} aria-hidden="true" /><span>{folder.name}</span>
               </button>
               <ThreadActions kind="folder" title={folder.name}
                 onNewChat={() => navigate(() => onNewTextThread(folder.id))}
                 onNewFolder={() => setFolderDialog({ type: "create", parentId: folder.id })}
+                onProjectSettings={() => {
+                  const win = window as unknown as { __fernPendingProjectSettingsFolderId?: string | null };
+                  win.__fernPendingProjectSettingsFolderId = folder.id;
+                  if (activeSection !== "text") {
+                    navigate(() => onSelectTextThread(activeTextThreadId));
+                  }
+                  window.dispatchEvent(
+                    new CustomEvent("fern-open-project-settings", { detail: { folderId: folder.id } }),
+                  );
+                }}
                 onRename={() => setFolderDialog({ type: "rename", id: folder.id, name: folder.name })}
                 onMove={movable ? () => setFolderDialog({ type: "move-folder", id: folder.id, name: folder.name, parentId: folder.parentId }) : undefined}
                 onDelete={() => setFolderDialog({ type: "delete", id: folder.id, name: folder.name })} />
@@ -626,23 +629,17 @@ export const StudioSidebar = memo(function StudioSidebar({
         className="sidebar-nav sidebar-nav--secondary"
         aria-label="Application"
       >
-        <Tooltip content="Manage local data" side="right"><NavigationButton
+        <Tooltip content={developerServerRunning ? "Settings · Local API server running" : "Settings · Models, Developer, Local data & General"} side="right"><NavigationButton
           className="sidebar-nav-button"
-          selected={activeSection === "storage"}
-          onClick={() => navigate(onOpenData)}
-          aria-label="Local data"
+          selected={activeSection === "settings"}
+          onPointerEnter={() => { prefetchRoute("preferences"); prefetchRoute("models"); }}
+          onFocus={() => { prefetchRoute("preferences"); prefetchRoute("models"); }}
+          onClick={() => navigate(onOpenSettings)}
+          aria-label="Settings"
         >
-          <HardDrive size={15} aria-hidden="true" />
-          <span>Local data</span>
-        </NavigationButton></Tooltip>
-        <Tooltip content="Open preferences" side="right"><NavigationButton
-          className="sidebar-nav-button"
-          selected={activeSection === "preferences"}
-          onClick={() => navigate(onOpenPreferences)}
-          aria-label="Preferences"
-        >
-          <Settings2 size={15} aria-hidden="true" />
-          <span>Preferences</span>
+          <Settings2 size={16} weight={activeSection === "settings" ? "fill" : "regular"} aria-hidden="true" />
+          <span>Settings</span>
+          {developerServerRunning ? <span className="sidebar-live-dot" aria-label="Local API server running" /> : null}
         </NavigationButton></Tooltip>
       </nav>
 

@@ -55,8 +55,8 @@ try {
   await expect(mode).toBeFocused();
   await expect(page.locator("select")).toHaveCount(0);
 
-  await button("Models").hover();
-  await expect(page.getByRole("tooltip").filter({ hasText: "Install and manage models" })).toBeVisible();
+  await button("Settings").hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: /Settings · Models/ })).toBeVisible();
   const modelButton = button("Text model: Local model");
   await modelButton.hover();
   await expect(page.getByRole("tooltip").filter({ hasText: /^Local model · Ctrl Shift L$/ })).toBeVisible();

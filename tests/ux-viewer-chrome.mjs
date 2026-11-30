@@ -56,7 +56,7 @@ try {
   await page.keyboard.press("Shift+Tab");
   await expect(firstImage).toBeFocused();
   await expect(firstImage).toHaveCSS("outline-style", "none");
-  await expect(caption).not.toHaveCSS("background-color", restingCaptionFill);
+  await expect(caption).toHaveCSS("background-color", restingCaptionFill);
   await firstImage.press("Enter");
   const viewer = page.getByRole("dialog", { name: /^Review image \d+ of \d+:/ });
   const imageActions = viewer.getByRole("button", { name: "Image actions for audit-1.png", exact: true });

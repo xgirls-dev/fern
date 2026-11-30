@@ -1,8 +1,17 @@
 import { createRoot } from "react-dom/client";
+import { IconContext } from "@phosphor-icons/react/dist/lib/context";
 import type { StudioApi, ThemeMode } from "../../preload/types";
+import "@fontsource-variable/inter/opsz.css";
+import "@fontsource-variable/geist/wght.css";
+import "@fontsource-variable/geist-mono/wght.css";
+import { applyUiFont, loadUiFontPreference } from "./hooks/useFontPreference";
 import "./styles/globals.css";
 import "./styles/studio.css";
 import "./styles/design-system.css";
+
+applyUiFont(loadUiFontPreference());
+
+const ICON_CONTEXT = { size: 16, weight: "regular" as const };
 
 const query = new URLSearchParams(window.location.search);
 const apiBaseUrl = (
@@ -67,7 +76,6 @@ const browserStudio: StudioApi = {
   },
   closeWindow: async () => undefined,
   openOutputsFolder: async () => "",
-  openPath: async () => "",
   openOutputImage: async () => "",
   deleteOutputImage: async () => undefined,
   openOutputAudio: async () => "",
@@ -75,7 +83,6 @@ const browserStudio: StudioApi = {
   deleteOutputAudio: async () => undefined,
   saveOutputVideo: async () => null,
   saveOutputAudio: async () => null,
-  showImageInFolder: async () => undefined,
   pickReferenceImage: async () => null,
   pickLoraFiles: async () => [],
   pickTextModelFolder: async () => null,
@@ -110,7 +117,11 @@ document.documentElement.dataset.browserTest = "true";
 
 void import("./App")
   .then(({ App }) => {
-    createRoot(document.getElementById("root")!).render(<App />);
+    createRoot(document.getElementById("root")!).render(
+      <IconContext.Provider value={ICON_CONTEXT}>
+        <App />
+      </IconContext.Provider>,
+    );
   })
   .catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);

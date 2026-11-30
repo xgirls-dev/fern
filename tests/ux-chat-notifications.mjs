@@ -86,7 +86,8 @@ try {
   }
 
   await page.setViewportSize({ width: 1500, height: 640 });
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(notifications.getByRole("alert")).toHaveCount(2);
   await expect(notifications).toHaveCSS("position", "fixed");
   assert.deepEqual(errors, []);

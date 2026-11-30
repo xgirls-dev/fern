@@ -128,7 +128,8 @@ async function openRestore(page, file) {
   await app.evaluate(({ dialog }, selected) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
   }, file);
-  await page.getByRole("button", { name: "Local data", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await page.getByRole("button", { name: "Restore Backup…", exact: true }).click();
   return page.getByRole("dialog", { name: "Restore workspace", exact: true });
 }
@@ -209,7 +210,8 @@ try {
   }
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Unsent chat draft");
   await search(page, savedReply, { found: true, open: true });
-  await page.getByRole("button", { name: "Local data", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   const backup = page.getByRole("button", { name: "Save Backup…", exact: true });
   await app.evaluate(({ dialog }) => { dialog.showSaveDialog = async () => ({ canceled: true }); });
   await backup.click();
@@ -273,9 +275,12 @@ try {
   assert.equal(recovered.threads[0].systemPrompt, "Keep the answer brief");
   assert.equal(recovered.threads[0].messages[0].image, attachment);
   const api = await page.evaluate(() => window.studio.getApiBaseUrl());
-  const image = await fetch(`${api}/references/${attachment}`);
+  const image = await page.evaluate(async (url) => {
+    const response = await fetch(url);
+    return { status: response.status, bytes: Array.from(new Uint8Array(await response.arrayBuffer())) };
+  }, `${api}/references/${attachment}`);
   assert.equal(image.status, 200);
-  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.deepEqual(Buffer.from(image.bytes), png);
   const recoveredState = await page.evaluate(() => ({
     settings: JSON.parse(localStorage.getItem("fern-studio-settings:v3")),
     image: JSON.parse(localStorage.getItem("fern-threads:v1")).threads[0],
@@ -301,7 +306,8 @@ try {
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Unsent chat draft");
 
-  await page.getByRole("button", { name: "Local data", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await page.getByRole("combobox", { name: "Workspace to open", exact: true }).selectOption("original");
   page = await restartAfter(page.getByRole("button", { name: "Open Workspace", exact: true }));
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(originalDraft, { timeout: 25_000 });

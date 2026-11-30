@@ -14,8 +14,31 @@ export function Dialog({ children, onClose, className = "", variant = "default",
   finalFocus?: PopupProps["finalFocus"];
   alert?: boolean;
 }) {
-  const Root = alert ? BaseAlertDialog.Root : BaseDialog.Root;
-  return <Root open onOpenChange={(open, details) => {
+  if (alert) {
+    return <BaseAlertDialog.Root open onOpenChange={(open, details) => {
+      if (open) return;
+      if (details.reason === "escape-key" && isComposingKey(details.event)) {
+        details.cancel();
+        return;
+      }
+      onClose();
+    }}>
+      <BaseAlertDialog.Portal>
+        <BaseAlertDialog.Backdrop className={`ui-dialog-backdrop${variant === "search" ? " ui-dialog-backdrop--search" : ""}`} />
+        <BaseAlertDialog.Viewport className="ui-dialog-viewport">
+          <BaseAlertDialog.Popup
+            className={`ui-dialog${variant === "search" ? " ui-dialog--search" : ""} ui-dialog--alert ${className}`}
+            aria-modal="true"
+            initialFocus={initialFocus}
+            finalFocus={finalFocus}
+          >
+            {children}
+          </BaseAlertDialog.Popup>
+        </BaseAlertDialog.Viewport>
+      </BaseAlertDialog.Portal>
+    </BaseAlertDialog.Root>;
+  }
+  return <BaseDialog.Root open onOpenChange={(open, details) => {
     if (open) return;
     if (details.reason === "escape-key" && isComposingKey(details.event)) {
       details.cancel();
@@ -27,7 +50,7 @@ export function Dialog({ children, onClose, className = "", variant = "default",
       <BaseDialog.Backdrop className={`ui-dialog-backdrop${variant === "search" ? " ui-dialog-backdrop--search" : ""}`} />
       <BaseDialog.Viewport className="ui-dialog-viewport">
         <BaseDialog.Popup
-          className={`ui-dialog${variant === "search" ? " ui-dialog--search" : ""}${alert ? " ui-dialog--alert" : ""} ${className}`}
+          className={`ui-dialog${variant === "search" ? " ui-dialog--search" : ""} ${className}`}
           aria-modal="true"
           initialFocus={initialFocus}
           finalFocus={finalFocus}
@@ -36,7 +59,7 @@ export function Dialog({ children, onClose, className = "", variant = "default",
         </BaseDialog.Popup>
       </BaseDialog.Viewport>
     </BaseDialog.Portal>
-  </Root>;
+  </BaseDialog.Root>;
 }
 
 export const DialogTitle = BaseDialog.Title;

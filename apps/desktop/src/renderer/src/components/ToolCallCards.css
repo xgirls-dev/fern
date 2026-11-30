@@ -1,0 +1,157 @@
+.tool-call-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tool-call-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: hidden;
+  transition: border-color var(--duration-fast) var(--ease-out-desktop);
+}
+
+.tool-call-card--pending_approval {
+  border-color: var(--border-strong);
+}
+
+.tool-call-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-call-header:hover {
+  background: var(--ghost-hover);
+}
+
+.tool-call-chevron {
+  display: inline-flex;
+  color: var(--muted-2);
+  flex-shrink: 0;
+}
+
+.tool-call-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.tool-call-status-icon--complete {
+  color: var(--brand);
+}
+
+.tool-call-status-icon--error,
+.tool-call-status-icon--denied {
+  color: var(--danger);
+}
+
+.tool-call-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+
+.tool-call-server {
+  color: var(--muted);
+}
+
+.tool-call-sep {
+  color: var(--muted-2);
+}
+
+.tool-call-fn {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-call-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-2);
+  flex-shrink: 0;
+}
+
+.tool-call-approval {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--secondary-bg);
+}
+
+.tool-call-approval-copy {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.tool-call-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-call-body {
+  border-top: 1px solid var(--border);
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--background);
+}
+
+.tool-call-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-2);
+  margin-bottom: 4px;
+}
+
+.tool-call-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--foreground);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-call-section--error .tool-call-pre {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+}

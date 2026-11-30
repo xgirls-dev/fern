@@ -1,0 +1,122 @@
+.settings-hub {
+  display: grid;
+  grid-template-columns: 212px minmax(0, 1fr);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.settings-hub[hidden] {
+  display: none;
+}
+
+.settings-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar-bg);
+  padding: 16px 10px 14px;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.settings-rail-header {
+  padding: 2px 10px 6px;
+}
+
+.settings-rail-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--muted);
+}
+
+.settings-rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-rail-button {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.settings-rail-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rail-badge {
+  margin-left: auto;
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
+.settings-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.settings-tab-panel {
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.settings-tab-panel[hidden] {
+  display: none;
+}
+
+/* Compact horizontal rail on narrow viewports so 600px windows stay clean and overflow-free */
+@media (max-width: 820px) {
+  .settings-hub {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-rail {
+    flex-direction: row;
+    align-items: center;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .settings-rail-header {
+    display: none;
+  }
+
+  .settings-rail-nav {
+    flex-direction: row;
+    gap: 4px;
+    width: max-content;
+  }
+
+  .settings-rail-button {
+    width: auto;
+    flex-shrink: 0;
+    min-height: 30px;
+    padding: 0 10px;
+  }
+}

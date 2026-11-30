@@ -96,12 +96,8 @@ try {
     return model;
   };
   const openModelsView = async () => {
-    const modelsButton = page.getByRole("button", { name: "Models", exact: true });
-    if (await modelsButton.count()) {
-      await modelsButton.click();
-    } else {
-      await page.getByRole("button", { name: "Preferences", exact: true }).click();
-    }
+    await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+    await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
     await page.getByRole("heading", { name: "Image models" }).waitFor();
   };
 
@@ -153,7 +149,8 @@ try {
   await modelTrigger.click();
   await page.getByRole("menuitemradio", { name: model.label, exact: true }).click();
   if (device === "CPU") {
-    await page.getByRole("button", { name: "Preferences", exact: true }).click();
+    await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+    await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
     const cpuPreference = page.getByRole("button", { name: /Allow CPU selection/ });
     if (await cpuPreference.count() && await cpuPreference.getAttribute("aria-pressed") !== "true") await cpuPreference.click();
     await chooseSelectOption(page.getByLabel("Generation device", { exact: true }), "CPU");

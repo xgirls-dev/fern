@@ -1,27 +1,36 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import AudioLines from "lucide-react/dist/esm/icons/audio-lines.mjs";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
 import { Button, ErrorMessage, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, PageHeader, SegmentedControl, Select } from "./ui/controls";
 import type { useTextChat } from "../hooks/useTextChat";
 import type { useQwen3Tts } from "../hooks/useQwen3Tts";
 import { ModelLibrary, type InstalledModel } from "./ModelLibrary";
+import { MemoryDeckView } from "./MemoryDeckView";
 import { TextModelLibrary } from "./TextModelLibrary";
 import { SpeechModelRequirements } from "./SpeechModelRequirements";
+import type { ModelDeckSnapshot } from "../lib/api";
 import type { ModelSetup, SetupSelection } from "../lib/modelSetup";
 import { formatTextModelDownloadSize, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
 export type ModelCategory = "image" | "text" | "audio" | "video";
-export function ModelsView({ category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable }: {
+export function ModelsView({ active = true, category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable, onDeckChanged, onOpenSplitChat }: {
+  active?: boolean;
   category: ModelCategory;
   onCategoryChange: (category: ModelCategory) => void;
   text: ReturnType<typeof useTextChat>; audio: ReturnType<typeof useQwen3Tts>;
   setup: ModelSetup | null;
   onReturnToDraft: (selection?: SetupSelection) => void;
   imageGpuAvailable?: boolean;
+  onDeckChanged?: (snapshot: ModelDeckSnapshot) => void;
+  onOpenSplitChat?: (slotAModelId: string | null, slotBModelId: string | null) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const audioRequirementsPrefix = useId();
   const body = useRef<HTMLDivElement>(null);
   const [imageCatalog, setImageCatalog] = useState<InstalledModel[]>([]);
+  const [visitedTextTab, setVisitedTextTab] = useState(tab === "text");
+  useEffect(() => {
+    if (tab === "text") setVisitedTextTab(true);
+  }, [tab]);
   const [textSelection, setTextSelection] = useState<{ setup: ModelSetup; modelId: string }>();
   const setupThread = setup && text.threads.find((thread) => thread.id === setup.threadId);
   const needsImageTools = setup?.task === "chat-image";
@@ -73,13 +82,14 @@ export function ModelsView({ category: tab, onCategoryChange, text, audio, setup
   };
   const setupReady = (!needsText || (!!selection.textModelId && text.statusLoaded && !text.statusError))
     && (!needsImage || !!selection.imageModelId) && !imageToolBlock;
-  useEffect(() => heading.current?.focus(), []);
+  useEffect(() => { if (active) heading.current?.focus(); }, [active]);
   useLayoutEffect(() => { if (body.current) body.current.scrollTop = 0; }, [tab]);
-  return <section className="shell-page models-view" aria-labelledby="models-view-title">
+  return <section className="shell-page models-view" hidden={!active} aria-labelledby="models-view-title">
     <PageHeader
       className="shell-page-header"
       id="models-view-title"
       title="Models"
+      description="Manage GPU memory slots, install local models, and discover Hugging Face weights."
       titleRef={heading}
       actions={<SegmentedControl label="Model categories" value={tab} onChange={onCategoryChange} options={[{ value: "image", label: "Image" }, { value: "text", label: "Text" }, { value: "audio", label: "Audio" }, { value: "video", label: "Video" }]} />}
     />
@@ -114,8 +124,18 @@ export function ModelsView({ category: tab, onCategoryChange, text, audio, setup
       </div>
     </section> : null}
     <div className="shell-page-body models-body" ref={body}>
-      <div hidden={tab !== "image" && tab !== "video"}><ModelLibrary category={tab === "video" ? "video" : "image"} recommendedId={setup && needsImage ? recommendedImage?.id : undefined} onCatalogChange={setImageCatalog} /></div>
-      {tab === "text" ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined} /> : tab === "audio" ? <section aria-label="Audio models">
+      {onOpenSplitChat ? (
+        <MemoryDeckView
+          embedded
+          active={active}
+          onOpenModels={() => onCategoryChange("text")}
+          onDeckChanged={onDeckChanged}
+          onOpenSplitChat={onOpenSplitChat}
+        />
+      ) : null}
+      <div hidden={tab !== "image" && tab !== "video"}><ModelLibrary active={active && (tab === "image" || tab === "video")} category={tab === "video" ? "video" : "image"} recommendedId={setup && needsImage ? recommendedImage?.id : undefined} onCatalogChange={setImageCatalog} /></div>
+      <div hidden={tab !== "text"}>{tab === "text" || visitedTextTab ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined} /> : null}</div>
+      {tab === "audio" ? <section aria-label="Audio models">
         <div className="models-section-heading"><div><h3>Audio models</h3><p>Qwen3-TTS voice generation and cloning.</p></div></div>
         {audio.statusError || audio.error ? <ErrorMessage>{audio.statusError || audio.error}</ErrorMessage> : null}
         {!audio.statusLoaded ? <p role="status">Checking audio models…</p> : null}
@@ -126,7 +146,7 @@ export function ModelsView({ category: tab, onCategoryChange, text, audio, setup
           const showRequirements = !ready && !audio.status.setupUnavailableReason;
           const requirementsId = audioRequirementsPrefix + "-" + model.id;
           return <ModelCard key={model.id}>
-            <ModelCardHeading icon={<AudioLines size={17} />}><h4>{model.label}</h4></ModelCardHeading>
+            <ModelCardHeading icon={<AudioLines size={16} />}><h4>{model.label}</h4></ModelCardHeading>
             <p>{model.kind === "base" ? "Clone a voice from a recording" : model.kind === "voice_design" ? "Describe and create a voice" : "Generate speech with preset voices"}</p>
             {showRequirements && <SpeechModelRequirements id={requirementsId} model={model} device={audio.computeDevice}
               environmentReady={audio.status.environmentReady} />}

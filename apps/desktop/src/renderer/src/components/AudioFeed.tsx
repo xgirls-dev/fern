@@ -1,16 +1,16 @@
 import { trashName } from "../lib/trash";
-import AudioLines from "lucide-react/dist/esm/icons/audio-lines.mjs";
-import Copy from "lucide-react/dist/esm/icons/copy.mjs";
-import Download from "lucide-react/dist/esm/icons/download.mjs";
-import FolderOpen from "lucide-react/dist/esm/icons/folder-open.mjs";
-import MoreHorizontal from "lucide-react/dist/esm/icons/ellipsis.mjs";
-import Pause from "lucide-react/dist/esm/icons/pause.mjs";
-import Pencil from "lucide-react/dist/esm/icons/pencil.mjs";
-import Play from "lucide-react/dist/esm/icons/play.mjs";
-import Search from "lucide-react/dist/esm/icons/search.mjs";
-import Star from "lucide-react/dist/esm/icons/star.mjs";
-import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
+import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
+import { DotsThreeIcon as MoreHorizontal } from "@phosphor-icons/react/dist/csr/DotsThree";
+import { PauseIcon as Pause } from "@phosphor-icons/react/dist/csr/Pause";
+import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
+import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
+import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { StarIcon as Star } from "@phosphor-icons/react/dist/csr/Star";
+import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { resolveAssetUrl } from "../lib/api";
 import type { AudioOutput, AudioThread } from "../lib/ttsThreads";
@@ -20,6 +20,9 @@ import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
 import { Disclosure } from "./ui/Disclosure";
 import { Dropdown, DropdownItem, DropdownSeparator, useDropdownActions } from "./ui/Dropdown";
 import { TooltipIconButton, TooltipScope } from "./ui/Tooltip";
+import { AudioWaveform } from "./AudioWaveform";
+
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const;
 
 type FeedFilter = "all" | "favorites" | "preset" | "clone" | "design";
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -159,7 +162,7 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
     {diagnostics}
 
     {thread.outputs.length > 1 || query || filter !== "all" ? <div className="audio-feed-tools">
-      <label className="audio-feed-search"><Search size={15} aria-hidden="true" /><span className="sr-only">Search takes</span><Input type="search" value={query} placeholder="Search scripts or voices…" onChange={(event) => { setQuery(event.target.value); setLimit(12); }} /></label>
+      <label className="audio-feed-search"><Search size={16} aria-hidden="true" /><span className="sr-only">Search takes</span><Input type="search" value={query} placeholder="Search scripts or voices…" onChange={(event) => { setQuery(event.target.value); setLimit(12); }} /></label>
       <Select<"newest" | "oldest"> aria-label="Sort takes" value={sort} onChange={setSort}
         options={[{ value: "newest", label: "Newest first" }, { value: "oldest", label: "Oldest first" }]} />
       <SegmentedControl
@@ -174,10 +177,10 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
       />
     </div> : null}
 
-    {notice ? <div className="audio-feed-notice" role="status"><span>{notice}</span><IconButton aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={15} aria-hidden="true" /></IconButton></div> : null}
+    {notice ? <div className="audio-feed-notice" role="status"><span>{notice}</span><IconButton aria-label="Dismiss message" onClick={() => setNotice(null)}><X size={16} aria-hidden="true" /></IconButton></div> : null}
 
     {generating ? <article className="audio-take audio-take--pending">
-      <div className="audio-take-pending-icon"><AudioLines size={23} aria-hidden="true" /></div>
+      <div className="audio-take-pending-icon"><AudioLines size={20} aria-hidden="true" /></div>
       <span>The new take will appear here.</span>
     </article> : null}
 
@@ -252,6 +255,14 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(output.duration || 0);
+  const [rateIndex, setRateIndex] = useState(1);
+  const playbackRate = PLAYBACK_RATES[rateIndex];
+  const audioSrc = resolveAssetUrl(output.url, output.createdAt);
+  const cyclePlaybackRate = () => {
+    const nextIdx = (rateIndex + 1) % PLAYBACK_RATES.length;
+    setRateIndex(nextIdx);
+    if (audioRef.current) audioRef.current.playbackRate = PLAYBACK_RATES[nextIdx];
+  };
   const { trigger, choose, menuProps } = useDropdownActions({ dismissOnResize: true });
   const renameButton = useRef<HTMLButtonElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -290,19 +301,28 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
           <Button type="submit" variant="secondary">Save</Button><Button type="button" variant="ghost" onClick={finishRenaming}>Cancel</Button>
         </form> : <div className="audio-take-title"><h4 tabIndex={-1}>{title}</h4>
           <TooltipIconButton ref={renameButton} aria-label={`Rename ${title}`} tooltip="Rename take"
-            onClick={() => { setDraftTitle(output.title ?? ""); setEditing(true); }}><Pencil size={13} aria-hidden="true" /></TooltipIconButton>
+            onClick={() => { setDraftTitle(output.title ?? ""); setEditing(true); }}><Pencil size={14} aria-hidden="true" /></TooltipIconButton>
         </div>}
         <time dateTime={validDate ? createdAt.toISOString() : undefined}>{featured ? "Latest · " : ""}{validDate ? dateTime.format(createdAt) : "Unknown date"}</time>
       </div>
       <TooltipIconButton className={`audio-take-favorite${output.favorite ? " is-favorite" : ""}`}
         aria-label={output.favorite ? `Remove ${title} from favorites` : `Add ${title} to favorites`}
         aria-pressed={!!output.favorite} tooltip={output.favorite ? "Remove favorite" : "Favorite"}
-        onClick={() => onUpdate({ favorite: !output.favorite })}><Star size={17} fill={output.favorite ? "currentColor" : "none"} aria-hidden="true" /></TooltipIconButton>
+        onClick={() => onUpdate({ favorite: !output.favorite })}><Star size={16} weight={output.favorite ? "fill" : "regular"} aria-hidden="true" /></TooltipIconButton>
     </header>
     <div className="audio-take-player">
+      <AudioWaveform
+        src={audioSrc}
+        progress={duration > 0 ? position / duration : 0}
+        onSeekRatio={(ratio) => {
+          const target = ratio * Math.max(duration, 0);
+          if (audioRef.current) audioRef.current.currentTime = target;
+          setPosition(target);
+        }}
+      />
       <div className="audio-take-transport">
         <IconButton variant="primary" shape="circle" className="audio-take-play" disabled={loading} aria-busy={loading} aria-label={`${playing ? "Pause" : "Play"} ${title}`} onClick={() => void togglePlayback()}>
-          {playing ? <Pause size={16} fill="currentColor" aria-hidden="true" /> : <Play size={16} fill="currentColor" aria-hidden="true" />}
+          {playing ? <Pause size={16} weight="fill" aria-hidden="true" /> : <Play size={16} weight="fill" aria-hidden="true" />}
         </IconButton>
         <span className="audio-take-time">{formatDuration(position)}</span>
         <Slider compact min={0} max={Math.max(duration, 0.1)} step={0.1} value={Math.min(position, Math.max(duration, 0.1))}
@@ -311,9 +331,16 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
             setPosition(next);
           }} />
         <span className="audio-take-time">{formatDuration(duration)}</span>
+        <Button variant="ghost" aria-label={`Playback speed ${playbackRate}x`} title="Cycle playback speed"
+          className="ui-button--sm audio-rate-button"
+          onClick={cyclePlaybackRate}>{playbackRate}×</Button>
       </div>
-      <audio preload="metadata" src={resolveAssetUrl(output.url, output.createdAt)}
-        ref={(element) => { audioRef.current = element; registerPlayer(element); }}
+      <audio preload="metadata" src={audioSrc}
+        ref={(element) => {
+          audioRef.current = element;
+          if (element) element.playbackRate = playbackRate;
+          registerPlayer(element);
+        }}
         onLoadedMetadata={(event) => { if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration); }}
         onCanPlay={() => { setAudioError(null); setLoading(false); }} onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
         onPlay={(event) => { setPlaying(true); onPlay(event.currentTarget); }} onPause={() => setPlaying(false)}
@@ -334,17 +361,17 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
         <DropdownItem onClick={() => choose(onUseText)}>Use script only</DropdownItem>
         <DropdownItem onClick={() => choose(() => void runAction(
           () => nativeActions ? window.studio.copyText(output.prompt) : navigator.clipboard.writeText(output.prompt), "Script copied.",
-        ))}><Copy size={13} aria-hidden="true" /><span>Copy script</span></DropdownItem>
+        ))}><Copy size={14} aria-hidden="true" /><span>Copy script</span></DropdownItem>
         {nativeActions && <>
           <DropdownItem onClick={() => choose(() => void runAction(() => window.studio.openOutputAudio(output.name), "Opened WAV."))}>
             Open in default app
           </DropdownItem>
           <DropdownItem onClick={() => choose(() => void runAction(() => window.studio.revealOutputAudio(output.name), "Opened output folder."))}>
-            <FolderOpen size={13} aria-hidden="true" /><span>Show in folder</span>
+            <FolderOpen size={14} aria-hidden="true" /><span>Show in folder</span>
           </DropdownItem>
           <DropdownSeparator />
           <DropdownItem destructive onClick={() => choose(() => { if (trigger.current) onDelete(trigger.current); })}>
-            <Trash2 size={13} aria-hidden="true" /><span>Delete take</span>
+            <Trash2 size={14} aria-hidden="true" /><span>Delete take</span>
           </DropdownItem>
         </>}
       </Dropdown>

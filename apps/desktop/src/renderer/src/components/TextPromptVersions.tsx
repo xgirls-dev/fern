@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import History from "lucide-react/dist/esm/icons/history.mjs";
+import { ClockCounterClockwiseIcon as History } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import { messageImages, showReplyVersion, type TextMessage, type TextPromptVersion } from "../lib/textThreads";
 import { TextMarkdown } from "./TextMarkdown";

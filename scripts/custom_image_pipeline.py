@@ -10,7 +10,6 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable
 
-import numpy as np
 from PIL import Image
 
 import custom_image_registry as registry
@@ -229,6 +228,7 @@ def generate_image(*, model_id: str, prompt: str, output_dir: Path, width: int, 
         return False
 
     started = time.perf_counter()
+    import numpy as np
     if _PIPELINE_KIND in ("diffusers", "flux2-klein"):
         import torch
 

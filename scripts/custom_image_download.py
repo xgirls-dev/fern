@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Any
 import os
 
-from huggingface_hub import snapshot_download
-from huggingface_hub.utils import tqdm as HubTqdm
+# Lazy-imported inside _run() to avoid ~450 ms huggingface_hub/httpx startup tax.
+# Module attributes stay patchable for unit tests.
+snapshot_download: Any = None
+HubTqdm: Any = None
 
 import custom_image_registry
 from model_manager import remove_tree
@@ -89,8 +91,14 @@ class CustomImageDownloadManager:
             if cancel.is_set():
                 raise _DownloadCancelled()
             token = self._hub_token()
+            dl = snapshot_download
+            if dl is None:
+                from huggingface_hub import snapshot_download as dl
+            tqdm_base = HubTqdm
+            if tqdm_base is None:
+                from huggingface_hub.utils import tqdm as tqdm_base
             # Resolve the repo's file sizes first so the library can show useful progress.
-            files = snapshot_download(repo_id=repo_id, dry_run=True, token=token)
+            files = dl(repo_id=repo_id, dry_run=True, token=token)
             total = sum(max(0, int(getattr(item, "file_size", 0) or 0)) for item in files or [])
             if cancel.is_set():
                 raise _DownloadCancelled()
@@ -99,7 +107,7 @@ class CustomImageDownloadManager:
 
             manager = self
 
-            class ProgressTqdm(HubTqdm):
+            class ProgressTqdm(tqdm_base):
                 def __init__(self, *args, **kwargs):
                     self._counts_download_bytes = str(kwargs.get("desc", "")).startswith("Reconstructing")
                     super().__init__(*args, **kwargs)
@@ -115,7 +123,7 @@ class CustomImageDownloadManager:
                     return result
 
             stage.mkdir(parents=True, exist_ok=True)
-            snapshot_download(repo_id=repo_id, local_dir=stage, token=token, tqdm_class=ProgressTqdm)
+            dl(repo_id=repo_id, local_dir=stage, token=token, tqdm_class=ProgressTqdm)
             if cancel.is_set():
                 raise _DownloadCancelled()
             with self._lock:

@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from "react";
-import Plus from "lucide-react/dist/esm/icons/plus.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { getApiBaseUrl } from "../lib/api";
 import type { LoraSelection } from "../lib/types";
 import { Button, Checkbox, Input } from "./ui/controls";
+import { Disclosure } from "./ui/Disclosure";
 import { TooltipIconButton } from "./ui/Tooltip";
 
 function loraDisplayName(path: string): string {
@@ -94,18 +95,18 @@ export function ImageLoraFields({ loras, onChange, disabled, error }: {
           <label className="lora-control-strength"><span className="sr-only">Strength</span>
             <Input type="number" min={-4} max={4} step={0.1} value={lora.strength} aria-label={`Strength for ${lora.path.split(/[\\/]/).pop()}`} onChange={(event) => onChange(loras.map((item, i) => i === index ? { ...item, strength: Number(event.target.value) } : item))} />
           </label>
-          <TooltipIconButton onClick={() => onChange(loras.filter((_, i) => i !== index))} aria-label={`Remove ${lora.path.split(/[\\/]/).pop()}`} tooltip="Remove LoRA"><X size={15} aria-hidden="true" /></TooltipIconButton>
+          <TooltipIconButton onClick={() => onChange(loras.filter((_, i) => i !== index))} aria-label={`Remove ${lora.path.split(/[\\/]/).pop()}`} tooltip="Remove LoRA"><X size={16} aria-hidden="true" /></TooltipIconButton>
         </div>
       </div>
     ))}
-    <Button variant="ghost" className="lora-add" disabled={loras.length >= 4} onClick={() => void addLoras()}><Plus size={15} aria-hidden="true" /> Add LoRA files</Button>
-    <details className="lora-download" onToggle={(event) => setLoraDownloadOpen(event.currentTarget.open)}><summary>Download from a link</summary><div className="lora-download-content">
+    <Button variant="ghost" className="lora-add" disabled={loras.length >= 4} onClick={() => void addLoras()}><Plus size={16} aria-hidden="true" /> Add LoRA files</Button>
+    <Disclosure className="lora-download" label="Download from a link" onOpenChange={setLoraDownloadOpen}><div className="lora-download-content">
       <label htmlFor={linkId}>Hugging Face or Civitai link</label>
       <Input id={linkId} type="url" placeholder="https://…" value={loraUrl} onChange={(event) => setLoraUrl(event.target.value)} disabled={startingLoraDownload || ["checking", "downloading"].includes(loraDownload.status)} />
       {["checking", "downloading"].includes(loraDownload.status) ? <><p role="status">{loraDownload.status === "checking" ? "Checking link…" : `Downloading ${loraDownload.name ?? "LoRA"}…`}</p><progress aria-label="LoRA download" {...(loraDownload.bytes ? { value: loraDownload.downloaded ?? 0, max: loraDownload.bytes } : {})} /><Button onClick={() => void downloadLora(true)} disabled={startingLoraDownload}>Cancel download</Button></> : <Button disabled={!loraUrl.trim() || startingLoraDownload || loras.length >= 4} onClick={() => void downloadLora()}>Download LoRA</Button>}
       {loraDownload.status === "complete" && loraDownload.path ? <div className="lora-downloaded"><span title={loraDownload.name}>{loraDownload.name} downloaded</span><Button disabled={loras.length >= 4 || loras.some((item) => item.path.toLowerCase() === loraDownload.path!.toLowerCase())} onClick={() => onChange([...loras, { path: loraDownload.path!, strength: 1, enabled: true, label: downloadedLoraLabel(loraUrl, loraDownload.path!) }])}>Add to thread</Button></div> : null}
       {loraDownload.status === "failed" ? <p role="alert" className="field-error">{loraDownload.error || "Download failed."}</p> : null}
-    </div></details>
+    </div></Disclosure>
     {loraError || error ? <p role="alert" className="field-error">{loraError || error}</p> : null}
   </fieldset>;
 }

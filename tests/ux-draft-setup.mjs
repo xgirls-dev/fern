@@ -107,7 +107,8 @@ try {
   await button("Use models in draft").click();
   assert.equal(await message.inputValue(), draft);
   assert.equal(state.textRequests.length, 0);
-  await button("Preferences").click();
+  await button("Settings").click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   const device = page.getByLabel("Generation device", { exact: true });
   await chooseSelectOption(device, "CPU");
   await page.getByRole("button", { name: /Text thread: New text thread/ }).click();

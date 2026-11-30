@@ -34,9 +34,11 @@ try {
   const window = await app.browserWindow(page);
   await window.evaluate((browserWindow) => browserWindow.webContents.setBackgroundThrottling(false));
   const request = async (route, data) => {
-    const response = await fetch(api + route, data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-    const body = await response.json();
-    assert(response.ok, JSON.stringify(body));
+    const { ok, body } = await page.evaluate(async ({ url, payload }) => {
+      const response = await fetch(url, payload && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      return { ok: response.ok, body: await response.json() };
+    }, { url: api + route, payload: data });
+    assert(ok, JSON.stringify(body));
     return body;
   };
   const { model } = await request("/api/text/models/import", { ggufPaths: [gguf, projector] });

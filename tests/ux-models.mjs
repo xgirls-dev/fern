@@ -11,7 +11,8 @@ try {
  await page.getByRole('menuitemradio',{name:/^Klein 4B(?! · LoRA)/}).click();
  await page.getByRole('button',{name:'Generate image',exact:true}).click();
  assert.equal(state.payloads.at(-1).model,'4b');
- await page.getByRole('button',{name:'Models',exact:true}).click();
+ await page.locator('.studio-sidebar').getByRole('button',{name:'Settings',exact:true}).click();
+ await page.locator('.settings-rail').getByRole('button',{name:/^Models/}).click();
  const card=page.locator('.model-library-card').filter({has:page.getByRole('heading',{name:/^Klein 4B(?! · LoRA)/})});
  await card.getByRole('button',{name:'Install',exact:true}).click();
  await card.getByRole('button',{name:'Pause',exact:true}).click();

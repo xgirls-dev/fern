@@ -204,6 +204,146 @@ jobs:
           test -s "${package[0]}"
           gh release upload "$tag" "${package[0]}" --clobber
 
+  linux-appimage-package:
+    if: >-
+      !inputs.tested_windows_sha256 &&
+      (github.event_name != 'push' ||
+      startsWith(github.ref_name, 'v') ||
+      contains(github.event.head_commit.message, '[publish-release]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install uv and desktop test dependencies
+        run: |
+          command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb dbus-x11 libfuse2
+      - run: npm ci
+      - run: npm run package:linux
+      - name: Verify packaged Linux AppImage
+        run: |
+          appimage=(apps/desktop/release-linux/Fern-*-x86_64.AppImage)
+          test "${#appimage[@]}" -eq 1
+          test -s "${appimage[0]}"
+          chmod +x "${appimage[0]}"
+          extract_dir=$(mktemp -d)
+          trap 'rm -rf "$extract_dir"' EXIT
+          (cd "$extract_dir" && "$PWD/${appimage[0]}" --appimage-extract >/dev/null)
+          python="$extract_dir/squashfs-root/resources/runtime/python-home/bin/python3.12"
+          "$python" -B -m unittest discover -s tests -p "test_*.py"
+          FERN_E2E_EXECUTABLE="$extract_dir/squashfs-root/fern" FERN_E2E_VISIBLE=1 \
+            dbus-run-session -- xvfb-run -a node apps/desktop/e2e/smoke.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fern-linux-appimage
+          path: apps/desktop/release-linux/Fern-*-x86_64.AppImage
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish-linux-appimage:
+    needs: [windows-installer, linux-appimage-package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fern-linux-appimage
+          path: release-linux
+      - name: Add the Linux AppImage to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+          else
+            tag=${RELEASE_TAG:-v$(jq -r .version package.json)}
+          fi
+          appimage=(release-linux/Fern-*-x86_64.AppImage)
+          test "${#appimage[@]}" -eq 1
+          test -s "${appimage[0]}"
+          gh release upload "$tag" "${appimage[0]}" --clobber
+
+  macos-arm64-package:
+    if: >-
+      !inputs.tested_windows_sha256 &&
+      (github.event_name != 'push' ||
+      startsWith(github.ref_name, 'v') ||
+      contains(github.event.head_commit.message, '[publish-release]'))
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: command -v uv || brew install uv
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run package:macos
+        env:
+          FERN_MAC_PRECOMPILE_GGUF: true
+      - name: Verify Apple Silicon signature and app startup
+        run: |
+          app_path=apps/desktop/release-macos/mac-arm64/Fern.app
+          codesign --verify --deep --strict "$app_path"
+          FERN_E2E_EXECUTABLE="$PWD/$app_path/Contents/MacOS/Fern" node apps/desktop/e2e/macos-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fern-macos-arm64
+          path: apps/desktop/release-macos/Fern-*-macOS-arm64-preview.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish-macos:
+    needs: [windows-installer, macos-arm64-package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fern-macos-arm64
+          path: release-macos
+      - name: Add the Apple Silicon macOS package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            tag=$GITHUB_REF_NAME
+          else
+            tag=${RELEASE_TAG:-v$(jq -r .version package.json)}
+          fi
+          archive=(release-macos/Fern-*-macOS-arm64-preview.zip)
+          test "${#archive[@]}" -eq 1
+          test -s "${archive[0]}"
+          gh release upload "$tag" "${archive[0]}" --clobber
+
   publish-tested-release:
     if: github.event_name == 'workflow_dispatch' && !inputs.stage_only && inputs.tested_windows_sha256
     runs-on: ubuntu-latest
@@ -226,11 +366,15 @@ jobs:
           release=$(gh release view "$tag" --json isDraft,targetCommitish,assets)
           jq -e --arg commit "$GITHUB_SHA" \
             --arg windows "Fern-Setup-$version.exe" \
-            --arg linux "fern-$version-1-x86_64.pkg.tar.zst" \
+            --arg omarchy "fern-$version-1-x86_64.pkg.tar.zst" \
+            --arg appimage "Fern-$version-x86_64.AppImage" \
+            --arg macos "Fern-$version-macOS-arm64-preview.zip" \
             --arg digest "sha256:${TESTED_SHA256,,}" '
             .isDraft and .targetCommitish == $commit and
-            (.assets | length == 2) and
+            (.assets | length == 4) and
             any(.assets[]; .name == $windows and .digest == $digest and .size > 0) and
-            any(.assets[]; .name == $linux and .size > 0 and (.digest | startswith("sha256:")))
+            any(.assets[]; .name == $omarchy and .size > 0 and (.digest | startswith("sha256:"))) and
+            any(.assets[]; .name == $appimage and .size > 0 and (.digest | startswith("sha256:"))) and
+            any(.assets[]; .name == $macos and .size > 0 and (.digest | startswith("sha256:")))
           ' <<< "$release" > /dev/null
           gh release edit "$tag" --draft=false --latest

@@ -6,11 +6,13 @@ import type { CodeHighlightGroup, CodeHighlightRequest, CodeHighlightToken } fro
 
 const highlighter = createLowlight({ ...common, dockerfile, dos, powershell });
 const groups = new Map<string, CodeHighlightGroup>([
-  ["hljs-keyword", "keyword"], ["hljs-built_in", "keyword"], ["hljs-type", "keyword"], ["hljs-meta", "keyword"],
-  ["hljs-string", "string"], ["hljs-regexp", "string"], ["hljs-addition", "string"],
-  ["hljs-number", "value"], ["hljs-literal", "value"], ["hljs-variable", "value"], ["hljs-deletion", "value"],
+  ["hljs-keyword", "keyword"], ["hljs-built_in", "keyword"], ["hljs-meta", "keyword"], ["hljs-selector-tag", "keyword"],
+  ["hljs-type", "type"], ["hljs-class", "type"],
+  ["hljs-string", "string"], ["hljs-regexp", "string"],
+  ["hljs-addition", "addition"], ["hljs-deletion", "deletion"],
+  ["hljs-number", "value"], ["hljs-literal", "value"], ["hljs-variable", "value"], ["hljs-symbol", "value"],
   ["hljs-comment", "comment"], ["hljs-quote", "comment"],
-  ["hljs-title", "name"], ["hljs-attr", "name"], ["hljs-attribute", "name"], ["hljs-selector-tag", "name"],
+  ["hljs-title", "name"], ["hljs-attr", "name"], ["hljs-attribute", "name"], ["hljs-property", "name"], ["hljs-section", "name"],
 ]);
 
 function tokenize(source: string, language: string): CodeHighlightToken[] {

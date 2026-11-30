@@ -37,7 +37,8 @@ try {
       ],
   });
   await page.reload();
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await page.keyboard.press("Control+k");
   const search = page.getByRole("combobox", { name: "Search commands or threads" });
   const activeOption = page.getByRole("option", { selected: true });
@@ -97,7 +98,8 @@ try {
   await composer.waitFor();
   assert.equal(await composer.inputValue(), "Earlier draft");
 
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await page.keyboard.press("Control+k");
   await search.fill("Open current chat");
   await search.press("Enter");

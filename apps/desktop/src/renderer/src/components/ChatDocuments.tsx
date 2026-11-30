@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import FileText from "lucide-react/dist/esm/icons/file-text.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
+import { FileTextIcon as FileText } from "@phosphor-icons/react/dist/csr/FileText";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { fetchChatDocumentSource } from "../lib/api";
 import { CHAT_DOCUMENT_ACCEPT, type ChatDocument, type ChatDocumentPassage, type ChatDocumentPreview, type ChatDocumentSource } from "../lib/chatDocuments";
 import { Button, IconButton } from "./ui/controls";
@@ -35,11 +35,11 @@ export function ChatDocumentAttachments({ documents, disabled, onRemove, onRepla
 }) {
   return <ul className="text-document-attachments" aria-label="Chat documents">
     {documents.map(({ id, name, unavailable }) => <li key={id} data-unavailable={unavailable || undefined}>
-      <FileText size={15} aria-hidden="true" />
+      <FileText size={16} aria-hidden="true" />
       <span title={name}>{name}</span>
       {unavailable && <ReplaceChatDocument name={name} disabled={disabled} onChoose={(file) => onReplace(id, file)} />}
       <TooltipIconButton aria-label={`Remove ${name} from this chat`} tooltip="Remove document from this chat"
-        disabled={disabled} onClick={() => onRemove(id)}><X size={13} aria-hidden="true" /></TooltipIconButton>
+        disabled={disabled} onClick={() => onRemove(id)}><X size={14} aria-hidden="true" /></TooltipIconButton>
     </li>)}
   </ul>;
 }
@@ -100,7 +100,7 @@ export function ChatDocumentSourcePreview({ source, trigger, onClose }: {
         <DialogTitle>{source.name}</DialogTitle>
         <DialogDescription>Source [{source.number}] · {source.location}</DialogDescription>
       </div>
-      <DialogClose render={<IconButton ref={close} aria-label="Close document source" />}><X size={18} aria-hidden="true" /></DialogClose>
+      <DialogClose render={<IconButton ref={close} aria-label="Close document source" />}><X size={16} aria-hidden="true" /></DialogClose>
     </header>
     <div className="text-source-preview" ref={scroll} tabIndex={0} role="region" aria-label="Source text">
       {preview?.before && <NearbyDocumentPassage label="Before the citation" passage={preview.before} />}

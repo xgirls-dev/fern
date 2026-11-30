@@ -19,6 +19,13 @@ export interface WorkspaceBackupPreview {
   size: number;
 }
 
+export interface AppUpdateState {
+  status: "idle" | "checking" | "available" | "downloading" | "downloaded" | "up-to-date" | "error";
+  version?: string;
+  progress?: number;
+  message?: string;
+}
+
 export interface StudioApi {
   hasWorkspaceSeed?: boolean;
   platform: NodeJS.Platform;
@@ -38,7 +45,6 @@ export interface StudioApi {
   onWindowMaximizedChanged: (listener: (maximized: boolean) => void) => () => void;
   closeWindow: () => Promise<void>;
   openOutputsFolder: () => Promise<string>;
-  openPath: (filePath: string) => Promise<string>;
   openOutputImage: (imageName: string) => Promise<string>;
   deleteOutputImage: (imageName: string) => Promise<void>;
   openOutputAudio: (audioName: string) => Promise<string>;
@@ -46,7 +52,6 @@ export interface StudioApi {
   deleteOutputAudio: (audioName: string) => Promise<void>;
   saveOutputVideo: (name: string) => Promise<string | null>;
   saveOutputAudio: (audioName: string) => Promise<string | null>;
-  showImageInFolder: (filePath: string) => Promise<void>;
   pickReferenceImage: () => Promise<string | null>;
   pickLoraFiles: () => Promise<string[]>;
   pickTextModelFolder: () => Promise<string | null>;
@@ -66,6 +71,16 @@ export interface StudioApi {
   finishWorkspaceSeed: () => Promise<void>;
   returnFromFailedRestore: () => Promise<void>;
   clearWebCache: () => Promise<void>;
+  toggleQuickChat?: () => Promise<void>;
+  hideQuickChat?: () => Promise<void>;
+  openQuickChatInMain?: (draft?: string) => Promise<void>;
+  onQuickChatHandoff?: (listener: (draft?: string) => void) => () => void;
+  getTrayPreference?: () => Promise<boolean>;
+  setTrayPreference?: (enabled: boolean) => Promise<boolean>;
+  checkForUpdates?: () => Promise<AppUpdateState>;
+  installUpdate?: () => Promise<void>;
+  getUpdateState?: () => Promise<AppUpdateState>;
+  onUpdateStatus?: (listener: (state: AppUpdateState) => void) => () => void;
 }
 
 declare global {

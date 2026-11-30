@@ -13,7 +13,8 @@ const models = [
 ];
 try {
   await page.route('**/api/models', route => route.fulfill({ json: { models } }));
-  await page.getByRole('button', { name: 'Models', exact: true }).click();
+  await page.locator('.studio-sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-rail').getByRole('button', { name: /^Models/ }).click();
   const encoder = page.locator('.model-library-encoder-option');
   assert.equal(await encoder.evaluate(element => element.open), false);
   await encoder.locator('summary').click();

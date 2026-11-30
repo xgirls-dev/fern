@@ -1,19 +1,62 @@
 import { ComposerModelMenu, type ComposerModel } from "./ComposerModelMenu";
-import ArrowUp from "lucide-react/dist/esm/icons/arrow-up.mjs";
-import Dices from "lucide-react/dist/esm/icons/dices.mjs";
-import ImagePlus from "lucide-react/dist/esm/icons/image-plus.mjs";
-import SlidersHorizontal from "lucide-react/dist/esm/icons/sliders-horizontal.mjs";
-import X from "lucide-react/dist/esm/icons/x.mjs";
-import ArrowLeft from "lucide-react/dist/esm/icons/arrow-left.mjs";
-import ArrowRight from "lucide-react/dist/esm/icons/arrow-right.mjs";
+import { DiceFiveIcon as Dices } from "@phosphor-icons/react/dist/csr/DiceFive";
+import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
+import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
+import { ArrowLeftIcon as ArrowLeft } from "@phosphor-icons/react/dist/csr/ArrowLeft";
+import { ArrowRightIcon as ArrowRight } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { useEffect, useRef, useState } from "react";
 import { normalizeQwenDimension } from "../lib/imageDimensions";
 import { fixedImagePreset, isKleinLoraModel, maxReferenceImages } from "../lib/imageModels";
+import { isComposingKey } from "../lib/keyboard";
 import { readReference, type ReferenceAttachment } from "../lib/reference";
 import type { StudioSettings } from "../lib/types";
-import { Button, IconButton, Input, Textarea } from "./ui/controls";
+import {
+  ComposerActionButton,
+  ComposerClearButton,
+  ComposerDivider,
+  ComposerEditor,
+  ComposerExpandButton,
+  ComposerQuickMenu,
+  ComposerSpecPill,
+  ComposerSurface,
+  ComposerToolbar,
+  togglePromptModifier,
+  type QuickModifierGroup,
+} from "./ui/Composer";
+import { Button, IconButton, Input } from "./ui/controls";
 import { Popover } from "./ui/Popover";
 import { TooltipIconButton, TooltipScope } from "./ui/Tooltip";
+
+const IMAGE_MODIFIER_GROUPS: readonly QuickModifierGroup[] = [
+  {
+    label: "Lighting",
+    items: [
+      { label: "Natural daylight", value: "soft natural daylight" },
+      { label: "Golden hour", value: "warm golden hour light" },
+      { label: "Studio softbox", value: "clean studio softbox lighting" },
+      { label: "Chiaroscuro", value: "dramatic chiaroscuro lighting" },
+    ],
+  },
+  {
+    label: "Camera",
+    items: [
+      { label: "35mm film", value: "shot on 35mm film" },
+      { label: "Shallow DoF", value: "shallow depth of field" },
+      { label: "Wide angle", value: "wide-angle composition" },
+      { label: "Macro detail", value: "crisp macro detail" },
+    ],
+  },
+  {
+    label: "Style",
+    items: [
+      { label: "Editorial photo", value: "editorial photography" },
+      { label: "Product studio", value: "minimalist studio product shot" },
+      { label: "Isometric 3D", value: "clean isometric 3D render" },
+      { label: "Architectural", value: "architectural visualization" },
+    ],
+  },
+];
 
 interface PromptComposerProps {
   onReferenceBusy: (busy: boolean) => void;
@@ -49,9 +92,12 @@ export function PromptComposer({
   onManageModels,
 }: PromptComposerProps) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const promptInput = useRef<HTMLTextAreaElement>(null);
   const preSpecialSettings = useRef<Pick<StudioSettings, "width" | "height" | "steps" | "guidance" | "batchSize" | "device"> | null>(null);
   const [seedDraft, setSeedDraft] = useState(String(settings.seed));
   const [seedPopoverOpen, setSeedPopoverOpen] = useState(false);
+  const [modifiersOpen, setModifiersOpen] = useState(false);
+  const composerSurface = useRef<HTMLElement>(null);
   const composerToolbar = useRef<HTMLDivElement>(null);
   const seedInput = useRef<HTMLInputElement>(null);
   const referenceImage = referenceImages[0]?.dataUrl;
@@ -62,6 +108,18 @@ export function PromptComposer({
   const [loadingReference, setLoadingReference] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [referenceError, setReferenceError] = useState("");
+
+  const canSubmit =
+    ready &&
+    Boolean(settings.prompt.trim()) &&
+    !running &&
+    !submitting &&
+    !busyElsewhere &&
+    !referencesInvalid &&
+    !loadingReference;
+
+  const promptLong =
+    settings.prompt.length >= 140 || settings.prompt.split("\n").length >= 3;
 
   const loadReferences = async (files: File[]) => {
     if (!files.length || !maxReferences || loadingReference) return;
@@ -87,19 +145,16 @@ export function PromptComposer({
 
   return (
     <TooltipScope><div className="composer-dock">
-      <form
+      <ComposerSurface
+        surfaceRef={composerSurface}
+        variant="dock"
         className={`prompt-composer${dragging ? " is-dragging" : ""}`}
+        dropActive={dragging}
+        dropLabel={maxReferences > 1 ? `Drop up to ${maxReferences} reference images` : "Drop reference image"}
         aria-label="Create an image"
         onSubmit={(event) => {
           event.preventDefault();
-          if (
-            ready &&
-            settings.prompt.trim() &&
-            !running &&
-            !submitting &&
-            !busyElsewhere && !referencesInvalid && !loadingReference
-          )
-            onGenerate();
+          if (canSubmit) onGenerate();
         }}
         onDragOver={(event) => {
           if (!maxReferences || !event.dataTransfer.types.includes("Files"))
@@ -136,8 +191,8 @@ export function PromptComposer({
               <small title={reference.label}>{reference.label}</small>
             </span>
             {referenceImages.length > 1 ? <div className="composer-reference-order">
-              <TooltipIconButton disabled={index === 0 || loadingReference} aria-label={`Move reference ${index + 1} earlier`} tooltip="Move earlier" onClick={() => { const next = [...referenceImages]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onReferencesChange(next); }}><ArrowLeft size={12} aria-hidden="true" /></TooltipIconButton>
-              <TooltipIconButton disabled={index === referenceImages.length - 1 || loadingReference} aria-label={`Move reference ${index + 1} later`} tooltip="Move later" onClick={() => { const next = [...referenceImages]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; onReferencesChange(next); }}><ArrowRight size={12} aria-hidden="true" /></TooltipIconButton>
+              <TooltipIconButton disabled={index === 0 || loadingReference} aria-label={`Move reference ${index + 1} earlier`} tooltip="Move earlier" onClick={() => { const next = [...referenceImages]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onReferencesChange(next); }}><ArrowLeft size={14} aria-hidden="true" /></TooltipIconButton>
+              <TooltipIconButton disabled={index === referenceImages.length - 1 || loadingReference} aria-label={`Move reference ${index + 1} later`} tooltip="Move later" onClick={() => { const next = [...referenceImages]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; onReferencesChange(next); }}><ArrowRight size={14} aria-hidden="true" /></TooltipIconButton>
             </div> : null}
             <TooltipIconButton
               aria-label={`Remove reference ${index + 1}`}
@@ -153,7 +208,8 @@ export function PromptComposer({
         <label className="sr-only" htmlFor="prompt">
           Image prompt
         </label>
-        <Textarea
+        <ComposerEditor
+          ref={promptInput}
           className="prompt-textarea"
           id="prompt"
           name="prompt"
@@ -168,215 +224,245 @@ export function PromptComposer({
               : "Describe an image…"
           }
           onChange={(event) => onSettingsChange({ prompt: event.target.value })}
+          onKeyDown={(event) => {
+            if (isComposingKey(event.nativeEvent)) return;
+            if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canSubmit) {
+              event.preventDefault();
+              onGenerate();
+            }
+          }}
         />
-        {loadingReference ? <p role="status">Loading reference…</p> : null}
-        <div className="composer-toolbar" ref={composerToolbar}>
-          <div className="composer-options">
-            {maxReferences ? (
-              <>
-                <input
-                  ref={fileInput}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  multiple={maxReferences > 1}
-                  hidden
-                  aria-label="Reference image file"
-                  onChange={(event) => {
-                    void loadReferences(Array.from(event.target.files ?? []));
-                    event.target.value = "";
-                  }}
-                />
-                <TooltipIconButton
-                  className="composer-tool"
-                  tooltip={`Add reference images (${referenceImages.length}/${maxReferences})`}
-                  aria-label="Add reference image"
-                  disabled={loadingReference || referenceImages.length >= maxReferences}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <ImagePlus size={17} aria-hidden="true" />
-                </TooltipIconButton>
-              </>
-            ) : null}
-            <TooltipIconButton
-              className="composer-tool"
-              onClick={onToggleInspector}
-              aria-expanded={inspectorOpen}
-              aria-controls="generation-inspector"
-              tooltip="Image settings"
-              aria-label="Image settings"
-            >
-              <SlidersHorizontal size={14} aria-hidden="true" />
-            </TooltipIconButton>
-            <div className="seed-popover-anchor">
-              <Popover label="Seed settings" className="seed-popover" side="top" anchor={composerToolbar}
-                open={seedPopoverOpen} onOpenChange={setSeedPopoverOpen} initialFocus={seedInput}
-                triggerTooltip="Seed settings"
-                trigger={<IconButton className="composer-settings" aria-label="Seed settings">
-                  <Dices size={17} aria-hidden="true" />
-                </IconButton>}
-              >
-                <Button
-                  variant="secondary"
-                  className="seed-mode"
-                  aria-pressed={settings.seedLocked}
-                  onClick={() =>
-                    onSettingsChange({ seedLocked: !settings.seedLocked })
-                  }
-                >
-                  {settings.seedLocked ? "Fixed seed" : "Random seed"}
-                </Button>
-                <label className="seed-popover-input">
-                  <span>Seed</span>
-                  <Input
-                    ref={seedInput}
-                    className="seed-input"
-                    aria-label="Seed"
-                    inputMode="numeric"
-                    type="text"
-                    value={seedDraft}
+        {loadingReference ? <p className="ui-composer-metric" role="status">Loading reference…</p> : null}
+        <ComposerToolbar
+          ref={composerToolbar}
+          className="composer-toolbar"
+          left={
+            <div className="composer-options">
+              {maxReferences ? (
+                <>
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple={maxReferences > 1}
+                    hidden
+                    aria-label="Reference image file"
                     onChange={(event) => {
-                      const value = event.target.value;
-                      setSeedDraft(value);
-                      if (
-                        /^\d+$/.test(value) &&
-                        Number.isSafeInteger(Number(value))
-                      )
-                        onSettingsChange({
-                          seed: Number(value),
-                          seedLocked: true,
-                        });
+                      void loadReferences(Array.from(event.target.files ?? []));
+                      event.target.value = "";
                     }}
-                    onBlur={() => setSeedDraft(String(settings.seed))}
                   />
-                </label>
-                <TooltipIconButton
-                  tooltip="Randomize seed"
-                  aria-label="Randomize seed"
-                  onClick={() =>
-                    onSettingsChange({
-                      seed: Math.floor(Math.random() * 1_000_000_000),
-                      seedLocked: true,
-                    })
-                  }
+                  <TooltipIconButton
+                    className="composer-tool"
+                    tooltip={`Add reference images (${referenceImages.length}/${maxReferences})`}
+                    aria-label="Add reference image"
+                    disabled={loadingReference || referenceImages.length >= maxReferences}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <ImagePlus size={16} aria-hidden="true" />
+                  </TooltipIconButton>
+                </>
+              ) : null}
+              <TooltipIconButton
+                className="composer-tool"
+                onClick={onToggleInspector}
+                aria-expanded={inspectorOpen}
+                aria-controls="generation-inspector"
+                tooltip="Image settings"
+                aria-label="Image settings"
+              >
+                <SlidersHorizontal size={16} aria-hidden="true" />
+              </TooltipIconButton>
+              <div className="seed-popover-anchor ui-composer-tool-wrap">
+                <Popover label="Seed settings" className="seed-popover" side="top" anchor={composerSurface}
+                  open={seedPopoverOpen} onOpenChange={(open) => { setSeedPopoverOpen(open); if (open) setModifiersOpen(false); }} initialFocus={seedInput}
+                  triggerTooltip={settings.seedLocked ? `Fixed seed · ${settings.seed}` : "Seed settings"}
+                  trigger={<IconButton className="composer-settings" aria-label="Seed settings" data-active={settings.seedLocked || undefined}>
+                    <Dices size={16} aria-hidden="true" />
+                  </IconButton>}
                 >
-                  <Dices size={15} aria-hidden="true" />
-                </TooltipIconButton>
-              </Popover>
+                  <Button
+                    variant="secondary"
+                    className="seed-mode"
+                    aria-pressed={settings.seedLocked}
+                    onClick={() =>
+                      onSettingsChange({ seedLocked: !settings.seedLocked })
+                    }
+                  >
+                    {settings.seedLocked ? "Fixed seed" : "Random seed"}
+                  </Button>
+                  <label className="seed-popover-input">
+                    <span>Seed</span>
+                    <Input
+                      ref={seedInput}
+                      className="seed-input"
+                      aria-label="Seed"
+                      inputMode="numeric"
+                      type="text"
+                      value={seedDraft}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setSeedDraft(value);
+                        if (
+                          /^\d+$/.test(value) &&
+                          Number.isSafeInteger(Number(value))
+                        )
+                          onSettingsChange({
+                            seed: Number(value),
+                            seedLocked: true,
+                          });
+                      }}
+                      onBlur={() => setSeedDraft(String(settings.seed))}
+                    />
+                  </label>
+                  <TooltipIconButton
+                    tooltip="Randomize seed"
+                    aria-label="Randomize seed"
+                    onClick={() =>
+                      onSettingsChange({
+                        seed: Math.floor(Math.random() * 1_000_000_000),
+                        seedLocked: true,
+                      })
+                    }
+                  >
+                    <Dices size={16} aria-hidden="true" />
+                  </TooltipIconButton>
+                </Popover>
+                {settings.seedLocked ? <span className="ui-composer-tool-dot" aria-hidden="true" /> : null}
+              </div>
+              <ComposerQuickMenu
+                label="Prompt modifiers"
+                title="Prompt craft"
+                subtitle="Click to toggle"
+                groups={IMAGE_MODIFIER_GROUPS}
+                currentValue={settings.prompt}
+                disabled={running || submitting}
+                anchor={composerSurface}
+                open={modifiersOpen}
+                onOpenChange={(open) => { setModifiersOpen(open); if (open) setSeedPopoverOpen(false); }}
+                onToggle={(value) => {
+                  onSettingsChange({ prompt: togglePromptModifier(settings.prompt, value) });
+                  promptInput.current?.focus({ preventScroll: true });
+                }}
+              />
+              <ComposerDivider />
+              <ComposerSpecPill
+                hideNarrow
+                ariaLabel={`Canvas ${settings.width} by ${settings.height}, ${settings.steps} steps`}
+                onClick={onToggleInspector}
+              >
+                {settings.width}×{settings.height} · {settings.steps}s{settings.batchSize > 1 ? ` · ×${settings.batchSize}` : ""}
+              </ComposerSpecPill>
             </div>
-          </div>
-
-          <div className="composer-send-tools">
-            <ComposerModelMenu
-              onManageModels={onManageModels}
-              models={installedModels ?? []}
-              loading={installedModels === undefined}
-              value={settings.model ?? "9b"}
-              disabled={running || submitting || busyElsewhere || loadingReference}
-              onChange={(model) => {
-                if (isKleinLoraModel(model)) {
-                  onSettingsChange({ model, guidance: 1, device: "AUTO" });
-                  return;
-                }
-                const isCustom = model.startsWith("custom-");
-                const isSpecial = model === "qwen21-turbo" || model === "flux3-klein" || model === "tame-pony-v25-sdxl" || model === "tame-pony-v25-sdxl-int8" || isCustom || Boolean(fixedImagePreset(model));
-                const currentIsSpecial = settings.model === "qwen21-turbo" || settings.model === "flux3-klein" || settings.model === "tame-pony-v25-sdxl" || settings.model === "tame-pony-v25-sdxl-int8" || settings.model?.startsWith("custom-") || Boolean(fixedImagePreset(settings.model));
-                if (isSpecial) {
-                  if (!currentIsSpecial && preSpecialSettings.current === null) {
-                    preSpecialSettings.current = {
-                      width: settings.width,
-                      height: settings.height,
-                      steps: settings.steps,
-                      guidance: settings.guidance,
-                      batchSize: settings.batchSize,
-                      device: settings.device,
-                    };
+          }
+          right={
+            <div className="composer-send-tools">
+              <ComposerClearButton
+                visible={Boolean(settings.prompt.trim()) && !running && !submitting}
+                label="Clear prompt"
+                onClear={() => {
+                  onSettingsChange({ prompt: "" });
+                  promptInput.current?.focus({ preventScroll: true });
+                }}
+              />
+              <ComposerExpandButton visible={promptLong} />
+              <ComposerModelMenu
+                onManageModels={onManageModels}
+                models={installedModels ?? []}
+                loading={installedModels === undefined}
+                value={settings.model ?? "9b"}
+                disabled={running || submitting || busyElsewhere || loadingReference}
+                onChange={(model) => {
+                  if (isKleinLoraModel(model)) {
+                    onSettingsChange({ model, guidance: 1, device: "AUTO" });
+                    return;
                   }
-                  if (model === "qwen21-turbo") {
-                    onSettingsChange({
-                      model,
-                      width: normalizeQwenDimension(settings.width),
-                      height: normalizeQwenDimension(settings.height),
-                      steps: 8,
-                      guidance: 1,
-                      batchSize: 1,
-                      device: "AUTO",
-                    });
-                  } else if (model === "flux3-klein") {
-                    onSettingsChange({
-                      model,
-                      width: 1024,
-                      height: 1024,
-                      steps: 16,
-                      guidance: 0,
-                      batchSize: 1,
-                      device: "AUTO",
-                    });
-                  } else if (isCustom) {
-                    const customModel = installedModels?.find((candidate) => candidate.id === model);
-                    onSettingsChange({
-                      model,
-                      width: customModel?.defaultWidth ?? 1024,
-                      height: customModel?.defaultHeight ?? 1024,
-                      steps: customModel?.defaultSteps ?? 30,
-                      guidance: customModel?.defaultGuidance ?? 7,
-                      batchSize: 1,
-                      device: "AUTO",
-                    });
-                  } else {
-                    const selectedModel = installedModels?.find((candidate) => candidate.id === model);
-                    onSettingsChange({
-                      model,
-                      width: selectedModel?.defaultWidth ?? 1024,
-                      height: selectedModel?.defaultHeight ?? 1024,
-                      steps: selectedModel?.defaultSteps ?? 30,
-                      guidance: selectedModel?.defaultGuidance ?? 7,
-                      batchSize: 1,
-                      device: "AUTO",
-                    });
+                  const isCustom = model.startsWith("custom-");
+                  const isSpecial = model === "qwen21-turbo" || model === "flux3-klein" || model === "tame-pony-v25-sdxl" || model === "tame-pony-v25-sdxl-int8" || isCustom || Boolean(fixedImagePreset(model));
+                  const currentIsSpecial = settings.model === "qwen21-turbo" || settings.model === "flux3-klein" || settings.model === "tame-pony-v25-sdxl" || settings.model === "tame-pony-v25-sdxl-int8" || settings.model?.startsWith("custom-") || Boolean(fixedImagePreset(settings.model));
+                  if (isSpecial) {
+                    if (!currentIsSpecial && preSpecialSettings.current === null) {
+                      preSpecialSettings.current = {
+                        width: settings.width,
+                        height: settings.height,
+                        steps: settings.steps,
+                        guidance: settings.guidance,
+                        batchSize: settings.batchSize,
+                        device: settings.device,
+                      };
+                    }
+                    if (model === "qwen21-turbo") {
+                      onSettingsChange({
+                        model,
+                        width: normalizeQwenDimension(settings.width),
+                        height: normalizeQwenDimension(settings.height),
+                        steps: 8,
+                        guidance: 1,
+                        batchSize: 1,
+                        device: "AUTO",
+                      });
+                    } else if (model === "flux3-klein") {
+                      onSettingsChange({
+                        model,
+                        width: 1024,
+                        height: 1024,
+                        steps: 16,
+                        guidance: 0,
+                        batchSize: 1,
+                        device: "AUTO",
+                      });
+                    } else if (isCustom) {
+                      const customModel = installedModels?.find((candidate) => candidate.id === model);
+                      onSettingsChange({
+                        model,
+                        width: customModel?.defaultWidth ?? 1024,
+                        height: customModel?.defaultHeight ?? 1024,
+                        steps: customModel?.defaultSteps ?? 30,
+                        guidance: customModel?.defaultGuidance ?? 7,
+                        batchSize: 1,
+                        device: "AUTO",
+                      });
+                    } else {
+                      const selectedModel = installedModels?.find((candidate) => candidate.id === model);
+                      onSettingsChange({
+                        model,
+                        width: selectedModel?.defaultWidth ?? 1024,
+                        height: selectedModel?.defaultHeight ?? 1024,
+                        steps: selectedModel?.defaultSteps ?? 30,
+                        guidance: selectedModel?.defaultGuidance ?? 7,
+                        batchSize: 1,
+                        device: "AUTO",
+                      });
+                    }
+                    return;
                   }
-                  return;
+                  const restore = currentIsSpecial
+                    ? preSpecialSettings.current ?? { steps: 4, guidance: 1, batchSize: 1, device: "AUTO" }
+                    : undefined;
+                  preSpecialSettings.current = null;
+                  onSettingsChange({ model, ...restore });
+                }}
+                onOpen={() => { setSeedPopoverOpen(false); setModifiersOpen(false); }}
+              />
+              <ComposerActionButton
+                mode="submit"
+                loading={running || submitting}
+                disabled={!canSubmit}
+                ariaBusy={running || submitting}
+                ariaLabel={
+                  running
+                    ? "Generation in progress"
+                    : submitting
+                      ? "Starting generation"
+                      : "Generate image"
                 }
-                const restore = currentIsSpecial
-                  ? preSpecialSettings.current ?? { steps: 4, guidance: 1, batchSize: 1, device: "AUTO" }
-                  : undefined;
-                preSpecialSettings.current = null;
-                onSettingsChange({ model, ...restore });
-              }}
-              onOpen={() => setSeedPopoverOpen(false)}
-            />
-            <TooltipIconButton
-              type="submit"
-              variant="primary"
-              shape="circle"
-              className="composer-submit"
-              disabled={
-                running ||
-                submitting ||
-                !ready ||
-                busyElsewhere ||
-                referencesInvalid || loadingReference ||
-                !settings.prompt.trim()
-              }
-              aria-busy={running || submitting}
-              aria-label={
-                running
-                  ? "Generation in progress"
-                  : submitting
-                    ? "Starting generation"
-                    : "Generate image"
-              }
-              tooltip={running ? "Generation in progress" : submitting ? "Starting generation"
-                : ready ? `Generate image · ${generateModifier} Enter` : "Generate image"}
-            >
-              {running || submitting ? (
-                <span className="spinner" aria-hidden="true" />
-              ) : (
-                <ArrowUp size={20} aria-hidden="true" />
-              )}
-            </TooltipIconButton>
-          </div>
-        </div>
-      </form>
+                tooltip={running ? "Generation in progress" : submitting ? "Starting generation"
+                  : ready ? `Generate image · ${generateModifier} Enter` : "Generate image"}
+              />
+            </div>
+          }
+        />
+      </ComposerSurface>
       {referenceError ? (
         <p className="composer-error" role="alert">
           {referenceError}
@@ -388,7 +474,7 @@ export function PromptComposer({
           {busyElsewhere ? "Another thread is rendering on this device" : running ? "" : "Your prompts and images stay on this device"}
         </span>
         {ready && !running && !busyElsewhere ? (
-          <span className="composer-keyboard-hint">{generateModifier} ↵ to generate</span>
+          <span className="composer-keyboard-hint"><span className="ui-composer-kbd">{generateModifier}+Enter</span> to generate</span>
         ) : null}
       </div>
     </div></TooltipScope>

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { flushChatReadingPositions, getChatReadingPosition, readingLineFingerprint, saveChatReadingPosition,
   type ReadingLine, type ReadingSection, type ScrollPosition } from "../lib/chatReadingPositions";
 import type { ChatSearchMatch } from "../lib/chatSearch";
@@ -180,7 +180,17 @@ export function useTextScroll(threadId: string, { persistPosition = true, paneFo
   const [canScroll, setCanScroll] = useState(false);
   const [restoredThread, setRestoredThread] = useState<string>();
   const pendingRestore = useRef<ScrollPosition | undefined>(undefined);
+  const pendingPositionFrame = useRef<number | undefined>(undefined);
   const restoreAnchor = !persistPosition || restoredThread === threadId ? undefined : getChatReadingPosition(threadId)?.anchor;
+
+  const cancelScheduledPosition = useCallback(() => {
+    if (pendingPositionFrame.current !== undefined) {
+      window.cancelAnimationFrame(pendingPositionFrame.current);
+      pendingPositionFrame.current = undefined;
+    }
+  }, []);
+
+  useEffect(() => cancelScheduledPosition, [cancelScheduledPosition, threadId]);
 
   const cancelRestore = useCallback(() => {
     if (!pendingRestore.current) return;
@@ -189,6 +199,7 @@ export function useTextScroll(threadId: string, { persistPosition = true, paneFo
   }, [threadId]);
 
   const savePosition = useCallback((feed: HTMLElement, preferred?: Element) => {
+    cancelScheduledPosition();
     lastTop.current = feed.scrollTop;
     lastGap.current = distanceFromTail(feed);
     if (persistPosition) {
@@ -196,7 +207,26 @@ export function useTextScroll(threadId: string, { persistPosition = true, paneFo
       if (!following.current) setRestoredThread(threadId);
     }
     setFollowingLatest(following.current);
-  }, [persistPosition, threadId]);
+  }, [cancelScheduledPosition, persistPosition, threadId]);
+
+  const scheduleSavePosition = useCallback((feed: HTMLElement) => {
+    lastTop.current = feed.scrollTop;
+    lastGap.current = distanceFromTail(feed);
+    setFollowingLatest(following.current);
+    if (!persistPosition) return;
+    if (following.current) {
+      cancelScheduledPosition();
+      saveChatReadingPosition(threadId);
+      return;
+    }
+    if (pendingPositionFrame.current !== undefined) return;
+    pendingPositionFrame.current = window.requestAnimationFrame(() => {
+      pendingPositionFrame.current = undefined;
+      if (!feed.isConnected || layout.current.hidden) return;
+      rememberPosition(threadId, feed, following.current);
+      if (!following.current) setRestoredThread(threadId);
+    });
+  }, [cancelScheduledPosition, persistPosition, threadId]);
 
   const keepFollowingTail = useCallback(() => {
     const feed = feedRef.current;
@@ -237,8 +267,8 @@ export function useTextScroll(threadId: string, { persistPosition = true, paneFo
         feed.scrollTop = feed.scrollHeight;
       }
     }
-    savePosition(feed);
-  }, [cancelRestore, savePosition]);
+    scheduleSavePosition(feed);
+  }, [cancelRestore, scheduleSavePosition]);
 
   const jumpToLatest = useCallback(() => {
     const feed = feedRef.current;
@@ -248,8 +278,8 @@ export function useTextScroll(threadId: string, { persistPosition = true, paneFo
     if (chatSelectionIntersects(feed)) window.getSelection()?.removeAllRanges();
     following.current = true;
     feed.scrollTop = feed.scrollHeight;
-    savePosition(feed);
-  }, [cancelRestore, savePosition]);
+    scheduleSavePosition(feed);
+  }, [cancelRestore, scheduleSavePosition]);
 
   const revealMessage = useCallback((id: string, find?: Pick<ChatSearchMatch, "query" | "occurrence" | "imageIndex">,
     block: ScrollLogicalPosition = "nearest", scroll = true, onFindHandled?: () => void) => {

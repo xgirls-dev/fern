@@ -30,7 +30,8 @@ try {
   await page.setViewportSize({ width: 1440, height: 920 });
   await page.screenshot({ path: `${dir}/02-speech-setup-linux-fixture-light-1440x920.png` });
 
-  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   await page.getByText(turboReason, { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Resume setup" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Install", exact: true }).count(), 1);

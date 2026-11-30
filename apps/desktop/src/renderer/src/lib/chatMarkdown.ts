@@ -1,12 +1,17 @@
 import type { ElementContent, Root, RootContent } from "hast";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { unified } from "unified";
 import { hasStreamingMarkdown, previewMarkdown, trimUnfinishedBlock } from "./streamingMarkdown";
 
-const markdown = unified().use(remarkParse).use(remarkGfm).freeze();
-const finalMarkdown = markdown().use(remarkRehype, { allowDangerousHtml: true }).freeze();
+const markdown = unified().use(remarkParse).use(remarkGfm).use(remarkMath).freeze();
+const finalMarkdown = markdown()
+  .use(remarkRehype, { allowDangerousHtml: true })
+  .use(rehypeKatex, { strict: false, throwOnError: false })
+  .freeze();
 
 function renderableNode(node: RootContent): RootContent {
   // Treat generated HTML as literal text, like the original Markdown renderer.
@@ -17,8 +22,8 @@ function renderableNode(node: RootContent): RootContent {
 }
 
 export function parsePlainChatMarkdown(content: string): Root | null {
-  // Leave ambiguous lines, hard breaks, and possible GFM autolinks to the parser.
-  if (/[\0\r\t\uFEFF*_`~#[\]<>|\\&:/@]|www\./i.test(content) ||
+  // Leave ambiguous lines, math delimiters, hard breaks, and possible GFM autolinks to the parser.
+  if (/[\0\r\t\uFEFF*_`~#[\]<>|\\&:/@$]|www\./i.test(content) ||
       /(?:^|\n)(?: {4}| {0,3}(?:[-+](?= |\n|$)|\d+[.)](?= |\n|$)|[-=]+ *(?=\n|$)))| \n|\n /.test(content)) {
     return null;
   }

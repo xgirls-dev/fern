@@ -1,10 +1,13 @@
-"""Build the portable runtime ZIP without generated caches or local credentials."""
+"""Build a deterministic portable runtime ZIP without generated caches, dev headers, or credentials."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import zipfile
+
+DETERMINISTIC_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
+EXCLUDED_SITE_DIRS = frozenset({"tests", "test", "testing", "include", "cmake"})
 
 
 def create_archive(root: Path, target: Path) -> dict:
@@ -19,9 +22,14 @@ def create_archive(root: Path, target: Path) -> dict:
                 raise ValueError(f'Unexpected runtime asset: {relative}')
             if '__pycache__' in relative.parts or path.suffix in {'.pyc', '.pyo', '.pdb', '.lib'}:
                 continue
+            if relative.parts[0] == 'site-packages' and any(part in EXCLUDED_SITE_DIRS for part in relative.parts[1:-1]):
+                continue
             if path.name.startswith('.env') or path.name in {'token', 'stored_tokens'}:
                 raise ValueError(f'Local configuration or credential in runtime: {relative}')
-            archive.write(path, relative.as_posix())
+            info = zipfile.ZipInfo(relative.as_posix(), date_time=DETERMINISTIC_ZIP_DATE)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
             count += 1
     os.replace(temporary, target)
     digest = hashlib.sha256()

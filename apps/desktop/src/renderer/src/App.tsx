@@ -1,29 +1,33 @@
-import FolderOpen from "lucide-react/dist/esm/icons/folder-open.mjs";
+import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
-import Plus from "lucide-react/dist/esm/icons/plus.mjs";
-import SlidersHorizontal from "lucide-react/dist/esm/icons/sliders-horizontal.mjs";
+import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
+import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import type { ImageRecord } from "./lib/types";
 import { PromptComposer } from "./components/PromptComposer";
-import X from "lucide-react/dist/esm/icons/x.mjs";
-import { resolveAssetUrl } from "./lib/api";
+import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
+import { fetchDeveloperServer, fetchModelDeck, resolveAssetUrl } from "./lib/api";
 import { useStudio } from "./hooks/useStudio";
 import { useVideo } from "./hooks/useVideo";
 import { readReference } from "./lib/reference";
-import Clapperboard from "lucide-react/dist/esm/icons/clapperboard.mjs";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
 import { useQwen3Tts } from "./hooks/useQwen3Tts";
 import { useTextChat } from "./hooks/useTextChat";
 import { createThreadSearchSession } from "./hooks/useThreadSearch";
 import { useSidebarLayout } from "./hooks/useSidebarLayout";
 import { useComputePreference } from "./hooks/useComputePreference";
+import { useFontPreference } from "./hooks/useFontPreference";
 import { ActivityTerminal } from "./components/ActivityTerminal";
 import { ImageGenerationStatus } from "./components/ImageGenerationStatus";
 import { useGenerationActivity } from "./hooks/useGenerationActivity";
 import { CommandPalette } from "./components/CommandPalette";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ShortcutSheet } from "./components/ShortcutSheet";
 import { GenerationControls } from "./components/GenerationControls";
 import { PreviewMetadataHud } from "./components/PreviewMetadataHud";
 import { Lightbox } from "./components/Lightbox";
 import { OutputWorkspace } from "./components/OutputWorkspace";
 import { RuntimeLoadingDialog } from "./components/RuntimeLoadingDialog";
+import { SettingsView, type SettingsTab } from "./components/SettingsView";
 import { StudioSidebar } from "./components/StudioSidebar";
 import { TitleBar } from "./components/TitleBar";
 import { WorkspaceThreadTitle } from "./components/WorkspaceThreadTitle";
@@ -41,20 +45,44 @@ import { loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from
 import { fixedImagePreset, isKleinLoraModel, kleinLoraLabel, maxReferenceImages } from "./lib/imageModels";
 import { chatFolderPath } from "./lib/chatFolders";
 
-const StorageView = lazy(() => import("./components/StorageView").then((module) => ({ default: module.StorageView })));
-const PreferencesView = lazy(() => import("./components/PreferencesView").then((module) => ({ default: module.PreferencesView })));
-const Qwen3TtsWorkspace = lazy(() => import("./components/Qwen3TtsWorkspace").then((module) => ({ default: module.Qwen3TtsWorkspace })));
-const VideoWorkspace = lazy(() => import("./components/VideoWorkspace").then((module) => ({ default: module.VideoWorkspace })));
-const ChatWorkspace = lazy(() => import("./components/ChatWorkspace").then((module) => ({ default: module.ChatWorkspace })));
-const ModelsView = lazy(() => import("./components/ModelsView").then((module) => ({ default: module.ModelsView })));
+import {
+  loadChatWorkspace,
+  loadDeveloperView,
+  loadModelsView,
+  loadPreferencesView,
+  loadQwen3TtsWorkspace,
+  loadStorageView,
+  loadVideoWorkspace,
+  scheduleIdleRouteWarmup,
+} from "./lib/routePrefetch";
+
+const StorageView = lazy(() => loadStorageView().then((module) => ({ default: module.StorageView })));
+const PreferencesView = lazy(() => loadPreferencesView().then((module) => ({ default: module.PreferencesView })));
+const Qwen3TtsWorkspace = lazy(() => loadQwen3TtsWorkspace().then((module) => ({ default: module.Qwen3TtsWorkspace })));
+const VideoWorkspace = lazy(() => loadVideoWorkspace().then((module) => ({ default: module.VideoWorkspace })));
+const ChatWorkspace = lazy(() => loadChatWorkspace().then((module) => ({ default: module.ChatWorkspace })));
+const ModelsView = lazy(() => loadModelsView().then((module) => ({ default: module.ModelsView })));
+const DeveloperView = lazy(() => loadDeveloperView().then((module) => ({ default: module.DeveloperView })));
 
 export function App() {
   const compute = useComputePreference();
+  const uiFont = useFontPreference();
+  const [modelSetup, setModelSetup] = useState(loadModelSetup);
+  const [activeSection, setActiveSection] = useState<
+    "create" | "tts" | "text" | "video" | "library" | "settings"
+  >(() => modelSetup && modelSetup.viewing !== false ? "settings" : loadLastWorkspace());
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
+    () => modelSetup && modelSetup.viewing !== false ? "models" : "general",
+  );
   const studio = useStudio(compute.device);
   const imageActivity = useGenerationActivity("image", studio.status?.job, studio.resetRevision);
   const imageGpu = window.studio.platform === "darwin" ? "APPLE_GPU" : "INTEL_GPU";
   const imageGpuAvailable = studio.status?.model.adapters?.find((adapter) => adapter.id === imageGpu)?.available;
-  const tts = useQwen3Tts(studio.ready, compute.device);
+  const tts = useQwen3Tts(
+    studio.ready,
+    compute.device,
+    activeSection === "tts" || (activeSection === "settings" && (settingsTab === "models" || settingsTab === "general")),
+  );
   const speechActivity = useGenerationActivity("speech", tts.status, studio.resetRevision);
   const text = useTextChat(studio.ready, compute.device, imageGpuAvailable);
   const [threadSearchSession] = useState(createThreadSearchSession);
@@ -91,10 +119,32 @@ export function App() {
   };
   const lightboxOpen = Boolean(lightboxImage);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [modelSetup, setModelSetup] = useState(loadModelSetup);
-  const [activeSection, setActiveSection] = useState<
-    "create" | "tts" | "text" | "video" | "library" | "models" | "preferences" | "storage"
-  >(() => modelSetup && modelSetup.viewing !== false ? "models" : loadLastWorkspace());
+  const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [developerServerPort, setDeveloperServerPort] = useState<number | null>(null);
+  const [deckLoadedCount, setDeckLoadedCount] = useState<number>(0);
+  const [visitedSections, setVisitedSections] = useState<Set<typeof activeSection>>(
+    () => new Set([activeSection]),
+  );
+  useEffect(() => {
+    setVisitedSections((prev) => {
+      if (prev.has(activeSection)) return prev;
+      const next = new Set(prev);
+      next.add(activeSection);
+      return next;
+    });
+  }, [activeSection]);
+  const isMounted = (section: typeof activeSection) => activeSection === section || visitedSections.has(section);
+  useEffect(() => {
+    if (!studio.ready) return;
+    let cancelled = false;
+    void fetchModelDeck()
+      .then((snap) => { if (!cancelled) setDeckLoadedCount(snap.budget.loadedCount); })
+      .catch(() => {});
+    void fetchDeveloperServer()
+      .then((srv) => { if (!cancelled) setDeveloperServerPort(srv.running ? srv.port : null); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [studio.ready, text.status.residentModel?.modelId]);
   const video = useVideo(studio.ready, activeSection === "video");
   const videoActivity = useGenerationActivity("video", video.job, studio.resetRevision);
   const audioBusy = ["running", "setting_up", "stopping"].includes(tts.status.status);
@@ -107,9 +157,33 @@ export function App() {
   const clearChatFindRequest = useCallback(() => setChatFindRequest(null), []);
   const [computeFocusRequest, setComputeFocusRequest] = useState(0);
   useEffect(() => { saveLastWorkspace(activeSection); }, [activeSection]);
+  useEffect(() => scheduleIdleRouteWarmup(), []);
+  const textRef = useRef(text);
+  textRef.current = text;
   useEffect(() => {
-    if (modelSetup) saveModelSetup({ ...modelSetup, viewing: activeSection === "models" });
-  }, [activeSection, modelSetup]);
+    const cleanup = window.studio.onQuickChatHandoff?.((draft) => {
+      setActiveSection("text");
+      if (draft?.trim()) {
+        const current = textRef.current;
+        current.updateThread(current.activeThread.id, { draft: draft.trim() });
+      }
+      setChatFocusRequested(true);
+    });
+    return typeof cleanup === "function" ? cleanup : undefined;
+  }, []);
+  const handleDeckChanged = useCallback((snap: { budget: { loadedCount: number } }) => {
+    setDeckLoadedCount(snap.budget.loadedCount);
+  }, []);
+  const handleOpenSplitChat = useCallback((slotAId: string | null, slotBId: string | null) => {
+    textRef.current.openSplitPair(slotAId, slotBId);
+    setActiveSection("text");
+  }, []);
+  const handleServerStatusChange = useCallback((srv: { running: boolean; port: number }) => {
+    setDeveloperServerPort(srv.running ? srv.port : null);
+  }, []);
+  useEffect(() => {
+    if (modelSetup) saveModelSetup({ ...modelSetup, viewing: activeSection === "settings" && settingsTab === "models" });
+  }, [activeSection, modelSetup, settingsTab]);
   const chatFolderIndex = useMemo(() => new Map(text.folders.map((folder) => [folder.id, folder])), [text.folders]);
   const searchingThreads = threadSearch !== null;
   const searchKind = commandPaletteOpen ? undefined : threadSearch?.scope?.kind;
@@ -166,13 +240,18 @@ export function App() {
   }, [sidebarOverlayOpen, closeSidebarOverlay]);
 
   useEffect(() => {
-    if (activeSection !== "preferences" && computeFocusRequest) setComputeFocusRequest(0);
-    if (activeSection === "preferences" && computeFocusRequest) return;
-    if (!["preferences", "storage", "models"].includes(activeSection)) return;
-    document
-      .querySelector<HTMLElement>(".shell-page:not([hidden]) h2")
-      ?.focus();
-  }, [activeSection, computeFocusRequest]);
+    const onGeneral = activeSection === "settings" && settingsTab === "general";
+    if (!onGeneral && computeFocusRequest) setComputeFocusRequest(0);
+    if (onGeneral && computeFocusRequest) return;
+    if (activeSection !== "settings") return;
+    const focusHeading = () =>
+      document.querySelector<HTMLElement>(".settings-tab-panel:not([hidden]) .shell-page h2")?.focus();
+    if (!focusHeading()) {
+      const frame = requestAnimationFrame(() => { focusHeading(); });
+      return () => cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [activeSection, computeFocusRequest, settingsTab]);
 
   const searchThreadsByQuery = useCallback((query: string) => setThreadSearch({ query }), []);
   const openThreadSearch = useCallback(() => setThreadSearch({ query: "" }), []);
@@ -185,9 +264,13 @@ export function App() {
   const openAudioThreadSearch = useCallback(() => {
     setThreadSearch({ query: "", scope: { kind: "Speech", currentId: tts.activeThread.id } });
   }, [tts.activeThread.id]);
-  const openStorage = useCallback(() => setActiveSection("storage"), []);
+  const openSettings = useCallback((tab?: SettingsTab) => {
+    if (tab) setSettingsTab(tab);
+    setActiveSection("settings");
+  }, []);
+  const openStorage = useCallback(() => openSettings("storage"), [openSettings]);
   const openVideo = useCallback(() => setActiveSection("video"), []);
-  const openVideoModels = useCallback(() => { setModelCategory("video"); setActiveSection("models"); }, []);
+  const openVideoModels = useCallback(() => { setModelCategory("video"); openSettings("models"); }, [openSettings]);
   const animateImage = async (image: ImageRecord) => {
     try {
       const response = await fetch(resolveAssetUrl(image.url), { signal: AbortSignal.timeout(5000) });
@@ -199,14 +282,13 @@ export function App() {
       notify(error instanceof Error ? error.message : "The saved image could not be opened.", "error");
     }
   };
-  const openModels = useCallback(() => { setModelCategory("image"); setActiveSection("models"); }, []);
-  const openPreferences = useCallback(
-    () => setActiveSection("preferences"),
-    [],
-  );
+  const openModels = useCallback(() => openSettings("models"), [openSettings]);
+  const openDeck = useCallback(() => openSettings("models"), [openSettings]);
+  const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
+  const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
   const openComputePreferences = () => {
     setComputeFocusRequest((value) => value + 1);
-    setActiveSection("preferences");
+    openSettings("general");
   };
   const [openingImages, startImagesNavigation] = useTransition();
   const openLibrary = useCallback(() => {
@@ -286,8 +368,8 @@ export function App() {
     const hasVisionModel = task === "chat-image" && textModels.some((model) =>
       model.installed && model.supportsTools && model.supportsVision && !textRuntimeIssue(runtime, model));
     setModelCategory(task === "image" || (task === "chat-image" && hasVisionModel) ? "image" : "text");
-    setActiveSection("models");
-  }, [ggufAvailable, ggufUnavailableReason, imageThreadId, runtimeAvailable, runtimeError, textModels, textThreadId]);
+    openSettings("models");
+  }, [ggufAvailable, ggufUnavailableReason, imageThreadId, openSettings, runtimeAvailable, runtimeError, textModels, textThreadId]);
 
   const returnToDraft = (selection?: SetupSelection) => {
     if (!modelSetup) return;
@@ -378,19 +460,22 @@ export function App() {
     const models = (event: Event) => {
       const category = (event as CustomEvent<string>).detail;
       setModelCategory(category === "text" || category === "audio" || category === "video" ? category : "image");
-      setActiveSection("models");
+      openSettings("models");
     };
+    const developer = () => openSettings("developer");
     window.addEventListener("fern-models", models);
+    window.addEventListener("fern-developer", developer);
     window.addEventListener("fern-open-thread", open);
     window.addEventListener("fern-validation", invalid);
     return () => {
       window.removeEventListener("fern-models", models);
+      window.removeEventListener("fern-developer", developer);
       window.removeEventListener("fern-open-thread", open);
       window.removeEventListener("fern-validation", invalid);
     };
-  }, [openThread]);
+  }, [openSettings, openThread]);
   useEffect(() => {
-    if (!inspectorView) return;
+    if (!inspectorView || activeSection !== "create") return;
     const opener = document.activeElement as HTMLElement;
     const timer = setTimeout(
       () =>
@@ -413,13 +498,35 @@ export function App() {
       clearTimeout(timer);
       window.removeEventListener("keydown", escape);
     };
-  }, [inspectorView]);
+  }, [activeSection, inspectorView]);
   useEffect(() => {
     if (studio.notice) {
       notify(studio.notice, "info");
       studio.dismissNotice();
     }
   }, [studio.notice, studio.dismissNotice]);
+
+  // Native OS desktop notification when long Image / Speech / Video renders finish in the background.
+  const prevBusyRef = useRef({ image: false, audio: false, video: false });
+  useEffect(() => {
+    const prev = prevBusyRef.current;
+    const fireDesktopNotice = (title: string, body: string) => {
+      if (!document.hidden || typeof Notification === "undefined") return;
+      if (Notification.permission === "granted") {
+        new Notification(title, { body, silent: false });
+      }
+    };
+    if (prev.image && !studio.running && studio.status?.job.status === "complete") {
+      fireDesktopNotice("Fern — Image ready", "Your local image generation finished.");
+    }
+    if (prev.audio && !audioBusy && tts.status.status === "complete") {
+      fireDesktopNotice("Fern — Speech ready", "Your local Qwen3-TTS audio finished.");
+    }
+    if (prev.video && !video.running && video.job?.status === "complete") {
+      fireDesktopNotice("Fern — Video ready", "Your local video render finished.");
+    }
+    prevBusyRef.current = { image: studio.running, audio: audioBusy, video: video.running };
+  }, [audioBusy, studio.running, studio.status?.job.status, tts.status.status, video.job?.status, video.running]);
 
   useLayoutEffect(() => {
     if (activeSection !== "create" || promptFocusRequest === handledPromptFocusRequest.current) return;
@@ -484,6 +591,118 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeSection, newThread, newAudioThread, newTextThread, openLibrary, openCommands, toggleSidebar, onSidebarNavigate]);
 
+  // Codex / Linear keyboard ergonomics: Ctrl+/ shortcut sheet, G-chords, Ctrl+Shift+C copy latest reply, J/K turn jump.
+  useEffect(() => {
+    let chordAt = 0;
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT");
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing) return;
+      const modalOpen = Boolean(document.querySelector('[aria-modal="true"]'));
+
+      if ((event.metaKey || event.ctrlKey) && event.key === "/" && !event.altKey) {
+        if (modalOpen && !shortcutSheetOpen) return;
+        event.preventDefault();
+        setShortcutSheetOpen((open) => !open);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === "," && !event.altKey && !event.shiftKey) {
+        if (modalOpen) return;
+        event.preventDefault();
+        onSidebarNavigate();
+        openSettings();
+        return;
+      }
+      if (modalOpen) return;
+
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "c" &&
+        activeSection === "text" &&
+        !isEditable(event.target)
+      ) {
+        const lastReply = [...text.activeThread.messages]
+          .reverse()
+          .find((m) => m.role === "assistant" && m.content.trim());
+        if (lastReply) {
+          event.preventDefault();
+          void navigator.clipboard?.writeText(lastReply.content).then(
+            () => notify("Copied latest reply", "info"),
+            () => notify("Could not copy reply.", "error"),
+          );
+        }
+        return;
+      }
+
+      if (event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      const key = event.key.toLowerCase();
+
+      if (key === "?" && event.shiftKey) {
+        event.preventDefault();
+        setShortcutSheetOpen(true);
+        return;
+      }
+
+      const now = performance.now();
+      if (chordAt && now - chordAt <= 700) {
+        chordAt = 0;
+        const routes: Record<string, () => void> = {
+          c: resumeChat,
+          i: focusPrompt,
+          s: () => setActiveSection("tts"),
+          v: openVideo,
+          l: openLibrary,
+          m: openModels,
+          d: openDeck,
+          x: openDeveloper,
+          p: openPreferences,
+        };
+        const go = routes[key];
+        if (go) {
+          event.preventDefault();
+          onSidebarNavigate();
+          go();
+          return;
+        }
+      }
+      if (key === "g" && !event.shiftKey) {
+        chordAt = now;
+        return;
+      }
+
+      if ((key === "j" || key === "k") && activeSection === "text") {
+        const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-message]"));
+        if (!rows.length) return;
+        const viewportMid = window.innerHeight * 0.35;
+        let currentIdx = rows.findIndex((el) => el.getBoundingClientRect().bottom > viewportMid);
+        if (currentIdx === -1) currentIdx = rows.length - 1;
+        const nextIdx = Math.max(0, Math.min(rows.length - 1, currentIdx + (key === "j" ? 1 : -1)));
+        rows[nextIdx]?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeSection,
+    focusPrompt,
+    onSidebarNavigate,
+    openDeck,
+    openDeveloper,
+    openLibrary,
+    openModels,
+    openPreferences,
+    openSettings,
+    openVideo,
+    resumeChat,
+    text.activeThread.messages,
+  ]);
+
   const previewUrl = studio.preview
     ? resolveAssetUrl(studio.preview.url, studio.preview.mtime)
     : null;
@@ -524,6 +743,36 @@ export function App() {
       <ProgressLabel>{text.storageReady ? "Opening chat…" : "Opening chats…"}</ProgressLabel>
     </span>}
   </div> : null;
+  const residentModel = !text.statusError ? text.status.residentModel : undefined;
+  const residentEntry = residentModel
+    ? text.status.models.find((item) => item.id === residentModel.modelId)
+    : undefined;
+  const residentBackend = residentModel
+    ? residentModel.device === "CPU"
+      ? "CPU"
+      : residentModel.backend === "metal"
+        ? "Apple GPU"
+        : residentModel.backend === "vulkan"
+          ? "Intel Vulkan"
+          : residentModel.backend === "openvino"
+            ? "OpenVINO"
+            : "GPU"
+    : undefined;
+  const textIsBusy = !!text.submittingModelLoad || text.status.job.status === "running";
+  const runtimePill = useMemo(() => {
+    if (!residentEntry || !residentModel) return undefined;
+    const totalLoaded = Math.max(deckLoadedCount, 1);
+    return {
+      label: totalLoaded > 1 ? `${residentEntry.name} +${totalLoaded - 1}` : residentEntry.name,
+      detail: totalLoaded > 1 ? `${totalLoaded}/2 slots` : residentBackend,
+      state: textIsBusy ? ("busy" as const) : ("ready" as const),
+      onClick: openDeck,
+    };
+  }, [deckLoadedCount, openDeck, residentBackend, residentEntry, residentModel, textIsBusy]);
+  const toggleComputeDevice = useCallback(() => {
+    compute.updatePreference({ device: compute.device === "GPU" ? "CPU" : "GPU" });
+  }, [compute]);
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">
@@ -536,6 +785,8 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenCommands={openCommands}
+        runtimePill={runtimePill}
+        serverPill={developerServerPort ? { port: developerServerPort, onClick: openDeveloper } : undefined}
       />
 
       <div
@@ -589,9 +840,8 @@ export function App() {
           onOpenLibrary={openLibrary}
           openingImages={openingImages}
           onOpenVideo={openVideo}
-          onOpenModels={openModels}
-          onOpenData={openStorage}
-          onOpenPreferences={openPreferences}
+          onOpenSettings={() => openSettings()}
+          developerServerRunning={developerServerPort !== null}
         />
 
         <main
@@ -601,359 +851,428 @@ export function App() {
         >
           <h1 className="sr-only">Fern workspace</h1>
           <Notifications inChat={activeSection === "text"} />
-          {activeSection === "models" ? <Suspense fallback={<div className="dashboard-loading" role="status">Opening models…</div>}><ModelsView category={modelCategory} onCategoryChange={setModelCategory} text={text} audio={tts} setup={modelSetup} onReturnToDraft={returnToDraft} imageGpuAvailable={imageGpuAvailable} /></Suspense> : null}
-          {activeSection === "storage" ? <Suspense fallback={<div className="dashboard-loading" role="status">Opening storage…</div>}><StorageView
-            active={activeSection === "storage"}
-            running={studio.running || audioBusy || text.busy || text.savingAttachment || video.running}
-            backupReady={text.storageReady && !studio.submitting && !text.attachingDocument && !video.pending}
-            captureBackup={() => ({
-              chats: text.workspaceSnapshot(), images: studio.workspaceSnapshot(),
-              speech: tts.workspace, settings: studio.settings,
-            })}
-            onOpenModels={openModels}
-            onResetLocalData={async () => {
-              await studio.resetLocalData();
-              await text.resetWorkspace();
-              threadSearchSession.clear();
-              tts.resetWorkspace();
-              video.reset();
-              saveModelSetup(null);
-              setModelSetup(null);
-            }}
-          /></Suspense> : null}
-          {activeSection === "preferences" ? <Suspense fallback={<div className="dashboard-loading" role="status">Opening preferences…</div>}><PreferencesView
-            active={activeSection === "preferences"}
-            computeFocusRequest={computeFocusRequest}
-            onReturnToChat={computeFocusRequest ? () => { setComputeFocusRequest(0); resumeChat(); } : undefined}
-            theme={studio.settings.theme}
-            sidebarCollapsed={wideSidebarCollapsed}
-            compactLayout={compactLayout}
-            modelStatus={studio.status?.model ?? null}
-            chatRuntime={{ status: text.status, thread: text.activeThread, loaded: text.statusLoaded, error: text.statusError }}
-            onRefreshChatModels={text.refreshModels}
-            onOpenTextModels={() => openModelSetup("chat")}
-            computeDevice={compute.device}
-            onComputeDeviceChange={(device) => compute.updatePreference({ device, allowCpu: device === "CPU" })}
-            onToggleTheme={() =>
-              studio.updateSettings({
-                theme: studio.settings.theme === "dark" ? "light" : "dark",
-              })
-            }
-            onToggleSidebar={toggleWideSidebar}
-          /></Suspense> : null}
-
-          {activeSection === "models" || activeSection === "preferences" ||
-          activeSection === "storage" ? null : activeSection === "text" ? (
-            <Suspense fallback={chatPlaceholder}>
-              <ChatWorkspace
-                studio={text}
-                storagePlaceholder={chatPlaceholder}
-                backendFailure={studio.backendFailure}
-                backendRestarting={!studio.ready && studio.connecting}
-                onRestartBackend={studio.restartBackend}
-                sidebarCollapsed={sidebarIsCollapsed}
-                onOpenThreadSearch={openChatThreadSearch}
-                onSetupModels={openModelSetup}
-                focusRequested={chatFocusRequested}
-                onFocusRequestHandled={clearChatFocusRequest}
-                findRequest={chatFindRequest}
-                onFindRequestHandled={clearChatFindRequest}
-                imageGpuAvailable={imageGpuAvailable}
-                onOpenImage={openImage}
-                onNewChat={newTextThread}
-                onCreateImage={newThread}
-                onCreateSpeech={newAudioThread}
-                onOpenCompute={openComputePreferences}
-              />
-            </Suspense>
-          ) : activeSection === "video" ? (
-            <Suspense fallback={<div className="dashboard-loading" role="status">Opening video workspace…</div>}>
-              <VideoWorkspace video={video} device={compute.device} busyElsewhere={studio.running || studio.submitting || audioBusy || text.busy}
-                backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
-                openModels={openVideoModels} openCompute={openComputePreferences}
-                activity={<ActivityTerminal jobs={videoActivity} running={video.available && video.running} scrollbackLabel="Video activity scrollback" />} />
-            </Suspense>
-          ) : activeSection === "tts" ? (
-            <Suspense fallback={<div className="dashboard-loading" role="status">Opening audio workspace…</div>}>
-              <Qwen3TtsWorkspace studio={tts} sidebarCollapsed={sidebarIsCollapsed} onOpenThreadSearch={openAudioThreadSearch}
-                activity={<ActivityTerminal jobs={speechActivity} running={audioBusy} scrollbackLabel="Speech activity scrollback" />} />
-            </Suspense>
-          ) : activeSection === "create" ? (
-            <section
-              className={`create-view${inspectorView ? " has-inspector" : ""}`}
-              aria-labelledby="create-heading"
-            >
-              <header className="workspace-header" data-generating={studio.activeThreadRunning || undefined}>
-                <div className="workspace-heading">
-                  <WorkspaceThreadTitle
-                    id="create-heading"
-                    title={studio.activeThread.title}
-                    switchLabel="Open thread"
-                    sidebarCollapsed={sidebarIsCollapsed}
-                    onOpen={openImageThreadSearch}
-                  />
-                  <span
-                    className="workspace-heading-divider"
-                    aria-hidden="true"
-                  >
-                    /
-                  </span>
-                  <span>
-                    {!studio.status ? "Checking models…" : imageSetupNeeded ? "No image model" : studio.status.model.selectedModel === "qwen21-turbo"
-                      ? "Qwen Image 2.1 Turbo"
-                      : studio.status?.model.selectedModel === "flux3-klein"
-                        ? "FLUX.3 Klein · INT4"
-                        : studio.status?.model.selectedModel === "tame-pony-v25-sdxl" || studio.status?.model.selectedModel === "tame-pony-v25-sdxl-int8"
-                          ? studio.status?.model.selectedModel.endsWith("-int8") ? "Tame Pony · SDXL INT8" : "Tame Pony · SDXL"
-                        : studio.status?.model.selectedModel?.startsWith("custom-") || fixedImagePreset(studio.status?.model.selectedModel)
-                          ? studio.status?.installedModels?.find((model) => model.id === studio.status?.model.selectedModel)?.label ?? "Custom image model"
-                        : studio.status?.model.selectedModel
-                        ? `FLUX.2 ${isKleinLoraModel(studio.status.model.selectedModel) ? kleinLoraLabel(studio.status.model.selectedModel) : `Klein ${studio.status.model.selectedModel.toUpperCase()}`}`
-                        : "Flux.2 Klein"}
-                  </span>
-                </div>
-                {studio.activeThreadRunning && <ImageGenerationStatus
-                  logs={studio.status?.job.logs ?? []}
-                  phase={studio.runtimeLoading ? studio.runtimeStatus?.message : undefined}
-                  elapsed={studio.elapsed}
-                  stopping={studio.stopping}
-                  onStop={() => void studio.stopGeneration()}
-                />}
-                <div className="workspace-header-actions">
-                  {studio.preview && !video.running ? <IconButton title="Animate image" aria-label="Animate image"
-                    onClick={() => { if (studio.preview) void animateImage(studio.preview); }}>
-                    <Clapperboard size={15} aria-hidden="true" />
-                  </IconButton> : null}
-                  {studio.running && !studio.activeThreadRunning && studio.status?.job.threadId ? (
-                    <button
-                      type="button"
-                      className="workspace-settings-button"
-                      onClick={() => openThread(studio.status!.job.threadId!)}
-                    >
-                      View rendering thread
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="workspace-settings-button"
-                    aria-label="Image settings"
-                    aria-expanded={inspectorOpen}
-                    aria-controls="generation-inspector"
-                    onClick={() => setInspectorOpen((open) => !open)}
-                  >
-                    <SlidersHorizontal size={15} aria-hidden="true" />
-                    <span>Image settings</span>
-                  </button>
-                </div>
-              </header>
-              <div className="create-layout">
-                <section
-                  className="creation-canvas"
-                  aria-label="Image workspace"
-                >
-                  <OutputWorkspace
-                    key={`outputs-${studio.activeThread.id}-${studio.resetRevision}`}
-                    stateKey={`${studio.activeThread.id}-${studio.resetRevision}`}
-                    onDelete={deleteImage}
-                    onOpenImage={openImage}
-                    mode="create"
-                    onSetupModel={imageSetupNeeded ? () => openModelSetup("image") : undefined}
-                    preview={studio.preview}
-                    images={studio.threadImages}
-                    running={studio.activeThreadRunning}
-                    onSelectPreview={studio.setPreview}
-                    onRemix={remixImage}
-                    onRemixInNewThread={remixInNewThread}
-                    onOpenLightbox={() => {
-                      if (studio.preview)
-                        openImage(studio.preview, studio.threadImages);
-                    }}
-                    onToggleRenderInfo={() =>
-                      setRenderInfoOpen((open) => !open)
-                    }
-                  />
-                  <PromptComposer
-                    onManageModels={() => openModelSetup("image")}
-                    installedModels={studio.status?.installedModels}
-                    onReferenceBusy={setReferenceBusy}
-                    key={`composer-${studio.activeThread.id}`}
-                    busyElsewhere={
-                      (studio.running && !studio.activeThreadRunning) || video.running
-                    }
-                    settings={studio.settings}
-                    referenceImages={studio.referenceImages}
-                    running={studio.activeThreadRunning}
-                    submitting={studio.submitting}
-                    ready={
-                      studio.modelInstalled &&
-                      !studio.connecting &&
-                      !studio.referenceLoading &&
-                      !referenceBusy
-                    }
-                    inspectorOpen={inspectorOpen}
-                    onSettingsChange={(patch) =>
-                      studio.updateSettings(patch, studio.activeThread.id)
-                    }
-                    onReferencesChange={studio.setReferenceImages}
-                    onToggleInspector={() => setInspectorOpen((open) => !open)}
-                    onGenerate={() => void studio.generate()}
-                  />
-                  <ActivityTerminal
-                    jobs={imageActivity}
-                    running={studio.running}
-                    scrollbackLabel="Image activity scrollback"
-                  />
-                </section>
-                <aside
-                  ref={inspectorRef}
-                  id="generation-inspector"
-                  className="generation-inspector"
-                  aria-label={renderInfoOpen ? "Selected image" : "Next image"}
-                  hidden={!inspectorView}
-                  data-view={inspectorView ?? undefined}
-                >
-                  <div className="inspector-heading">
-                    <div
-                      className="inspector-tabs"
-                      role="group"
-                      aria-label="Inspector view"
-                    >
-                      <Button
-                        variant="ghost"
-                        aria-pressed={inspectorOpen}
-                        onClick={() => setInspectorView("settings")}
-                      >
-                        Next image
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        aria-pressed={renderInfoOpen}
-                        disabled={!studio.preview}
-                        onClick={() => setInspectorView("info")}
-                      >
-                        Selected image
-                      </Button>
-                    </div>
-                    <IconButton
-                      aria-label={
-                        renderInfoOpen
-                          ? "Close render info"
-                          : "Close image settings"
-                      }
-                      onClick={() => setInspectorView(null)}
-                    >
-                      <X size={16} />
-                    </IconButton>
-                  </div>
-                  <div hidden={!inspectorOpen}>
-                    <GenerationControls
-                      errors={studio.fieldErrors}
-                      onReferenceBusy={setReferenceBusy}
-                      key={`controls-${studio.activeThread.id}-${studio.resetRevision}`}
-                      settings={studio.settings}
-                      modelStatus={studio.status?.model ?? null}
-                      computeDevice={compute.device}
-                      referenceImage={studio.referenceImage}
-                      referenceCount={studio.referenceImages.length}
-                      referenceLabel={studio.referenceLabel}
-                      onSettingsChange={(patch) =>
-                        studio.updateSettings(patch, studio.activeThread.id)
-                      }
-                      onReferenceChange={(dataUrl, label) => {
-                        attachReference(dataUrl, label);
-                      }}
-                      onClearReference={() => {
-                        studio.setReferenceImage("");
-                        studio.setReferenceLabel(
-                          "No reference image. Text-to-image mode.",
-                        );
-                      }}
-                      onUseOutputAsReference={async () => {
-                        if (!previewUrl || !studio.preview) return;
-                        setReferenceBusy(true);
-                        try {
-                          const response = await fetch(previewUrl);
-                          if (!response.ok)
-                            throw new Error(
-                              "Image unavailable. Retry the preview or choose another reference.",
-                            );
-                          const blob = await response.blob();
-                          const dataUrl = await new Promise<string>(
-                            (resolve, reject) => {
-                              const reader = new FileReader();
-                              reader.onload = () =>
-                                resolve(String(reader.result));
-                              reader.onerror = reject;
-                              reader.readAsDataURL(blob);
-                            },
-                          );
-                          await validateReference(dataUrl);
-                          attachReference(dataUrl, studio.preview.name);
-                        } finally {
-                          setReferenceBusy(false);
+          {isMounted("settings") ? (
+            <div className="workspace-keepalive" hidden={activeSection !== "settings"} aria-hidden={activeSection !== "settings" || undefined}>
+              <SettingsView
+                active={activeSection === "settings"}
+                tab={settingsTab}
+                onTabChange={setSettingsTab}
+                deckLoadedCount={deckLoadedCount || (residentModel ? 1 : 0)}
+                developerServerRunning={developerServerPort !== null}
+                renderGeneral={(tabActive) => (
+                  <ErrorBoundary scope="preferences">
+                    <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening preferences…</div></section>}>
+                      <PreferencesView
+                        active={tabActive}
+                        computeFocusRequest={computeFocusRequest}
+                        onReturnToChat={computeFocusRequest ? () => { setComputeFocusRequest(0); resumeChat(); } : undefined}
+                        theme={studio.settings.theme}
+                        uiFont={uiFont.font}
+                        onUiFontChange={uiFont.updateFont}
+                        sidebarCollapsed={wideSidebarCollapsed}
+                        compactLayout={compactLayout}
+                        modelStatus={studio.status?.model ?? null}
+                        chatRuntime={{ status: text.status, thread: text.activeThread, loaded: text.statusLoaded, error: text.statusError }}
+                        onRefreshChatModels={text.refreshModels}
+                        onOpenTextModels={() => openModelSetup("chat")}
+                        computeDevice={compute.device}
+                        onComputeDeviceChange={(device) => compute.updatePreference({ device, allowCpu: device === "CPU" })}
+                        onToggleTheme={() =>
+                          studio.updateSettings({
+                            theme: studio.settings.theme === "dark" ? "light" : "dark",
+                          })
                         }
-                      }}
-                      canUseOutput={Boolean(studio.preview)}
-                    />
-                  </div>
-                  {renderInfoOpen && studio.preview ? (
-                    <div className="selected-render-details">
-                      <PreviewMetadataHud image={studio.preview} />
-                      {canReuseRenderSettings ? <Button variant="secondary" onClick={reuseRenderSettings}>Use render settings</Button> : null}
-                    </div>
-                  ) : null}
-                </aside>
-              </div>
-            </section>
-          ) : (
-            <section
-              id="library-view"
-              className="library-view"
-              aria-labelledby="library-view-heading"
-            >
-              <PageHeader className="library-view-header" id="library-view-heading" title="Images" actions={
-                <div className="workspace-header-actions">
-                  <Button
-                    variant="ghost"
-                    onClick={() =>
-                      void window.studio
-                        .openOutputsFolder()
-                        .then((error) => {
-                          if (error) throw new Error(error);
-                          notify("Opened output folder.");
-                        })
-                        .catch((error) => notify(String(error), "error"))
-                    }
-                  >
-                    <FolderOpen size={14} aria-hidden="true" /> Open folder
-                  </Button>
-                  {studio.status?.images?.length ? <Button variant="primary"
-                    onClick={newThread}
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    Create image
-                  </Button> : null}
-                </div>
-              } />
-              <OutputWorkspace
-                key={`library-${studio.resetRevision}`}
-                stateKey={`library-${studio.resetRevision}`}
-                onDelete={deleteImage}
-                onOpenImage={openImage}
-                mode="library"
-                onCreateImage={newThread}
-                preview={studio.preview}
-                images={studio.status?.images ?? []}
-                running={studio.running}
-                onSelectPreview={(image) => {
-                  setLightboxImage(image);
-                }}
-                onRemix={remixImage}
-                onRemixInNewThread={remixInNewThread}
-                onOpenLightbox={() => setLightboxImage(studio.preview)}
+                        onToggleSidebar={toggleWideSidebar}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
+                renderModels={(tabActive) => (
+                  <ErrorBoundary scope="models">
+                    <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening models…</div></section>}>
+                      <ModelsView
+                        active={tabActive}
+                        category={modelCategory}
+                        onCategoryChange={setModelCategory}
+                        text={text}
+                        audio={tts}
+                        setup={modelSetup}
+                        onReturnToDraft={returnToDraft}
+                        imageGpuAvailable={imageGpuAvailable}
+                        onDeckChanged={handleDeckChanged}
+                        onOpenSplitChat={handleOpenSplitChat}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
+                renderDeveloper={(tabActive) => (
+                  <ErrorBoundary scope="developer">
+                    <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening developer tools…</div></section>}>
+                      <DeveloperView
+                        active={tabActive}
+                        onServerStatusChange={handleServerStatusChange}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
+                renderStorage={(tabActive) => (
+                  <ErrorBoundary scope="storage">
+                    <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening storage…</div></section>}>
+                      <StorageView
+                        active={tabActive}
+                        running={studio.running || audioBusy || text.busy || text.savingAttachment || video.running}
+                        backupReady={text.storageReady && !studio.submitting && !text.attachingDocument && !video.pending}
+                        captureBackup={() => ({
+                          chats: text.workspaceSnapshot(), images: studio.workspaceSnapshot(),
+                          speech: tts.workspace, settings: studio.settings,
+                        })}
+                        onOpenModels={openModels}
+                        onResetLocalData={async () => {
+                          await studio.resetLocalData();
+                          await text.resetWorkspace();
+                          threadSearchSession.clear();
+                          tts.resetWorkspace();
+                          video.reset();
+                          saveModelSetup(null);
+                          setModelSetup(null);
+                        }}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
               />
-            </section>
-          )}
+            </div>
+          ) : null}
+          {isMounted("text") ? (
+            <div className="workspace-keepalive" hidden={activeSection !== "text"} aria-hidden={activeSection !== "text" || undefined}>
+              <ErrorBoundary scope="text">
+                <Suspense fallback={chatPlaceholder}>
+                  <ChatWorkspace
+                    active={activeSection === "text"}
+                    studio={text}
+                    storagePlaceholder={chatPlaceholder}
+                    backendFailure={studio.backendFailure}
+                    backendRestarting={!studio.ready && studio.connecting}
+                    onRestartBackend={studio.restartBackend}
+                    sidebarCollapsed={sidebarIsCollapsed}
+                    onOpenThreadSearch={openChatThreadSearch}
+                    onSetupModels={openModelSetup}
+                    focusRequested={chatFocusRequested}
+                    onFocusRequestHandled={clearChatFocusRequest}
+                    findRequest={chatFindRequest}
+                    onFindRequestHandled={clearChatFindRequest}
+                    imageGpuAvailable={imageGpuAvailable}
+                    onOpenImage={openImage}
+                    onNewChat={newTextThread}
+                    onOpenDeveloper={openDeveloper}
+                    onCreateImage={newThread}
+                    onCreateSpeech={newAudioThread}
+                    onOpenCompute={openComputePreferences}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          ) : null}
+          {activeSection === "video" ? (
+            <ErrorBoundary scope="video">
+              <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening video workspace…</div></section>}>
+                <VideoWorkspace active video={video} device={compute.device} busyElsewhere={studio.running || studio.submitting || audioBusy || text.busy}
+                  backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
+                  openModels={openVideoModels} openCompute={openComputePreferences}
+                  activity={<ActivityTerminal jobs={videoActivity} running={video.available && video.running} scrollbackLabel="Video activity scrollback" />} />
+              </Suspense>
+            </ErrorBoundary>
+          ) : null}
+          {activeSection === "tts" ? (
+            <ErrorBoundary scope="tts">
+              <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening audio workspace…</div></section>}>
+                <Qwen3TtsWorkspace studio={tts} sidebarCollapsed={sidebarIsCollapsed} onOpenThreadSearch={openAudioThreadSearch}
+                  activity={<ActivityTerminal jobs={speechActivity} running={audioBusy} scrollbackLabel="Speech activity scrollback" />} />
+              </Suspense>
+            </ErrorBoundary>
+          ) : null}
+          {activeSection === "create" ? (
+            <ErrorBoundary scope="create">
+              <section
+                className={`create-view${inspectorView ? " has-inspector" : ""}`}
+                aria-labelledby="create-heading"
+              >
+                  <header className="workspace-header" data-generating={studio.activeThreadRunning || undefined}>
+                    <div className="workspace-heading">
+                      <WorkspaceThreadTitle
+                        id="create-heading"
+                        title={studio.activeThread.title}
+                        switchLabel="Open thread"
+                        sidebarCollapsed={sidebarIsCollapsed}
+                        onOpen={openImageThreadSearch}
+                      />
+                      <span
+                        className="workspace-heading-divider"
+                        aria-hidden="true"
+                      >
+                        /
+                      </span>
+                      <span>
+                        {!studio.status ? "Checking models…" : imageSetupNeeded ? "No image model" : studio.status.model.selectedModel === "qwen21-turbo"
+                          ? "Qwen Image 2.1 Turbo"
+                          : studio.status?.model.selectedModel === "flux3-klein"
+                            ? "FLUX.3 Klein · INT4"
+                            : studio.status?.model.selectedModel === "tame-pony-v25-sdxl" || studio.status?.model.selectedModel === "tame-pony-v25-sdxl-int8"
+                              ? studio.status?.model.selectedModel.endsWith("-int8") ? "Tame Pony · SDXL INT8" : "Tame Pony · SDXL"
+                            : studio.status?.model.selectedModel?.startsWith("custom-") || fixedImagePreset(studio.status?.model.selectedModel)
+                              ? studio.status?.installedModels?.find((model) => model.id === studio.status?.model.selectedModel)?.label ?? "Custom image model"
+                            : studio.status?.model.selectedModel
+                            ? `FLUX.2 ${isKleinLoraModel(studio.status.model.selectedModel) ? kleinLoraLabel(studio.status.model.selectedModel) : `Klein ${studio.status.model.selectedModel.toUpperCase()}`}`
+                            : "Flux.2 Klein"}
+                      </span>
+                    </div>
+                    {studio.activeThreadRunning && <ImageGenerationStatus
+                      logs={studio.status?.job.logs ?? []}
+                      phase={studio.runtimeLoading ? studio.runtimeStatus?.message : undefined}
+                      elapsed={studio.elapsed}
+                      stopping={studio.stopping}
+                      onStop={() => void studio.stopGeneration()}
+                    />}
+                    <div className="workspace-header-actions">
+                      {studio.preview && !video.running ? <IconButton title="Animate image" aria-label="Animate image"
+                        onClick={() => { if (studio.preview) void animateImage(studio.preview); }}>
+                        <Clapperboard size={16} aria-hidden="true" />
+                      </IconButton> : null}
+                      {studio.running && !studio.activeThreadRunning && studio.status?.job.threadId ? (
+                        <Button
+                          variant="secondary"
+                          className="workspace-settings-button"
+                          onClick={() => openThread(studio.status!.job.threadId!)}
+                        >
+                          View rendering thread
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="secondary"
+                        className="workspace-settings-button"
+                        aria-label="Image settings"
+                        aria-expanded={inspectorOpen}
+                        aria-controls="generation-inspector"
+                        onClick={() => setInspectorOpen((open) => !open)}
+                      >
+                        <SlidersHorizontal size={16} aria-hidden="true" />
+                        <span>Image settings</span>
+                      </Button>
+                    </div>
+                  </header>
+                  <div className="create-layout">
+                    <section
+                      className="creation-canvas"
+                      aria-label="Image workspace"
+                    >
+                      <OutputWorkspace
+                        key={`outputs-${studio.activeThread.id}-${studio.resetRevision}`}
+                        stateKey={`${studio.activeThread.id}-${studio.resetRevision}`}
+                        onDelete={deleteImage}
+                        onOpenImage={openImage}
+                        mode="create"
+                        onSetupModel={imageSetupNeeded ? () => openModelSetup("image") : undefined}
+                        preview={studio.preview}
+                        referenceImage={studio.referenceImage || undefined}
+                        images={studio.threadImages}
+                        running={studio.activeThreadRunning}
+                        onSelectPreview={studio.setPreview}
+                        onRemix={remixImage}
+                        onRemixInNewThread={remixInNewThread}
+                        onOpenLightbox={() => {
+                          if (studio.preview)
+                            openImage(studio.preview, studio.threadImages);
+                        }}
+                        onToggleRenderInfo={() =>
+                          setRenderInfoOpen((open) => !open)
+                        }
+                      />
+                      <PromptComposer
+                        onManageModels={() => openModelSetup("image")}
+                        installedModels={studio.status?.installedModels}
+                        onReferenceBusy={setReferenceBusy}
+                        key={`composer-${studio.activeThread.id}`}
+                        busyElsewhere={
+                          (studio.running && !studio.activeThreadRunning) || video.running
+                        }
+                        settings={studio.settings}
+                        referenceImages={studio.referenceImages}
+                        running={studio.activeThreadRunning}
+                        submitting={studio.submitting}
+                        ready={
+                          studio.modelInstalled &&
+                          !studio.connecting &&
+                          !studio.referenceLoading &&
+                          !referenceBusy
+                        }
+                        inspectorOpen={inspectorOpen}
+                        onSettingsChange={(patch) =>
+                          studio.updateSettings(patch, studio.activeThread.id)
+                        }
+                        onReferencesChange={studio.setReferenceImages}
+                        onToggleInspector={() => setInspectorOpen((open) => !open)}
+                        onGenerate={() => void studio.generate()}
+                      />
+                      <ActivityTerminal
+                        jobs={imageActivity}
+                        running={studio.running}
+                        scrollbackLabel="Image activity scrollback"
+                      />
+                    </section>
+                    <aside
+                      ref={inspectorRef}
+                      id="generation-inspector"
+                      className="generation-inspector"
+                      aria-label={renderInfoOpen ? "Selected image" : "Next image"}
+                      hidden={!inspectorView}
+                      data-view={inspectorView ?? undefined}
+                    >
+                      <div className="inspector-heading">
+                        <div
+                          className="inspector-tabs"
+                          role="group"
+                          aria-label="Inspector view"
+                        >
+                          <Button
+                            variant="ghost"
+                            aria-pressed={inspectorOpen}
+                            onClick={() => setInspectorView("settings")}
+                          >
+                            Next image
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            aria-pressed={renderInfoOpen}
+                            disabled={!studio.preview}
+                            onClick={() => setInspectorView("info")}
+                          >
+                            Selected image
+                          </Button>
+                        </div>
+                        <IconButton
+                          aria-label={
+                            renderInfoOpen
+                              ? "Close render info"
+                              : "Close image settings"
+                          }
+                          onClick={() => setInspectorView(null)}
+                        >
+                          <X size={16} />
+                        </IconButton>
+                      </div>
+                      <div hidden={!inspectorOpen}>
+                        <GenerationControls
+                          errors={studio.fieldErrors}
+                          onReferenceBusy={setReferenceBusy}
+                          key={`controls-${studio.activeThread.id}-${studio.resetRevision}`}
+                          settings={studio.settings}
+                          modelStatus={studio.status?.model ?? null}
+                          computeDevice={compute.device}
+                          referenceImage={studio.referenceImage}
+                          referenceCount={studio.referenceImages.length}
+                          referenceLabel={studio.referenceLabel}
+                          onSettingsChange={(patch) =>
+                            studio.updateSettings(patch, studio.activeThread.id)
+                          }
+                          onReferenceChange={(dataUrl, label) => {
+                            attachReference(dataUrl, label);
+                          }}
+                          onClearReference={() => {
+                            studio.setReferenceImage("");
+                            studio.setReferenceLabel(
+                              "No reference image. Text-to-image mode.",
+                            );
+                          }}
+                          onUseOutputAsReference={async () => {
+                            if (!previewUrl || !studio.preview) return;
+                            setReferenceBusy(true);
+                            try {
+                              const response = await fetch(previewUrl);
+                              if (!response.ok)
+                                throw new Error(
+                                  "Image unavailable. Retry the preview or choose another reference.",
+                                );
+                              const blob = await response.blob();
+                              const dataUrl = await new Promise<string>(
+                                (resolve, reject) => {
+                                  const reader = new FileReader();
+                                  reader.onload = () =>
+                                    resolve(String(reader.result));
+                                  reader.onerror = reject;
+                                  reader.readAsDataURL(blob);
+                                },
+                              );
+                              await validateReference(dataUrl);
+                              attachReference(dataUrl, studio.preview.name);
+                            } finally {
+                              setReferenceBusy(false);
+                            }
+                          }}
+                          canUseOutput={Boolean(studio.preview)}
+                        />
+                      </div>
+                      {renderInfoOpen && studio.preview ? (
+                        <div className="selected-render-details">
+                          <PreviewMetadataHud image={studio.preview} />
+                          {canReuseRenderSettings ? <Button variant="secondary" onClick={reuseRenderSettings}>Use render settings</Button> : null}
+                        </div>
+                      ) : null}
+                    </aside>
+                  </div>
+                </section>
+              </ErrorBoundary>
+          ) : null}
+          {activeSection === "library" ? (
+            <ErrorBoundary scope="library">
+              <section
+                id="library-view"
+                className="library-view"
+                aria-labelledby="library-view-heading"
+              >
+                <PageHeader className="library-view-header" id="library-view-heading" title="Images" actions={
+                  <div className="workspace-header-actions">
+                    <Button
+                      variant="ghost"
+                      onClick={() =>
+                        void window.studio
+                          .openOutputsFolder()
+                          .then((error) => {
+                            if (error) throw new Error(error);
+                            notify("Opened output folder.");
+                          })
+                          .catch((error) => notify(String(error), "error"))
+                      }
+                    >
+                      <FolderOpen size={14} aria-hidden="true" /> Open folder
+                    </Button>
+                    {studio.status?.images?.length ? <Button variant="primary"
+                      onClick={newThread}
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      Create image
+                    </Button> : null}
+                  </div>
+                } />
+                <OutputWorkspace
+                  key={`library-${studio.resetRevision}`}
+                  stateKey={`library-${studio.resetRevision}`}
+                  onDelete={deleteImage}
+                  onOpenImage={openImage}
+                  mode="library"
+                  onCreateImage={newThread}
+                  preview={studio.preview}
+                  images={studio.status?.images ?? []}
+                  running={studio.running}
+                  onSelectPreview={(image) => {
+                    setLightboxImage(image);
+                  }}
+                  onRemix={remixImage}
+                  onRemixInNewThread={remixInNewThread}
+                  onOpenLightbox={() => setLightboxImage(studio.preview)}
+                />
+              </section>
+            </ErrorBoundary>
+          ) : null}
 
           {studio.error && activeSection !== "tts" && activeSection !== "text" && activeSection !== "video" && !startupDialogOpen && (
             <div className="dashboard-error" role="alert">
@@ -971,7 +1290,7 @@ export function App() {
                 </Button>
               ) : null}
               <IconButton onClick={studio.dismissError} aria-label="Dismiss error">
-                ×
+                <X size={14} aria-hidden="true" />
               </IconButton>
             </div>
           )}
@@ -1015,52 +1334,56 @@ export function App() {
         }}
         onClose={() => setThreadSearch(null)}
       /> : null}
-      {runtimeDismissed && !studio.running && (connectionError || showImageRuntimeStatus) ? (
-        <div className="runtime-banner" role="status">
-          <span>
-            {connectionStatus ?? (studio.status?.model.checking
-              ? studio.status.model.runtimeNote
-              : studio.runtimeStatus?.message ?? "Generation is unavailable.")}
-          </span>
-          <button type="button" onClick={() => setRuntimeDismissed(false)}>
-            {connectionError || connectionPending ? "Connection details" : "Generation status"}
-          </button>
-        </div>
-      ) : null}
-      {studio.running && activeSection !== "create" ? (
-        <div className="runtime-banner">
-          <span>
-            {studio.runtimeLoading
-              ? "Loading model for generation"
-              : "Rendering in another view"}
-          </span>
-          <button
-            type="button"
-            disabled={studio.stopping}
-            onClick={() => void studio.stopGeneration()}
-          >
-            Stop generation
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (studio.status?.job.threadId)
-                openThread(studio.status.job.threadId);
-            }}
-          >
-            View thread
-          </button>
-        </div>
-      ) : null}
-      {modelSetup && activeSection !== "models" && !studio.running && !text.busy &&
-        (modelSetup.task === "image"
-          ? activeSection !== "create" || studio.activeThread.id !== modelSetup.threadId
-          : activeSection !== "text" || text.activeThread.id !== modelSetup.threadId) ? (
-        <div className="runtime-banner model-setup-return">
-          <span>Model setup</span>
-          <button type="button" onClick={() => returnToDraft()}>Return to draft</button>
-        </div>
-      ) : null}
+      <div className="runtime-banner-stack">
+        {runtimeDismissed && !studio.running && (connectionError || showImageRuntimeStatus) ? (
+          <div className="runtime-banner" role="status">
+            <span>
+              {connectionStatus ?? (studio.status?.model.checking
+                ? studio.status.model.runtimeNote
+                : studio.runtimeStatus?.message ?? "Generation is unavailable.")}
+            </span>
+            <Button variant="secondary" className="ui-button--sm" onClick={() => setRuntimeDismissed(false)}>
+              {connectionError || connectionPending ? "Connection details" : "Generation status"}
+            </Button>
+          </div>
+        ) : null}
+        {studio.running && activeSection !== "create" ? (
+          <div className="runtime-banner">
+            <span>
+              {studio.runtimeLoading
+                ? "Loading model for generation"
+                : "Rendering in another view"}
+            </span>
+            <Button
+              variant="secondary"
+              className="ui-button--sm"
+              disabled={studio.stopping}
+              onClick={() => void studio.stopGeneration()}
+            >
+              Stop generation
+            </Button>
+            <Button
+              variant="secondary"
+              className="ui-button--sm"
+              onClick={() => {
+                if (studio.status?.job.threadId)
+                  openThread(studio.status.job.threadId);
+              }}
+            >
+              View thread
+            </Button>
+          </div>
+        ) : null}
+        {modelSetup && !(activeSection === "settings" && settingsTab === "models") && !studio.running && !text.busy &&
+          (modelSetup.task === "image"
+            ? activeSection !== "create" || studio.activeThread.id !== modelSetup.threadId
+            : activeSection !== "text" || text.activeThread.id !== modelSetup.threadId) ? (
+          <div className="runtime-banner model-setup-return">
+            <span>Model setup</span>
+            <Button variant="secondary" className="ui-button--sm" onClick={() => returnToDraft()}>Return to draft</Button>
+          </div>
+        ) : null}
+      </div>
       {commandPaletteOpen && <CommandPalette
         threads={searchableThreads}
         onOpenThread={openThread}
@@ -1082,6 +1405,8 @@ export function App() {
         onExportChat={activeSection === "text" && text.activeThread.messages.length
           ? (destination) => void text.exportTranscript(text.activeThread.id, destination) : undefined}
         onOpenLibrary={openLibrary}
+        onOpenDeck={openDeck}
+        onOpenDeveloper={openDeveloper}
         onOpenData={openStorage}
         onOpenPreferences={openPreferences}
         onToggleTheme={toggleTheme}
@@ -1089,7 +1414,15 @@ export function App() {
         onStop={() => void studio.stopGeneration()}
         onStopAudio={() => void tts.stopJob()}
         onStopText={() => void text.stop(text.submittingModelLoad?.threadId ?? text.status.job.threadId ?? text.activeThread.id)}
+        residentModelName={residentEntry?.name}
+        onUnloadTextModel={text.status.supportsModelUnload && residentModel ? () => void text.unloadModel(residentModel.modelId) : undefined}
+        computeDevice={compute.device}
+        onToggleComputeDevice={toggleComputeDevice}
+        uiFont={uiFont.font}
+        onToggleFont={() => uiFont.updateFont(uiFont.font === "geist" ? "inter" : "geist")}
+        onOpenShortcuts={() => setShortcutSheetOpen(true)}
       />}
+      <ShortcutSheet open={shortcutSheetOpen} onClose={() => setShortcutSheetOpen(false)} />
     </div>
   );
 }

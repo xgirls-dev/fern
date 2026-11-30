@@ -8,7 +8,10 @@ import shutil
 from pathlib import Path
 
 ALLOWED_BACKEND = {
-    'api_server.py', 'windows_service_job.py', 'media_http.py', 'model_catalog.py', 'model_catalog.json',
+    'api_server.py', 'api_routes_dev.py', 'api_routes_ext.py', 'api_routes_media.py',
+    'arena_runner.py', 'mcp_agent_loop.py', 'memory_budget.py', 'project_workspace.py',
+    'stt_runtime.py', 'web_grounding.py',
+    'windows_service_job.py', 'media_http.py', 'model_catalog.py', 'model_catalog.json',
     'model_manager.py', 'model_capabilities.py', 'device_adapters.py',
     'flux2_klein_pipeline.py', 'flux2_klein_lora.py', 'flux2_klein_text_encoder.py', 'lora_download.py', 'flux3_klein_model_catalog.json',
     'flux3_klein_pipeline.py', 'flux3_klein_runtime.py',
@@ -24,6 +27,7 @@ ALLOWED_BACKEND = {
     'tts_model_download.py', 'tts_model_catalog.json', 'requirements-qwen3-tts-runtime.txt',
     'text_generation_worker.py', 'text_generation_process.py', 'text_model_registry.py', 'text_runtime_errors.py',
     'text_model_download.py', 'text_model_catalog.json', 'gguf_metadata.py', 'gguf_runtime.py', 'chat_image_tools.py', 'chat_context.py', 'chat_documents.py',
+    'hardware_inventory.py', 'model_deck.py', 'local_ai_server.py', 'local_embeddings.py', 'mlx_runtime.py', 'hf_model_hub.py', 'mcp_hub.py', 'fern_mcp_server.py', 'fern_cli.py',
     'requirements-qwen21-turbo-export.txt', 'requirements-qwen21-turbo-overlay.txt',
     'install-qwen3-tts.ps1', 'gallery_store.py', 'generation_worker.py',
     'storage_manager.py', 'bootstrap_install.py', 'workspace_backup.py',
@@ -54,8 +58,30 @@ def stage_backend() -> Path:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, destination)
     shutil.copy2(root / 'LICENSE', licenses / 'fern.txt')
-    for name in ('react', 'react-dom', 'scheduler', 'lucide-react', 'remend', 'highlight.js'):
+    for name in ('react', 'react-dom', 'scheduler', 'remend', 'highlight.js'):
         shutil.copy2(root / 'node_modules' / name / 'LICENSE', licenses / f'{name}.txt')
+    for pkg, out_name in (
+        ('@phosphor-icons/react', 'phosphor-icons.txt'),
+        ('@fontsource-variable/inter', 'inter-font.txt'),
+        ('@fontsource-variable/geist', 'geist-font.txt'),
+        ('@fontsource-variable/geist-mono', 'geist-mono-font.txt'),
+        ('mermaid', 'mermaid.txt'),
+        ('katex', 'katex.txt'),
+        ('@base-ui/react', 'base-ui-react.txt'),
+        ('electron-updater', 'electron-updater.txt'),
+        ('unified', 'unified.txt'),
+        ('remark-parse', 'remark-parse.txt'),
+        ('remark-rehype', 'remark-rehype.txt'),
+        ('remark-gfm', 'remark-gfm.txt'),
+        ('remark-math', 'remark-math.txt'),
+        ('rehype-katex', 'rehype-katex.txt'),
+        ('rehype-stringify', 'rehype-stringify.txt'),
+    ):
+        for candidate in ('LICENSE', 'LICENSE.md', 'LICENSE.txt', 'license', 'license.md'):
+            license_file = root / 'node_modules' / pkg / candidate
+            if license_file.is_file():
+                shutil.copy2(license_file, licenses / out_name)
+                break
     for name in ('lowlight', 'devlop'):
         shutil.copy2(root / 'node_modules' / name / 'license', licenses / f'{name}.txt')
     return backend

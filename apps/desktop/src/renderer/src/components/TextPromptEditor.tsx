@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect } from "react";
-import Send from "lucide-react/dist/esm/icons/arrow-up.mjs";
+import { ArrowUpIcon as Send } from "@phosphor-icons/react/dist/csr/ArrowUp";
 import { Button, Textarea } from "./ui/controls";
 import { isComposingKey } from "../lib/keyboard";
 import { useTextDraftField } from "../hooks/useTextDraftField";
@@ -73,7 +73,7 @@ export function TextPromptEditor({ draftKey, content, original, replaceLatest, f
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>
         <Button variant="secondary" disabled={!canApply} onClick={() => onApply(false)}>Open branch draft</Button>
         {onResend && <Button variant="secondary" disabled={!canSend} onClick={onResend} aria-describedby={resendScopeId}>Resend here</Button>}
-        <Button type="submit" variant="primary" disabled={!canSend} aria-describedby={sendUnavailable ? statusId : undefined}><Send size={15} aria-hidden="true" />{sendLabel}</Button>
+        <Button type="submit" variant="primary" disabled={!canSend} aria-describedby={sendUnavailable ? statusId : undefined}><Send size={16} aria-hidden="true" />{sendLabel}</Button>
       </div>
       {sendUnavailable && <span id={statusId} className="text-prompt-editor-status" role="status">{sendUnavailable}</span>}
       {!sendUnavailable && replaceLatest && <span className="text-prompt-editor-status">The previous prompt and reply stay in Prompt versions.</span>}

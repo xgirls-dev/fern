@@ -101,7 +101,7 @@ const studioApi: StudioApi = {
     ipcRenderer.on("studio:window-maximized-changed", handler);
     void ipcRenderer.invoke("studio:window-is-maximized").then((maximized: boolean) => {
       if (!receivedUpdate) listener(maximized);
-    });
+    }).catch(() => {});
     return () => {
       receivedUpdate = true;
       ipcRenderer.off("studio:window-maximized-changed", handler);
@@ -110,7 +110,6 @@ const studioApi: StudioApi = {
   closeWindow: () => ipcRenderer.invoke("studio:window-close"),
 
   openOutputsFolder: () => ipcRenderer.invoke("studio:open-outputs-folder"),
-  openPath: (filePath) => ipcRenderer.invoke("studio:open-path", filePath),
   openOutputImage: (imageName) =>
     ipcRenderer.invoke("studio:open-output-image", imageName),
   deleteOutputImage: (imageName) =>
@@ -124,8 +123,6 @@ const studioApi: StudioApi = {
   saveOutputVideo: (name) => ipcRenderer.invoke("studio:save-output-video", name),
   saveOutputAudio: (audioName) =>
     ipcRenderer.invoke("studio:save-output-audio", audioName),
-  showImageInFolder: (filePath) =>
-    ipcRenderer.invoke("studio:show-image-in-folder", filePath),
   pickReferenceImage: () => ipcRenderer.invoke("studio:pick-reference-image"),
   pickLoraFiles: () => ipcRenderer.invoke("studio:pick-lora-files"),
   pickTextModelFolder: () => ipcRenderer.invoke("studio:pick-text-model-folder"),
@@ -148,6 +145,24 @@ const studioApi: StudioApi = {
   finishWorkspaceSeed: () => ipcRenderer.invoke("studio:finish-workspace-seed"),
   returnFromFailedRestore: () => ipcRenderer.invoke("studio:return-from-failed-restore"),
   clearWebCache: () => ipcRenderer.invoke("studio:clear-web-cache"),
+  toggleQuickChat: () => ipcRenderer.invoke("studio:quick-chat-toggle"),
+  hideQuickChat: () => ipcRenderer.invoke("studio:quick-chat-hide"),
+  openQuickChatInMain: (draft) => ipcRenderer.invoke("studio:quick-chat-open-main", draft),
+  onQuickChatHandoff: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, draft?: string) => listener(draft);
+    ipcRenderer.on("studio:quick-chat-handoff", handler);
+    return () => ipcRenderer.off("studio:quick-chat-handoff", handler);
+  },
+  getTrayPreference: () => ipcRenderer.invoke("studio:get-tray-pref"),
+  setTrayPreference: (enabled) => ipcRenderer.invoke("studio:set-tray-pref", enabled),
+  checkForUpdates: () => ipcRenderer.invoke("studio:check-updates"),
+  installUpdate: () => ipcRenderer.invoke("studio:install-update"),
+  getUpdateState: () => ipcRenderer.invoke("studio:get-update-state"),
+  onUpdateStatus: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: import("./types").AppUpdateState) => listener(state);
+    ipcRenderer.on("studio:update-status", handler);
+    return () => ipcRenderer.off("studio:update-status", handler);
+  },
 };
 
 contextBridge.exposeInMainWorld("studio", studioApi);

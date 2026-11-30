@@ -1,7 +1,9 @@
-import Database from "lucide-react/dist/esm/icons/database.mjs";
-import HardDrive from "lucide-react/dist/esm/icons/hard-drive.mjs";
-import ShieldCheck from "lucide-react/dist/esm/icons/shield-check.mjs";
-import Trash2 from "lucide-react/dist/esm/icons/trash-2.mjs";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
+import { DatabaseIcon as Database } from "@phosphor-icons/react/dist/csr/Database";
+import { HardDriveIcon as HardDrive } from "@phosphor-icons/react/dist/csr/HardDrive";
+import { ShieldCheckIcon as ShieldCheck } from "@phosphor-icons/react/dist/csr/ShieldCheck";
+import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { clearGenerationCache, fetchStorageStatus } from "../lib/api";
 import { notify } from "../lib/notifications";
@@ -9,7 +11,7 @@ import { saveWorkspaceBackup, type WorkspaceBackupSnapshot } from "../lib/worksp
 import type { WorkspaceBackupPreview, WorkspaceList } from "../../../preload/types";
 import type { StorageStatus } from "../lib/types";
 import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
-import { Button, PageHeader } from "./ui/controls";
+import { Button, PageHeader, Select } from "./ui/controls";
 
 interface StorageViewProps {
   active: boolean;
@@ -79,7 +81,12 @@ export function StorageView({
     setError(null);
     try {
       const [status, bytes] = await Promise.all([fetchStorageStatus(), estimateWorkspaceBytes()]);
-      setStorage(status);
+      if (!status || !status.disk || !status.cache || !status.models || !status.outputs) {
+        setStorage(null);
+        setError("Local storage telemetry is temporarily unavailable. Retry once the local service finishes connecting.");
+      } else {
+        setStorage(status);
+      }
       setWorkspaceBytes(bytes);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not read local storage usage.");
@@ -89,7 +96,10 @@ export function StorageView({
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setConfirmingReset(false);
+      return;
+    }
     setConfirmingReset(false);
     void refreshStorage();
     let current = true;
@@ -102,11 +112,11 @@ export function StorageView({
   }, [active, refreshStorage]);
 
   useLayoutEffect(() => {
-    if (confirmingReset) resetConfirmation.current?.scrollIntoView({ block: "nearest" });
-  }, [confirmingReset]);
+    if (active && confirmingReset) resetConfirmation.current?.scrollIntoView({ block: "nearest" });
+  }, [active, confirmingReset]);
 
   useEffect(() => {
-    if (!confirmingReset || action) return;
+    if (!active || !confirmingReset || action) return;
     const dismiss = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
@@ -116,7 +126,7 @@ export function StorageView({
     };
     window.addEventListener("keydown", dismiss, true);
     return () => window.removeEventListener("keydown", dismiss, true);
-  }, [confirmingReset, action]);
+  }, [active, confirmingReset, action]);
 
   const workspaceError = (cause: unknown, fallback: string) => {
     const message = cause instanceof Error ? cause.message.replace(/^Error invoking remote method '[^']+': Error: /, "") : "";
@@ -192,7 +202,7 @@ export function StorageView({
     requestAnimationFrame(() => resetTrigger.current?.focus());
   };
 
-  const diskUsedPercent = storage && storage.disk.totalBytes > 0
+  const diskUsedPercent = storage?.disk && storage.disk.totalBytes > 0
     ? Math.max(
         0,
         Math.min(
@@ -211,7 +221,7 @@ export function StorageView({
 
         <div className="shell-page-body storage-body">
         {loading && !storage ? (
-          <div className="data-dialog-loading" aria-live="polite">
+          <div className="data-dialog-loading" aria-live="polite" style={{ minHeight: 380 }}>
             <span className="spinner" aria-hidden="true" />
             <span>Calculating local storage…</span>
           </div>
@@ -268,9 +278,12 @@ export function StorageView({
                   <small>{storage.images.fileCount} PNG files</small>
                 </div>
               </article>
+              {storage.video ? <article className="storage-card">
+                <span className="storage-icon"><Clapperboard size={16} aria-hidden="true" /></span>
+                <div><span>Video clips</span><strong>{formatBytes(storage.video.bytes)}</strong><small>{storage.video.fileCount} WebM files</small></div>
+              </article> : null}
               <article className="storage-card">
-                <span className="storage-icon"><HardDrive size={16} aria-hidden="true" /></span>
-                {storage.video ? <div><span>Video clips</span><strong>{formatBytes(storage.video.bytes)}</strong><small>{storage.video.fileCount} WebM files</small></div> : null}
+                <span className="storage-icon"><AudioLines size={16} aria-hidden="true" /></span>
                 <div><span>Audio takes</span><strong>{formatBytes(storage.audio.bytes)}</strong><small>{storage.audio.fileCount} WAV files</small></div>
               </article>
               <article className="storage-card" aria-labelledby="workspace-storage-label">
@@ -328,10 +341,9 @@ export function StorageView({
             <p>Open another workspace with its own conversations, media, and model setup.</p>
           </div>
           <div className="confirm-actions">
-            <select className="ui-field storage-workspace-select" aria-label="Workspace to open" value={selectedWorkspace}
-              disabled={running || Boolean(action)} onChange={(event) => setSelectedWorkspace(event.target.value)}>
-              {workspaces.items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            </select>
+            <Select className="storage-workspace-select" aria-label="Workspace to open" value={selectedWorkspace}
+              disabled={running || Boolean(action)} onChange={setSelectedWorkspace}
+              options={workspaces.items.map(({ id, name }) => ({ value: id, label: name }))} />
             <Button variant="secondary" disabled={running || Boolean(action) || workspaces.active === selectedWorkspace}
               onClick={() => void openWorkspace()}>{action === "switch" ? "Opening…" : "Open Workspace"}</Button>
           </div>
@@ -389,7 +401,7 @@ export function StorageView({
             <div className="confirm-actions">
               <Button variant="secondary" autoFocus disabled={Boolean(action)} onClick={cancelReset}>Cancel</Button>
               <Button variant="danger" disabled={running || loading || Boolean(action)} onClick={() => void resetData()}>
-                <Trash2 size={13} aria-hidden="true" />
+                <Trash2 size={14} aria-hidden="true" />
                 {action === "reset" ? "Deleting…" : "Delete local data"}
               </Button>
             </div>

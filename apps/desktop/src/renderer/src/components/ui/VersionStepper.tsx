@@ -1,5 +1,5 @@
-import ChevronLeft from "lucide-react/dist/esm/icons/chevron-left.mjs";
-import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
+import { CaretLeftIcon as ChevronLeft } from "@phosphor-icons/react/dist/csr/CaretLeft";
+import { CaretRightIcon as ChevronRight } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { TooltipIconButton } from "./Tooltip";
 
 export function VersionStepper({ label, previousLabel, nextLabel, index, count, disabled, onChange }: {

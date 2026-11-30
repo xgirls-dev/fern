@@ -27,18 +27,19 @@ try {
     return response?.status;
   }, { timeout: 60_000 }).toBe(200);
 
-  const text = await (await fetch(base + "/api/text/status")).json();
+  const text = await page.evaluate(async (url) => (await fetch(url)).json(), base + "/api/text/status");
   assert.equal(text.ggufAvailable, true);
   assert.equal(text.defaultModelId, "gemma-4-e4b-gguf");
   const recommended = new Map(text.recommendedModels.map((model) => [model.id, model]));
   assert.equal(recommended.get(text.defaultModelId)?.format, "gguf");
   assert.deepEqual(recommended.get("qwen2.5-0.5b-instruct-gguf")?.recommendedDevices, ["CPU"]);
   assert(text.recommendedModels.every((model) => model.format === "gguf"));
-  const { models } = await (await fetch(base + "/api/models")).json();
+  const { models } = await page.evaluate(async (url) => (await fetch(url)).json(), base + "/api/models");
   assert.deepEqual(models.map((model) => model.id), ["klein-4b-mlx"]);
 
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Models", exact: true }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
   const klein = page.getByRole("heading", { name: "Klein 4B · MLX", exact: true });
   await expect(klein).toBeVisible();
   await page.getByRole("button", { name: "Text", exact: true }).click();

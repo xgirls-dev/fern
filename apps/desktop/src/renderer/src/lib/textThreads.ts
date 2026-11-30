@@ -50,6 +50,25 @@ function isGeneratedChatImage(value: unknown): value is GeneratedChatImage {
     && typeof image.modelLabel === "string" && typeof image.prompt === "string";
 }
 
+export interface ChatWebSource {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export interface ChatToolCallEvent {
+  id: string;
+  server: string;
+  tool: string;
+  qualifiedName?: string;
+  args?: Record<string, unknown>;
+  status: "pending_approval" | "running" | "complete" | "denied" | "error";
+  requiresApproval?: boolean;
+  output?: string | null;
+  error?: string | null;
+  latencyMs?: number | null;
+}
+
 export interface TextMessage {
   id: string;
   role: "user" | "assistant";
@@ -62,6 +81,8 @@ export interface TextMessage {
   generatedImages?: GeneratedChatImage[];
   inspectionJobId?: string;
   reasoning?: string;
+  toolEvents?: ChatToolCallEvent[];
+  webSources?: ChatWebSource[];
   createdAt: number;
   jobId?: string;
   status?: "complete" | "failed" | "stopped";
@@ -101,7 +122,7 @@ export interface TextMessage {
   };
 }
 
-export type TextReplyPreview = Pick<TextMessage, "content" | "reasoning" | "generatedImage" | "generatedImages">;
+export type TextReplyPreview = Pick<TextMessage, "content" | "reasoning" | "generatedImage" | "generatedImages" | "toolEvents">;
 
 export interface TextThread {
   id: string;
@@ -120,6 +141,9 @@ export interface TextThread {
   maxNewTokens: number;
   sampling?: TextSamplingSettings;
   loadOptions?: GgufLoadOptions;
+  mcpServers?: string[];
+  webGrounding?: boolean;
+  jsonSchemaText?: string;
   draft: string;
   draftImage?: string;
   draftContextImage?: string;
@@ -136,6 +160,7 @@ export interface TextThread {
   pendingJobId?: string | null;
   pendingPreview?: TextReplyPreview;
   pendingContext?: TextRequestContext;
+  pendingWebSources?: ChatWebSource[];
 }
 
 export function hasTextThreadWork(thread: TextThread) {
@@ -211,6 +236,7 @@ export interface TextJob {
   partialReasoning?: string;
   image?: GeneratedChatImage | null;
   images?: GeneratedChatImage[];
+  toolEvents?: ChatToolCallEvent[];
   inspection?: boolean;
   modelLoad?: boolean;
   startedAt: number | null;
@@ -396,9 +422,16 @@ export function mergeTextReplyPreview(preview: TextReplyPreview | undefined, nex
   const reasoning = keepStreamedText(preview?.reasoning, next.reasoning);
   const generatedImages = next.generatedImages ?? preview?.generatedImages;
   const generatedImage = next.generatedImage ?? generatedImages?.[0] ?? preview?.generatedImage;
-  if (!content && !reasoning && !generatedImage) return preview;
-  if (preview?.content === content && preview.reasoning === reasoning && preview.generatedImage?.name === generatedImage?.name && preview.generatedImages?.length === generatedImages?.length) return preview;
-  return { content, reasoning, generatedImage, generatedImages };
+  const toolEvents = next.toolEvents?.length ? next.toolEvents : preview?.toolEvents;
+  if (!content && !reasoning && !generatedImage && !toolEvents?.length) return preview;
+  if (
+    preview?.content === content &&
+    preview.reasoning === reasoning &&
+    preview.generatedImage?.name === generatedImage?.name &&
+    preview.generatedImages?.length === generatedImages?.length &&
+    preview.toolEvents === toolEvents
+  ) return preview;
+  return { content, reasoning, generatedImage, generatedImages, toolEvents };
 }
 
 export function restoreTextReplyPreview(preview: TextReplyPreview | undefined): TextReplyPreview | undefined {
@@ -408,13 +441,20 @@ export function restoreTextReplyPreview(preview: TextReplyPreview | undefined): 
     reasoning: typeof preview.reasoning === "string" ? preview.reasoning : undefined,
     generatedImage: isGeneratedChatImage(preview.generatedImage) ? preview.generatedImage : undefined,
     generatedImages: Array.isArray(preview.generatedImages) ? preview.generatedImages.filter(isGeneratedChatImage).slice(0, 4) : undefined,
+    toolEvents: Array.isArray(preview.toolEvents) ? preview.toolEvents : undefined,
   };
 }
 
 export function pendingTextReply(thread: TextThread, job: TextJob): TextThread["pendingPreview"] {
   const preview = thread.pendingPreview;
   if (job.status !== "running" || job.inspection || !job.id || job.id !== thread.pendingJobId || job.threadId !== thread.id) return preview;
-  return mergeTextReplyPreview(preview, { content: job.partialText, reasoning: job.partialReasoning, generatedImage: job.image ?? undefined, generatedImages: job.images });
+  return mergeTextReplyPreview(preview, {
+    content: job.partialText,
+    reasoning: job.partialReasoning,
+    generatedImage: job.image ?? undefined,
+    generatedImages: job.images,
+    toolEvents: job.toolEvents,
+  });
 }
 
 export function checkpointTextReply(workspace: TextThreadWorkspace, job: TextJob): TextThreadWorkspace {
@@ -921,6 +961,50 @@ function isTextThreadId(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("text-thread-") && value.length <= 100;
 }
 
+function normalizeToolEvents(value: unknown): ChatToolCallEvent[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const validStatuses = new Set(["pending_approval", "running", "complete", "denied", "error"]);
+  const events: ChatToolCallEvent[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Partial<ChatToolCallEvent>;
+    if (typeof raw.id !== "string" || typeof raw.server !== "string" || typeof raw.tool !== "string") continue;
+    const status = typeof raw.status === "string" && validStatuses.has(raw.status)
+      ? raw.status as ChatToolCallEvent["status"]
+      : "complete";
+    events.push({
+      id: raw.id,
+      server: raw.server,
+      tool: raw.tool,
+      ...(typeof raw.qualifiedName === "string" ? { qualifiedName: raw.qualifiedName } : {}),
+      ...(raw.args && typeof raw.args === "object" && !Array.isArray(raw.args) ? { args: raw.args } : {}),
+      status,
+      ...(typeof raw.requiresApproval === "boolean" ? { requiresApproval: raw.requiresApproval } : {}),
+      ...(typeof raw.output === "string" ? { output: raw.output } : {}),
+      ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+      ...(typeof raw.latencyMs === "number" && Number.isFinite(raw.latencyMs) ? { latencyMs: raw.latencyMs } : {}),
+    });
+  }
+  return events.length ? events : undefined;
+}
+
+function normalizeWebSources(value: unknown): ChatWebSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const sources: ChatWebSource[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Partial<ChatWebSource>;
+    if (typeof raw.title === "string" && typeof raw.url === "string" && /^https?:\/\//i.test(raw.url)) {
+      sources.push({
+        title: raw.title.slice(0, 200),
+        url: raw.url.slice(0, 1000),
+        ...(typeof raw.snippet === "string" ? { snippet: raw.snippet.slice(0, 500) } : {}),
+      });
+    }
+  }
+  return sources.length ? sources.slice(0, 12) : undefined;
+}
+
 function restoreMessage(message: TextMessage, restoreAlternatives = true): TextMessage {
   return {
     ...message,
@@ -939,6 +1023,8 @@ function restoreMessage(message: TextMessage, restoreAlternatives = true): TextM
       ? message.generatedImages.filter(isGeneratedChatImage).slice(0, 4) : undefined,
     inspectionJobId: typeof message.inspectionJobId === "string" ? message.inspectionJobId : undefined,
     reasoning: message.role === "assistant" && typeof message.reasoning === "string" ? message.reasoning : undefined,
+    toolEvents: message.role === "assistant" ? normalizeToolEvents(message.toolEvents) : undefined,
+    webSources: message.role === "assistant" ? normalizeWebSources(message.webSources) : undefined,
     metrics: textResponseMetrics(message.metrics),
     requestContext: message.role === "assistant" ? normalizeRequestContext(message.requestContext) : undefined,
     continuationOf: message.role === "user" && typeof message.continuationOf === "string" ? message.continuationOf : undefined,
@@ -989,6 +1075,13 @@ export function restoreTextThreads(value: unknown): TextThreadWorkspace | undefi
       mode: thread.mode === "reasoning" ? "reasoning" : "instant",
       imageModel: typeof thread.imageModel === "string" ? thread.imageModel : "auto",
       systemPrompt: typeof thread.systemPrompt === "string" ? thread.systemPrompt : "",
+      mcpServers: Array.isArray(thread.mcpServers)
+        ? thread.mcpServers.filter((name): name is string => typeof name === "string" && !!name.trim()).slice(0, 32)
+        : undefined,
+      webGrounding: thread.webGrounding === true ? true : undefined,
+      jsonSchemaText: typeof thread.jsonSchemaText === "string" && thread.jsonSchemaText.trim()
+        ? thread.jsonSchemaText.slice(0, 16_000)
+        : undefined,
       modelId: typeof thread.modelId === "string" ? thread.modelId : null,
       pendingModelDefaults: Array.isArray(thread.pendingModelDefaults) && typeof thread.modelId !== "string"
         && !thread.messages.length && !thread.pendingJobId

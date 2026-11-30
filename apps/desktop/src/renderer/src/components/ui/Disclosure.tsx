@@ -1,4 +1,4 @@
-import ChevronRight from "lucide-react/dist/esm/icons/chevron-right.mjs";
+import { CaretRightIcon as ChevronRight } from "@phosphor-icons/react/dist/csr/CaretRight";
 import type { ComponentProps, ReactNode } from "react";
 
 type DisclosureProps = Omit<ComponentProps<"details">, "onToggle"> & {

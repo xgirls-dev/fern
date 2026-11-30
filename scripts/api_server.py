@@ -4,6 +4,7 @@ import argparse
 import base64
 import errno
 import hashlib
+import hmac
 import io
 import importlib.util
 import json
@@ -14,6 +15,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import sys
 import subprocess
 import tempfile
@@ -81,6 +83,7 @@ TAME_PONY_GENERATION_WORKER = GenerationWorker(target=tame_pony_inference_loop)
 CUSTOM_IMAGE_GENERATION_WORKER = GenerationWorker(target=custom_image_inference_loop)
 TTS_GENERATION_WORKER = TtsGenerationWorker()
 TEXT_GENERATION_WORKER = TextGenerationProcess()
+TEXT_GENERATION_WORKER_B = TextGenerationProcess()
 from model_manager import ModelManager, remove_tree
 from model_catalog import APPLE_IMAGE_ID, APPLE_IMAGE_SPEC, INTEL_MEDIA_CATALOG, model_spec
 import apple_image
@@ -93,6 +96,18 @@ import storage_manager
 from device_adapters import APPLE_GPU, CPU, INTEL_GPU, NVIDIA_GPU, device_label, normalize_device
 from qwen21_turbo_download import MINIMUM_FREE_BYTES as QWEN_TURBO_DISK_RESERVE
 from qwen21_turbo_download import download_model as download_qwen_turbo_model
+import api_routes_dev
+import api_routes_ext
+import api_routes_media
+import arena_runner
+import hardware_inventory
+import hf_model_hub
+import local_ai_server
+import mcp_agent_loop
+import mcp_hub
+import memory_budget
+import mlx_runtime
+import model_deck
 
 
 OUTPUTS = ROOT / "outputs"
@@ -104,6 +119,158 @@ TTS_MODEL_ROOT = Path(os.environ.get("FERN_TTS_MODEL_ROOT", MODELS_DIR / "qwen3-
 TTS_ENV = Path(os.environ.get("FERN_TTS_ENV", ROOT / ".venv-qwen3-tts")).resolve()
 TEXT_MODEL_REGISTRY = TextModelRegistry(Path(os.environ.get("FERN_TEXT_MODEL_REGISTRY", DATA_DIR / "text-models.json")))
 TEXT_MODEL_ROOT = Path(os.environ.get("FERN_TEXT_MODEL_ROOT", MODELS_DIR / "text")).resolve()
+def _arena_busy_reason() -> str | None:
+    if text_job_running():
+        return "Wait for the active chat response to finish before starting an Arena run."
+    with TTS_JOB_LOCK:
+        audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
+    with FLUX_JOB_LOCK:
+        image_busy = FLUX_JOB.get("status") == "running"
+    if audio_busy or image_busy or VIDEO_JOBS.running() or qwen_turbo_setup_running() or text_model_install_running():
+        return "Finish the active media job or model setup before starting an Arena run."
+    return None
+
+
+def _deck_busy_reason() -> str | None:
+    if text_job_running() or ARENA_MANAGER.is_running():
+        return "Finish or stop the active chat or Arena run before changing loaded models."
+    with TTS_JOB_LOCK:
+        audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
+    with FLUX_JOB_LOCK:
+        image_busy = FLUX_JOB.get("status") == "running"
+    if audio_busy or image_busy or VIDEO_JOBS.running() or qwen_turbo_setup_running() or text_model_install_running():
+        return "Finish the active media job or model setup before changing loaded models."
+    return None
+
+
+# Serialize admission and cancellation across modalities.
+JOB_ADMISSION_LOCK = threading.RLock()
+
+def _sync_swapped_workers(primary: TextGenerationProcess, secondary: TextGenerationProcess) -> None:
+    global TEXT_GENERATION_WORKER, TEXT_GENERATION_WORKER_B
+    TEXT_GENERATION_WORKER = primary
+    TEXT_GENERATION_WORKER_B = secondary
+
+
+MODEL_DECK = model_deck.ModelDeck(
+    primary_worker=TEXT_GENERATION_WORKER,
+    secondary_worker=TEXT_GENERATION_WORKER_B,
+    get_installed_models=TEXT_MODEL_REGISTRY.snapshot,
+    build_load_command=lambda model, device: [
+        str(Path(sys.executable)), "-u", str(SCRIPTS / "text_generation_worker.py"), model["path"], device,
+        *([model["projectorPath"]] if model.get("projectorPath") else []),
+    ],
+    worker_cwd=ROOT,
+    worker_env=lambda: {
+        **os.environ,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
+    },
+    admission_lock=JOB_ADMISSION_LOCK,
+    check_busy=_deck_busy_reason,
+    get_primary_override=lambda: TEXT_GENERATION_WORKER,
+    on_swap=_sync_swapped_workers,
+)
+
+ARENA_MANAGER = arena_runner.ArenaManager(
+    model_deck=MODEL_DECK,
+    get_models=TEXT_MODEL_REGISTRY.snapshot,
+    root_dir=ROOT,
+    scripts_dir=SCRIPTS,
+    data_dir=DATA_DIR,
+    admission_lock=JOB_ADMISSION_LOCK,
+    check_busy=_arena_busy_reason,
+)
+HUB_DOWNLOAD = hf_model_hub.HubDownloadManager(
+    TEXT_MODEL_ROOT,
+    lambda model_path, proj_path: TEXT_MODEL_REGISTRY.add(model_path, proj_path),
+)
+MCP_HUB = mcp_hub.MCPHub(DATA_DIR / "mcp.json")
+LOCAL_AI_COMPLETION_LOCK = threading.Lock()
+
+
+def _run_developer_completion(
+    spec: dict[str, Any],
+    on_token: Callable[[str], None],
+    on_reasoning: Callable[[str], None],
+    cancel: threading.Event,
+) -> dict[str, Any]:
+    if text_job_running() or ARENA_MANAGER.is_running():
+        raise RuntimeError("Fern is busy generating a chat response. Wait for it to finish and retry.")
+    with LOCAL_AI_COMPLETION_LOCK:
+        if text_job_running() or ARENA_MANAGER.is_running():
+            raise RuntimeError("Fern is busy generating a chat response. Wait for it to finish and retry.")
+        model = spec["model"]
+        worker = MODEL_DECK.worker_for_model(model["id"])
+        resident = worker.resident_model()
+        if resident and resident.get("modelId") == model["id"] and resident.get("device"):
+            device = str(resident["device"])
+        else:
+            device = "AUTO"
+        max_ctx = int(model.get("maxContextSize") or DEFAULT_CONTEXT_SIZE)
+        load_options: dict[str, Any] = {}
+        if str(model.get("format") or "gguf").lower() == "gguf":
+            spec_cfg = MODEL_DECK.speculative_config(model["id"])
+            if spec_cfg:
+                load_options["draftModelPath"] = spec_cfg["draftModelPath"]
+                load_options["draftMax"] = spec_cfg["draftMax"]
+        request: dict[str, Any] = {
+            "op": "generate",
+            "modelId": model["id"],
+            "ggufArchitecture": model.get("architecture"),
+            "messages": spec["messages"],
+            "systemPrompt": str(spec.get("systemPrompt") or ""),
+            "maxNewTokens": int(spec.get("maxNewTokens") or 1024),
+            "temperature": float(spec.get("temperature") if spec.get("temperature") is not None else 0.7),
+            "topP": float(spec.get("topP") if spec.get("topP") is not None else 0.9),
+            "contextSize": max(2048, min(max_ctx, 16384)),
+            "mode": "reasoning" if spec.get("reasoning") else "instant",
+            **({"loadOptions": load_options} if load_options else {}),
+        }
+        if spec.get("seed") is not None:
+            request["seed"] = int(spec["seed"])
+        stop_sequences = spec.get("stopSequences")
+        if isinstance(stop_sequences, list) and stop_sequences:
+            request["sampling"] = {"stopSequences": [str(s) for s in stop_sequences[:8]]}
+        if isinstance(spec.get("responseFormat"), dict):
+            request["responseFormat"] = spec["responseFormat"]
+        if isinstance(spec.get("tools"), list):
+            request["tools"] = spec["tools"]
+        if spec.get("toolChoice") is not None:
+            request["toolChoice"] = spec["toolChoice"]
+        return worker.generate(
+            model_path=model["path"],
+            device=device,
+            command=[
+                str(Path(sys.executable)), "-u", str(SCRIPTS / "text_generation_worker.py"), model["path"], device,
+                *([model["projectorPath"]] if model.get("projectorPath") else []),
+            ],
+            request=request,
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "PYTHONUNBUFFERED": "1",
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
+                "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
+            },
+            on_token=on_token,
+            on_phase=lambda _phase: None,
+            on_reasoning=on_reasoning,
+            cancel_event=cancel,
+        )
+
+
+LOCAL_AI_SERVER = local_ai_server.LocalAIServerManager(
+    list_models=TEXT_MODEL_REGISTRY.snapshot,
+    resident_model=MODEL_DECK.primary_resident_model,
+    run_completion=_run_developer_completion,
+    cancel_completion=MODEL_DECK.request_stop_all,
+    list_tools=MCP_HUB.list_all_tools,
+    call_tool=MCP_HUB.call_tool,
+)
 TEXT_MODEL_INSTALL_LOCK = threading.Lock()
 TEXT_MODEL_INSTALL: dict[str, Any] = {"id": None, "status": "idle", "phase": None, "error": None}
 TEXT_MODEL_DOWNLOAD_PAUSE: threading.Event | None = None
@@ -154,8 +321,7 @@ TEXT_ADMISSION_LOCK = threading.Lock()
 TEXT_PENDING_STOPS: dict[tuple[str, str], float] = {}
 TEXT_PENDING_STOP_SECONDS = 300
 TEXT_PENDING_STOP_LIMIT = 256
-# Serialize admission and cancellation across modalities.
-JOB_ADMISSION_LOCK = threading.RLock()
+# JOB_ADMISSION_LOCK is defined above alongside ARENA_MANAGER.
 CHAT_IMAGE_UPLOAD_SLOTS = threading.BoundedSemaphore(2)
 CHAT_DOCUMENT_UPLOAD_LOCK = threading.Lock()
 CHAT_ATTACHMENT_STORAGE_REVISION = 0
@@ -163,7 +329,7 @@ TEXT_CANCEL_EVENT: threading.Event | None = None
 TEXT_JOB: dict[str, Any] = {
     "id": None, "threadId": None, "modelId": None, "status": "idle",
     "phase": None, "partialText": "", "partialReasoning": "", "startedAt": None, "finishedAt": None,
-    "result": None, "image": None, "error": None, "errorCode": None, "failureDiagnostics": None, "residentModel": None,
+    "result": None, "image": None, "toolEvents": [], "error": None, "errorCode": None, "failureDiagnostics": None, "residentModel": None,
     "modelLoad": False, "unavailableDocumentIds": None,
 }
 
@@ -182,7 +348,7 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
                 TEXT_MODEL_INSTALL.update(status="preparing" if preparing else "downloading", phase=phase)
     try:
         check_download_pause(pause)
-        TEXT_GENERATION_WORKER.close()
+        MODEL_DECK.close_all()
         folder = install_text_model(model_id, TEXT_MODEL_ROOT, progress, pause=pause, repair=repair)
         model_path, projector_path = text_model_files(folder, text_model_catalog()[model_id])
         model = TEXT_MODEL_REGISTRY.add(str(model_path), str(projector_path) if projector_path else None)
@@ -722,8 +888,47 @@ def text_job_changed() -> None:
     TEXT_JOB_CHANGED.notify_all()
 
 
+def _worker_alive(worker: Any) -> bool:
+    proc = getattr(worker, "_process", None) or getattr(worker, "process", None)
+    return proc is not None and proc.poll() is None
+
+
+def _active_modalities() -> list[str]:
+    """Return ONLY modalities that currently hold a resident warm model/worker."""
+    active: list[str] = []
+    if MODEL_DECK.resident_models():
+        active.append("text")
+    if _worker_alive(TTS_GENERATION_WORKER):
+        active.append("tts")
+    if any(
+        _worker_alive(w)
+        for w in (
+            GENERATION_WORKER,
+            TAME_PONY_GENERATION_WORKER,
+            CUSTOM_IMAGE_GENERATION_WORKER,
+            QWEN_GENERATION_WORKER,
+            FLUX3_GENERATION_WORKER,
+        )
+    ) or getattr(flux2, "_PIPELINE", None) is not None:
+        active.append("image")
+    if VIDEO_JOBS.running():
+        active.append("video")
+    return active
+
+
+def _worker_for_model(model_id: str | None) -> TextGenerationProcess:
+    """Return whichever deck slot holds model_id warm, otherwise the active Slot A worker."""
+    return MODEL_DECK.worker_for_model(model_id)
+
+
+def _close_all_text_workers() -> None:
+    MODEL_DECK.close_all()
+
+
 def finish_text_job(**fields: Any) -> None:
-    TEXT_JOB.update(residentModel=TEXT_GENERATION_WORKER.resident_model(), **fields)
+    model_id = TEXT_JOB.get("modelId")
+    resident = MODEL_DECK.worker_for_model(model_id).resident_model() if model_id else MODEL_DECK.primary_resident_model()
+    TEXT_JOB.update(residentModel=resident, **fields)
     text_job_changed()
 
 
@@ -796,7 +1001,8 @@ def text_runtime_snapshot() -> dict[str, Any]:
         "imageToolModels": chat_image_catalog(),
         "defaultModelId": "gemma-4-e4b-gguf" if apple_silicon() else DEFAULT_TEXT_MODEL_ID,
         "modelInstall": model_install,
-        "residentModel": TEXT_GENERATION_WORKER.resident_model(),
+        "residentModel": MODEL_DECK.primary_resident_model(),
+        "residentModels": MODEL_DECK.resident_models(),
         "registryError": registry_error,
         "runtimeAvailable": runtime_available,
         "runtimeError": runtime_error,
@@ -816,12 +1022,12 @@ def append_text_event(job_id: str, *, phase: str | None = None, token: str | Non
             updates["phase"] = phase[:500]
         if token:
             current = str(TEXT_JOB.get("partialText") or "")
-            if len(current) < 100_000:
-                updates["partialText"] = current + token[:100_000 - len(current)]
+            if len(current) < 4_000_000:
+                updates["partialText"] = current + token[:4_000_000 - len(current)]
         if reasoning:
             current = str(TEXT_JOB.get("partialReasoning") or "")
-            if len(current) < 100_000:
-                updates["partialReasoning"] = current + reasoning[:100_000 - len(current)]
+            if len(current) < 4_000_000:
+                updates["partialReasoning"] = current + reasoning[:4_000_000 - len(current)]
         if updates:
             TEXT_JOB.update(updates)
             text_job_changed()
@@ -859,8 +1065,8 @@ def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any =
         audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
     with FLUX_JOB_LOCK:
         image_busy = FLUX_JOB.get("status") == "running"
-    if audio_busy or image_busy or VIDEO_JOBS.running() or qwen_turbo_setup_running() or text_model_install_running():
-        raise ValueError("Finish the active media job or model setup before starting a text response.")
+    if audio_busy or image_busy or VIDEO_JOBS.running() or ARENA_MANAGER.is_running() or qwen_turbo_setup_running() or text_model_install_running():
+        raise ValueError("Finish the active media job, Arena run, or model setup before starting a text response.")
     job_id = request_id or str(uuid.uuid4())
     if not isinstance(job_id, str) or len(job_id) > 100:
         raise ValueError("Invalid text request ID.")
@@ -886,7 +1092,7 @@ def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any =
             id=job_id, threadId=payload["threadId"], modelId=payload["modelId"],
             status="running", phase="Preparing model…" if model_load else "Queued…", partialText="", partialReasoning="",
             startedAt=time.time(), finishedAt=None, result=None, image=payload.get("inspectionImage"),
-            images=[],
+            images=[], toolEvents=[],
             inspection=payload.get("inspectionImage") is not None,
             modelLoad=model_load,
             error=None, errorCode=None, failureDiagnostics=None, residentModel=None, unavailableDocumentIds=None,
@@ -959,7 +1165,8 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
         CUSTOM_IMAGE_GENERATION_WORKER.close()
         QWEN_GENERATION_WORKER.close()
         FLUX3_GENERATION_WORKER.close()
-        TTS_GENERATION_WORKER.close()
+        if not memory_budget.has_coexistence_headroom(int(4 * 1024 ** 3)):
+            TTS_GENERATION_WORKER.close()
         flux2.release_pipeline()
         if cancel_event.is_set():
             raise InterruptedError()
@@ -993,7 +1200,8 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                 else:
                     append_text_event(job_id, token=token)
 
-            return TEXT_GENERATION_WORKER.generate(
+            active_worker = _worker_for_model(model["id"])
+            return active_worker.generate(
                 model_path=model["path"],
                 device=device,
                 command=[
@@ -1016,9 +1224,25 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                 cancel_event=cancel_event,
             )
 
-        request = {key: value for key, value in payload.items() if key not in ("selectedImageName", "unavailableImageNames")}
+        request = {key: value for key, value in payload.items() if key not in ("selectedImageName", "unavailableImageNames", "mcpServers", "mcpAutoApprove")}
+        if str(model.get("format") or "gguf").lower() == "gguf":
+            spec_cfg = MODEL_DECK.speculative_config(model["id"])
+            if spec_cfg:
+                load_opts = dict(request.get("loadOptions") or {})
+                load_opts.setdefault("draftModelPath", spec_cfg["draftModelPath"])
+                load_opts.setdefault("draftMax", spec_cfg["draftMax"])
+                request["loadOptions"] = load_opts
+        tools_list: list[dict[str, Any]] = []
+        mcp_lookup: dict[str, tuple[str, str]] = {}
+        selected_mcp = payload.get("mcpServers")
+        if not model_load and isinstance(selected_mcp, list) and selected_mcp:
+            append_text_event(job_id, phase="Preparing MCP tools…")
+            mcp_tools, mcp_lookup = mcp_agent_loop.discover_tools_for_servers(MCP_HUB, selected_mcp)
+            tools_list.extend(mcp_tools)
         if image_model:
-            request["tools"] = [IMAGE_TOOL]
+            tools_list.append(IMAGE_TOOL)
+        if tools_list:
+            request["tools"] = tools_list
         if documents and documents.passages:
             request["documentPassages"] = documents.passages
         result = generate(request)
@@ -1026,13 +1250,67 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             with TEXT_JOB_LOCK:
                 if cancel_event.is_set():
                     raise InterruptedError()
-                resident = TEXT_GENERATION_WORKER.resident_model()
+                resident = _worker_for_model(payload["modelId"]).resident_model()
                 if not resident or resident.get("modelId") != payload["modelId"]:
                     raise RuntimeError("The model engine exited before it was ready.")
                 finish_text_job(status="complete", phase="Model ready.", finishedAt=time.time())
             return
         diagnostics["stage"] = "checking-reply"
         calls = result.pop("toolCalls", [])
+        tool_events: list[dict[str, Any]] = []
+
+        def publish_tool_events(events: list[dict[str, Any]]) -> None:
+            with TEXT_JOB_LOCK:
+                if TEXT_JOB.get("id") == job_id:
+                    TEXT_JOB["toolEvents"] = events
+                    text_job_changed()
+
+        if calls and mcp_lookup:
+            loop_messages = list(request["messages"])
+            auto_approve_ro = bool(payload.get("mcpAutoApprove", True))
+            max_rounds = 6
+            round_idx = 0
+            while calls and round_idx < max_rounds:
+                mcp_calls = [
+                    c for c in calls
+                    if str((c.get("function") or {}).get("name") or c.get("name") or "") in mcp_lookup
+                ]
+                if not mcp_calls:
+                    break
+                round_idx += 1
+                tool_msgs, tool_events = mcp_agent_loop.execute_mcp_calls(
+                    hub=MCP_HUB,
+                    job_id=job_id,
+                    calls=mcp_calls,
+                    tool_lookup=mcp_lookup,
+                    cancel_event=cancel_event,
+                    on_events=publish_tool_events,
+                    on_phase=lambda text: append_text_event(job_id, phase=text),
+                    existing_events=tool_events,
+                    auto_approve_read_only=auto_approve_ro,
+                )
+                prior_text = result.get("text", "").strip()
+                loop_messages.append({"role": "assistant", "content": prior_text, "tool_calls": mcp_calls})
+                loop_messages.extend(tool_msgs)
+                append_text_event(job_id, phase="Synthesizing answer from tool output…")
+                continuation = generate({
+                    **request,
+                    "messages": loop_messages,
+                    "toolChoice": "none" if round_idx >= max_rounds else "auto",
+                })
+                result["text"] = "\n\n".join(
+                    part for part in (prior_text, continuation.get("text", "").strip()) if part
+                )
+                result["reasoning"] = "\n\n".join(
+                    part for part in (result.get("reasoning"), continuation.get("reasoning")) if part
+                )
+                for field in ("inputTokens", "outputTokens", "generationSeconds"):
+                    result[field] = result.get(field, 0) + continuation.get(field, 0)
+                result["tokensPerSecond"] = result.get("outputTokens", 0) / max(result.get("generationSeconds", 0.001), 0.001)
+                result["finishReason"] = continuation.get("finishReason")
+                calls = continuation.pop("toolCalls", [])
+            if tool_events:
+                result["toolEvents"] = tool_events
         if inspection_image and result.get("text", "").strip():
             result["visionChecked"] = True
         elif inspection_image:
@@ -1127,7 +1405,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
         stopped = isinstance(error, InterruptedError) or cancel_event.is_set()
         if stopped and model_load:
             try:
-                TEXT_GENERATION_WORKER.unload(payload["modelId"])
+                _worker_for_model(payload["modelId"]).unload(payload["modelId"])
             except (OSError, subprocess.SubprocessError) as cleanup_error:
                 error = cleanup_error
                 stopped = False
@@ -1289,7 +1567,7 @@ def _run_qwen_turbo_setup(job_id: str, cancel_event: threading.Event) -> None:
         QWEN_GENERATION_WORKER.close()
         FLUX3_GENERATION_WORKER.close()
         TTS_GENERATION_WORKER.close()
-        TEXT_GENERATION_WORKER.close()
+        MODEL_DECK.close_all()
         INTEL_MEDIA.close()
         flux2.release_pipeline()
         if cancel_event.is_set():
@@ -1453,7 +1731,7 @@ def run_tts_setup(model: str, job_id: str, cancel_event: threading.Event) -> Non
         TAME_PONY_GENERATION_WORKER.close()
         QWEN_GENERATION_WORKER.close()
         FLUX3_GENERATION_WORKER.close()
-        TEXT_GENERATION_WORKER.close()
+        MODEL_DECK.close_all()
         INTEL_MEDIA.close()
         flux2.release_pipeline()
         TTS_GENERATION_WORKER.close()
@@ -1507,13 +1785,16 @@ def run_tts_generation(payload: dict[str, Any], job_id: str, cancel_event: threa
         append_tts_log(message)
 
     try:
-        TEXT_GENERATION_WORKER.close()
-        GENERATION_WORKER.close()
-        TAME_PONY_GENERATION_WORKER.close()
-        QWEN_GENERATION_WORKER.close()
-        FLUX3_GENERATION_WORKER.close()
-        INTEL_MEDIA.close()
-        flux2.release_pipeline()
+        coex = memory_budget.plan_coexistence("tts", _active_modalities())
+        if "text" in coex["evict"]:
+            MODEL_DECK.close_all()
+        if "image" in coex["evict"]:
+            GENERATION_WORKER.close()
+            TAME_PONY_GENERATION_WORKER.close()
+            QWEN_GENERATION_WORKER.close()
+            FLUX3_GENERATION_WORKER.close()
+            INTEL_MEDIA.close()
+            flux2.release_pipeline()
         if cancel_event.is_set():
             raise TtsJobCancelled()
         append_tts_log("FERN_TTS_PROGRESS:Preparing a new audio take.")
@@ -2090,11 +2371,13 @@ def run_flux_generation(
     intel_model = uses_intel_media(payload["model"])
     apple_model = payload["model"] == APPLE_IMAGE_ID
     try:
+        coex = memory_budget.plan_coexistence("image", _active_modalities())
         if not intel_model:
             INTEL_MEDIA.close()
-        if on_chat_progress is None:
-            TEXT_GENERATION_WORKER.close()
-        TTS_GENERATION_WORKER.close()
+        if on_chat_progress is None and "text" in coex["evict"]:
+            MODEL_DECK.close_all()
+        if "tts" in coex["evict"]:
+            TTS_GENERATION_WORKER.close()
         if payload.get("model") != QWEN_TURBO_MODEL_ID:
             QWEN_GENERATION_WORKER.close()
         if not tame_pony.is_model(payload.get("model", "")) and not custom_image.is_model(payload.get("model", "")):
@@ -2581,9 +2864,35 @@ def delete_thread_assets(thread_id: str, legacy_names: list[str]) -> list[str]:
     return sorted(names)
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def _is_loopback_host(host_header: str | None) -> bool:
+    if not host_header:
+        return True
+    raw = host_header.strip().lower()
+    if raw.startswith("["):
+        end = raw.find("]")
+        hostname = raw[: end + 1] if end != -1 else raw
+    else:
+        hostname = raw.split(":", 1)[0]
+    return hostname in _LOOPBACK_HOSTS
+
+
+def _is_allowed_origin(origin: str | None) -> bool:
+    if not origin:
+        return True
+    value = origin.strip()
+    if value in ("null", "file://") or value.startswith("file://"):
+        return True
+    parsed = urllib.parse.urlsplit(value)
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Fern/1.0"
     allow_cors = False
+    auth_token: str | None = None
 
     def log_message(self, format: str, *args: Any) -> None:
         print(f"{self.address_string()} - {format % args}", flush=True)
@@ -2591,9 +2900,39 @@ class Handler(BaseHTTPRequestHandler):
     def send_cors_headers(self) -> None:
         if not self.allow_cors:
             return
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self.headers.get("Origin")
+        if origin and _is_allowed_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Fern-Document-Name")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Fern-Document-Name")
+
+    def _validate_request_security(self, *, require_auth: bool = True) -> bool:
+        if not _is_loopback_host(self.headers.get("Host")):
+            self.send_json(403, {"error": "Forbidden host header."})
+            return False
+        origin = self.headers.get("Origin")
+        if origin and not _is_allowed_origin(origin):
+            self.send_json(403, {"error": "Forbidden request origin."})
+            return False
+        token_valid = False
+        if self.auth_token:
+            header = self.headers.get("Authorization") or ""
+            expected = f"Bearer {self.auth_token}"
+            token_valid = hmac.compare_digest(header, expected)
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            # Electron packaged windows load from file:// (Origin: null) which Chromium marks
+            # cross-site relative to 127.0.0.1; allow only verified local file/null origins
+            # or requests authenticated with the session Bearer token.
+            origin_value = (origin or "").strip()
+            is_local_file_origin = origin_value == "null" or origin_value.startswith("file://")
+            if not (token_valid or is_local_file_origin):
+                self.send_json(403, {"error": "Cross-site requests are not allowed."})
+                return False
+        if require_auth and self.auth_token and not token_valid:
+            self.send_json(401, {"error": "Authentication required."})
+            return False
+        return True
 
     def send_json(self, status: int, data: dict[str, Any], *, no_store: bool = False) -> None:
         body = json.dumps(data).encode("utf-8")
@@ -2629,6 +2968,8 @@ class Handler(BaseHTTPRequestHandler):
                 }}
                 if job.get("images") is not previous.get("images"):
                     frame["append"].update(image=job.get("image"), images=job.get("images", []))
+                if job.get("toolEvents") is not previous.get("toolEvents"):
+                    frame["append"]["toolEvents"] = job.get("toolEvents", [])
             else:
                 frame = {"job": job}
             body = json.dumps(frame, separators=(",", ":")).encode("utf-8")
@@ -2652,15 +2993,32 @@ class Handler(BaseHTTPRequestHandler):
         return payload
 
     def do_OPTIONS(self) -> None:
+        if not self._validate_request_security(require_auth=False):
+            return
         self.send_response(204)
         self.send_cors_headers()
         self.end_headers()
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        if not self._validate_request_security(require_auth=parsed.path != "/api/health"):
+            return
 
         if parsed.path == "/api/text/status":
             self.send_json(200, text_runtime_snapshot())
+            return
+
+        if api_routes_dev.handle_dev_get(
+            self,
+            parsed,
+            model_deck=MODEL_DECK,
+            local_server=LOCAL_AI_SERVER,
+            hub_download=HUB_DOWNLOAD,
+            mcp_hub_inst=MCP_HUB,
+        ):
+            return
+
+        if api_routes_ext.handle_ext_get(self, parsed.path, ARENA_MANAGER):
             return
 
         if parsed.path == "/api/text/job":
@@ -2713,29 +3071,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"image": images[0] if images else None, "images": images})
             return
 
-        if parsed.path == "/api/video/status":
-            self.send_json(200, {
-                "job": VIDEO_JOBS.snapshot(),
-                "model": INTEL_MEDIA.status(VIDEO_ID, "AUTO"),
-                "clips": VIDEO_JOBS.history() if "job=1" not in parsed.query.split("&") else None,
-            })
+        if api_routes_media.handle_media_get(
+            self,
+            parsed,
+            root_dir=ROOT,
+            cache_dir=CACHE_DIR,
+            outputs_dir=OUTPUTS,
+            data_dir=DATA_DIR,
+            models_dir=MODELS_DIR,
+            video_jobs=VIDEO_JOBS,
+            intel_media=INTEL_MEDIA,
+            video_id=VIDEO_ID,
+        ):
             return
 
         if parsed.path == "/api/tts/status":
             self.send_json(200, tts_snapshot())
-            return
-
-        if parsed.path == "/api/tts/result":
-            job_id = urllib.parse.parse_qs(parsed.query).get("jobId", [""])[0]
-            if not valid_tts_job_id(job_id):
-                self.send_json(400, {"error": "Choose a valid speech job."})
-                return
-            try:
-                output = read_tts_take(OUTPUTS / tts_take_name(job_id))
-            except OSError:
-                self.send_json(503, {"error": "Could not read the saved speech take. Check the output folder and retry."}, no_store=True)
-                return
-            self.send_json(200, {"output": output}, no_store=True)
             return
 
         if parsed.path == "/api/models":
@@ -2744,10 +3095,6 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/loras/download":
             self.send_json(200, LORA_DOWNLOAD.snapshot())
-            return
-
-        if parsed.path == "/api/health":
-            self.send_json(200, {"ok": True, "service": "fern"})
             return
 
         if parsed.path == "/api/flux2/status":
@@ -2775,100 +3122,11 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        if parsed.path == "/api/storage/status":
-            self.send_json(
-                200,
-                storage_manager.storage_status(
-                    ROOT,
-                    cache_dir=CACHE_DIR,
-                    outputs_dir=OUTPUTS,
-                    data_dir=DATA_DIR,
-                    models_dir=MODELS_DIR,
-                ),
-            )
-            return
-
-        if parsed.path.startswith(("/outputs/", "/references/")):
-            base = DATA_DIR / "references" if parsed.path.startswith("/references/") else OUTPUTS
-            filename = urllib.parse.unquote(parsed.path.split("/", 2)[-1])
-            if filename != Path(filename).name or "\\" in filename:
-                self.send_error(404)
-                return
-            path = (base / filename).resolve()
-            try:
-                path.relative_to(base.resolve())
-            except ValueError:
-                self.send_error(404)
-                return
-
-            if not path.exists() or not path.is_file():
-                self.send_error(404)
-                return
-
-            try:
-                info = path.stat()
-            except OSError:
-                self.send_error(404)
-                return
-
-            if parsed.path.startswith("/outputs/") and path.suffix.lower() == ".png" and parsed.query:
-                query = urllib.parse.parse_qs(parsed.query)
-                if query.get("thumbnail") == ["1"]:
-                    version = gallery_store.thumbnail_version(info)
-                    try:
-                        data = gallery_store.image_thumbnail(path, version, CACHE_DIR / "image-thumbnails")
-                    except (OSError, ValueError, Image.DecompressionBombError):
-                        self.send_error(404)
-                        return
-                    self.send_response(200)
-                    self.send_header("Content-Type", "image/webp")
-                    self.send_header("Content-Length", str(len(data)))
-                    self.send_header("Cache-Control", "private, max-age=86400, immutable" if query.get("v") == [version] else "no-store")
-                    self.send_cors_headers()
-                    self.end_headers()
-                    try:
-                        self.wfile.write(data)
-                    except (BrokenPipeError, ConnectionResetError):
-                        pass
-                    return
-
-            content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            size = info.st_size
-            try:
-                requested = byte_range(self.headers.get("Range"), size)
-            except ValueError:
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.send_cors_headers()
-                self.end_headers()
-                return
-            start, end = requested if requested else (0, size - 1)
-            self.send_response(206 if requested else 200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(end - start + 1))
-            if requested:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.send_cors_headers()
-            self.end_headers()
-            try:
-                with path.open("rb") as media:
-                    media.seek(start)
-                    remaining = end - start + 1
-                    while remaining > 0:
-                        chunk = media.read(min(remaining, 256 * 1024))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # Seeking or navigating away cancels the old media request.
-            return
-
         self.send_error(404)
 
     def do_POST(self) -> None:
+        if not self._validate_request_security(require_auth=True):
+            return
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/text/stop":
             self.stop_text()
@@ -2908,6 +3166,84 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 self.send_json(400, {"error": str(error)})
             return
+
+        if api_routes_dev.handle_dev_post(
+            self,
+            path,
+            model_deck=MODEL_DECK,
+            local_server=LOCAL_AI_SERVER,
+            hub_download=HUB_DOWNLOAD,
+            mcp_hub_inst=MCP_HUB,
+        ):
+            return
+
+        if api_routes_ext.handle_ext_post(self, path, ARENA_MANAGER):
+            return
+
+        if path == "/api/developer/benchmark":
+            try:
+                payload = self.read_json_body()
+                requested_id = str(payload.get("modelId") or "").strip()
+                max_tokens = max(32, min(int(payload.get("maxTokens") or 128), 512))
+                installed = [m for m in TEXT_MODEL_REGISTRY.snapshot() if m.get("installed")]
+                if not installed:
+                    raise ValueError("Install at least one local text model in Models -> Text before benchmarking.")
+                resident = MODEL_DECK.primary_resident_model()
+                model = None
+                if requested_id:
+                    model = next((m for m in installed if m["id"] == requested_id), None)
+                if model is None and resident:
+                    model = next((m for m in installed if m["id"] == resident.get("modelId")), None)
+                model = model or installed[0]
+                t0 = time.perf_counter()
+                ttft_ms: float | None = None
+                token_chunks = 0
+
+                def on_tok(chunk: str) -> None:
+                    nonlocal ttft_ms, token_chunks
+                    if chunk:
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - t0) * 1000.0
+                        token_chunks += 1
+
+                cancel = threading.Event()
+                result = _run_developer_completion(
+                    {
+                        "model": model,
+                        "systemPrompt": "Be concise and technical.",
+                        "messages": [{"role": "user", "content": "Explain SIMD vectorization and GPU tensor cores in 100 words."}],
+                        "maxNewTokens": max_tokens,
+                        "temperature": 0.0,
+                        "topP": 1.0,
+                        "seed": 42,
+                    },
+                    on_tok,
+                    lambda _r: None,
+                    cancel,
+                )
+                total_ms = (time.perf_counter() - t0) * 1000.0
+                out_tokens = int(result.get("outputTokens") or token_chunks or 0)
+                in_tokens = int(result.get("inputTokens") or 0)
+                decode_s = max(0.001, (total_ms - (ttft_ms or 0.0)) / 1000.0)
+                tps = float(result.get("tokensPerSecond") or (out_tokens / decode_s))
+                hw = hardware_inventory.probe_hardware()
+                gpu = hw.get("primaryGpu")
+                self.send_json(200, {
+                    "modelId": model["id"],
+                    "modelName": model.get("name", model["id"]),
+                    "format": model.get("format", "openvino"),
+                    "device": result.get("device") or (gpu["deviceType"] if gpu else "CPU"),
+                    "gpuName": gpu["name"] if gpu else "CPU",
+                    "ttftMs": round(ttft_ms or 0.0, 1),
+                    "totalMs": round(total_ms, 1),
+                    "inputTokens": in_tokens,
+                    "outputTokens": out_tokens,
+                    "tokensPerSecond": round(tps, 2),
+                }, no_store=True)
+            except Exception as error:
+                self.send_json(400, {"error": str(error)}, no_store=True)
+            return
+
         with JOB_ADMISSION_LOCK:
             self.handle_post()
 
@@ -2958,7 +3294,7 @@ class Handler(BaseHTTPRequestHandler):
                         cancel_event.set()
             if running:
                 if cancel_event is not None:
-                    TEXT_GENERATION_WORKER.request_stop(cancel_event)
+                    MODEL_DECK.request_stop_all(cancel_event)
                 INTEL_MEDIA.interrupt()
             receipt = text_job_receipt(payload)
         self.send_json(202, receipt)
@@ -2966,6 +3302,7 @@ class Handler(BaseHTTPRequestHandler):
     def start_video(self, payload: dict[str, Any]) -> None:
         if (
             VIDEO_JOBS.running() or flux_job_snapshot()["status"] == "running" or text_job_running()
+            or ARENA_MANAGER.is_running()
             or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running()
         ):
             self.send_json(409, {"error": "Finish or stop the current job before generating video."})
@@ -2992,9 +3329,10 @@ class Handler(BaseHTTPRequestHandler):
         def release_models():
             for worker in (
                 GENERATION_WORKER, TAME_PONY_GENERATION_WORKER, CUSTOM_IMAGE_GENERATION_WORKER,
-                TTS_GENERATION_WORKER, QWEN_GENERATION_WORKER, FLUX3_GENERATION_WORKER, TEXT_GENERATION_WORKER,
+                TTS_GENERATION_WORKER, QWEN_GENERATION_WORKER, FLUX3_GENERATION_WORKER,
             ):
                 worker.close()
+            MODEL_DECK.close_all()
             flux2.release_pipeline()
         self.send_json(202, {"job": VIDEO_JOBS.start({
             "prompt": prompt.strip(), "seed": seed, "reference": frame, "frames": payload.get("frames", spec["frames"]),
@@ -3044,7 +3382,7 @@ class Handler(BaseHTTPRequestHandler):
                     audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
                 with FLUX_JOB_LOCK:
                     image_busy = FLUX_JOB.get("status") == "running"
-                if audio_busy or image_busy or text_job_running() or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running():
+                if audio_busy or image_busy or text_job_running() or ARENA_MANAGER.is_running() or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running():
                     raise ValueError("Finish the active generation or model setup before installing a text model.")
                 if repair and not any(managed_download_id(TEXT_MODEL_ROOT, model, {model_id: catalog[model_id]})
                                       for model in TEXT_MODEL_REGISTRY.snapshot()):
@@ -3067,11 +3405,13 @@ class Handler(BaseHTTPRequestHandler):
                 model_id = self.read_json_body().get("modelId")
                 if not isinstance(model_id, str) or not 1 <= len(model_id) <= 64:
                     raise ValueError("Choose a text model to unload.")
-                if text_job_running():
+                if text_job_running() or ARENA_MANAGER.is_running():
                     self.send_json(409, {"error": "Finish or stop the current chat response before unloading the model."})
                     return
-                TEXT_GENERATION_WORKER.unload(model_id)
-                self.send_json(200, {"residentModel": TEXT_GENERATION_WORKER.resident_model()})
+                MODEL_DECK.unload_model(model_id)
+                self.send_json(200, {
+                    "residentModel": MODEL_DECK.primary_resident_model(),
+                })
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
             except (OSError, subprocess.SubprocessError) as error:
@@ -3081,7 +3421,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/api/text/models/import", "/api/text/models/remove"):
             try:
                 payload = self.read_json_body()
-                if text_job_running() or text_model_install_running():
+                if text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running():
                     raise ValueError("Wait for the current text response or model installation before changing models.")
                 if parsed.path.endswith("/import"):
                     paths = payload.get("ggufPaths")
@@ -3117,7 +3457,7 @@ class Handler(BaseHTTPRequestHandler):
                     model = next((item for item in registered if item["id"] == model_id), None)
                     if model is None:
                         raise ValueError("That text model is no longer in the library.")
-                    TEXT_GENERATION_WORKER.close()
+                    MODEL_DECK.close_all()
                     if action == "remove-download":
                         remove_text_model_download(TEXT_MODEL_ROOT, model, registered, TEXT_MODEL_REGISTRY.remove)
                     else:
@@ -3162,9 +3502,18 @@ class Handler(BaseHTTPRequestHandler):
                 gguf = model.get("format") == "gguf"
                 if apple_silicon() and not gguf:
                     raise ValueError("Choose a GGUF model on this Mac.")
+                registered_gguf_paths = {
+                    str(item["path"])
+                    for item in TEXT_MODEL_REGISTRY.snapshot()
+                    if item.get("installed") and str(item.get("format") or "gguf").lower() == "gguf" and item.get("path")
+                }
                 if model_load:
                     context_size = validate_context_size(payload.get("contextSize"), model.get("maxContextSize"))
-                    load_options = validate_gguf_load_options(payload.get("loadOptions"), context_size)
+                    load_options = validate_gguf_load_options(
+                        payload.get("loadOptions"),
+                        context_size,
+                        allowed_draft_paths=registered_gguf_paths,
+                    )
                     if load_options and not gguf:
                         raise ValueError("These load settings require a GGUF model.")
                     device = payload.get("device", "AUTO")
@@ -3264,7 +3613,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(image_model, str) or not any(item["id"] == image_model for item in chat_image_catalog()):
                         raise ValueError("Select an installed image model in Chat settings.")
                 context_size = validate_context_size(payload.get("contextSize"), model.get("maxContextSize"))
-                load_options = validate_gguf_load_options(payload.get("loadOptions"), context_size)
+                load_options = validate_gguf_load_options(
+                    payload.get("loadOptions"),
+                    context_size,
+                    allowed_draft_paths=registered_gguf_paths,
+                )
                 if load_options and not gguf:
                     raise ValueError("These load settings require a GGUF model.")
                 maximum_output = context_size if gguf else 8192
@@ -3281,6 +3634,14 @@ class Handler(BaseHTTPRequestHandler):
                 seed = payload.get("seed", 0)
                 if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 2_147_483_647:
                     raise ValueError("Seed must be an integer between 0 and 2,147,483,647.")
+                mcp_servers_raw = payload.get("mcpServers")
+                mcp_servers = [
+                    str(name).strip() for name in mcp_servers_raw
+                    if isinstance(name, str) and name.strip()
+                ][:32] if isinstance(mcp_servers_raw, list) else []
+                json_schema = payload.get("jsonSchema")
+                if json_schema is not None and not isinstance(json_schema, dict):
+                    raise ValueError("JSON Schema must be a valid JSON object.")
                 generation = {
                     "modelId": model_id, "device": device,
                     "messages": safe_messages, "systemPrompt": system_prompt.strip(),
@@ -3294,6 +3655,8 @@ class Handler(BaseHTTPRequestHandler):
                     "loadOptions": load_options,
                     "documentIds": document_ids(payload.get("documentIds")),
                     "requireGpuVision": require_gpu_vision or uses_intel_media(image_model) or image_model == APPLE_IMAGE_ID,
+                    **({"mcpServers": mcp_servers, "mcpAutoApprove": bool(payload.get("mcpAutoApprove", True))} if mcp_servers else {}),
+                    **({"jsonSchema": json_schema} if json_schema else {}),
                     **({"selectedImageName": selected_image_name} if selected_image_name else {}),
                     **({"unavailableImageNames": sorted(unavailable_images)} if unavailable_images else {}),
                 }
@@ -3338,7 +3701,7 @@ class Handler(BaseHTTPRequestHandler):
                 request_id = payload.get("requestId") if parsed.path.endswith("generate") else None
                 if request_id is not None and not valid_tts_job_id(request_id):
                     raise ValueError("Choose a valid speech request id.")
-                if text_job_running() or flux_job_snapshot()["status"] == "running" or qwen_turbo_setup_running() or text_model_install_running():
+                if text_job_running() or ARENA_MANAGER.is_running() or flux_job_snapshot()["status"] == "running" or qwen_turbo_setup_running() or text_model_install_running():
                     raise ValueError("Stop the active image/text response or model setup before starting an audio job.")
                 model = payload.get("model")
                 if model not in TTS_MODELS:
@@ -3444,7 +3807,7 @@ class Handler(BaseHTTPRequestHandler):
                 current = flux_job_snapshot()
                 with QWEN_JOB_LOCK:
                     qwen_setup_active = QWEN_JOB["status"] in ("setting_up", "downloading")
-                if current["status"] == "running" or tts_job_running() or text_job_running() or text_model_install_running() or qwen_setup_active:
+                if current["status"] == "running" or tts_job_running() or text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running() or qwen_setup_active:
                     self.send_json(409, {"error": "Wait for the current generation or model setup to finish."})
                     return
                 GENERATION_WORKER.close()
@@ -3452,7 +3815,7 @@ class Handler(BaseHTTPRequestHandler):
                 CUSTOM_IMAGE_GENERATION_WORKER.close()
                 QWEN_GENERATION_WORKER.close()
                 FLUX3_GENERATION_WORKER.close()
-                TEXT_GENERATION_WORKER.close()
+                MODEL_DECK.close_all()
                 INTEL_MEDIA.close()
                 flux2.release_pipeline()
                 result = storage_manager.cleanup_cache(ROOT, CACHE_DIR, force=True)
@@ -3476,15 +3839,18 @@ class Handler(BaseHTTPRequestHandler):
                 current = flux_job_snapshot()
                 with QWEN_JOB_LOCK:
                     qwen_setup_active = QWEN_JOB["status"] in ("setting_up", "downloading")
-                if current["status"] == "running" or tts_job_running() or text_job_running() or text_model_install_running() or qwen_setup_active:
+                if current["status"] == "running" or tts_job_running() or text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running() or qwen_setup_active:
                     self.send_json(409, {"error": "Wait for the current generation or model setup to finish."})
                     return
 
                 GENERATION_WORKER.close()
                 TAME_PONY_GENERATION_WORKER.close()
+                CUSTOM_IMAGE_GENERATION_WORKER.close()
+                TTS_GENERATION_WORKER.close()
                 QWEN_GENERATION_WORKER.close()
                 FLUX3_GENERATION_WORKER.close()
-                TEXT_GENERATION_WORKER.close()
+                MODEL_DECK.close_all()
+                MCP_HUB.close_all()
                 with TEXT_JOB_LOCK:
                     TEXT_JOB.update(id=None, threadId=None, status="idle", partialText="", partialReasoning="", result=None, image=None, error=None,
                                     errorCode=None, failureDiagnostics=None, residentModel=None, modelLoad=False, unavailableDocumentIds=None)
@@ -3626,7 +3992,7 @@ class Handler(BaseHTTPRequestHandler):
                         if FLUX_JOB["status"] == "running":
                             raise ValueError("Stop generation before removing a model.")
                     if is_gguf_id(model):
-                        if text_job_running():
+                        if text_job_running() or ARENA_MANAGER.is_running():
                             raise ValueError("Finish the active chat before unlinking a GGUF image model.")
                         INTEL_MEDIA.close()
                         custom_entry = custom_image_registry.MODEL_REGISTRY.get(model)
@@ -3645,7 +4011,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if model == flux3.MODEL_KEY:
                     if parsed.path.endswith("install"):
-                        if flux_job_snapshot()["status"] == "running" or tts_job_running() or text_job_running() or text_model_install_running():
+                        if flux_job_snapshot()["status"] == "running" or tts_job_running() or text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running():
                             raise ValueError("Finish the active image, audio, or text job before setting up FLUX.3 Klein.")
                         if any(
                             item["state"] in ("downloading", "verifying", "preparing", "removing")
@@ -3669,7 +4035,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if model == QWEN_TURBO_MODEL_ID:
                     if parsed.path.endswith("install"):
-                        if flux_job_snapshot()["status"] == "running" or tts_job_running() or text_job_running() or text_model_install_running():
+                        if flux_job_snapshot()["status"] == "running" or tts_job_running() or text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running():
                             raise ValueError("Finish the active image, audio, or text job before setting up Qwen Turbo.")
                         start_qwen_turbo_setup()
                     elif parsed.path.endswith("pause"):
@@ -3704,13 +4070,13 @@ class Handler(BaseHTTPRequestHandler):
                     if parsed.path.endswith("install") and not intel_media_supported():
                         raise ValueError(INTEL_MEDIA_PLATFORM_NOTE)
                     if parsed.path.endswith("remove"):
-                        if VIDEO_JOBS.running() or text_job_running() or flux_job_snapshot()["status"] == "running":
+                        if VIDEO_JOBS.running() or text_job_running() or ARENA_MANAGER.is_running() or flux_job_snapshot()["status"] == "running":
                             raise ValueError("Finish or stop the current job before removing an Intel media model.")
                         INTEL_MEDIA.close()
                 if parsed.path.endswith("install"): MODEL_MANAGER.start(model)
                 elif parsed.path.endswith("pause"): MODEL_MANAGER.cancel(model)
                 else:
-                    if (model in flux2.KLEIN_MODEL_KEYS or model == APPLE_IMAGE_ID) and text_job_running():
+                    if (model in flux2.KLEIN_MODEL_KEYS or model == APPLE_IMAGE_ID) and (text_job_running() or ARENA_MANAGER.is_running()):
                         raise ValueError("Wait for the active chat response before removing a Klein image model.")
                     with FLUX_JOB_LOCK:
                         if FLUX_JOB["status"] == "running": raise ValueError("Stop generation before removing a model.")
@@ -3730,7 +4096,7 @@ class Handler(BaseHTTPRequestHandler):
         if current["status"] == "running":
             self.send_json(409, {"error": "A generation job is already running."})
             return
-        if text_job_running() or text_model_install_running() or tts_job_running() or qwen_turbo_setup_running():
+        if text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running() or tts_job_running() or qwen_turbo_setup_running():
             self.send_json(409, {"error": "Stop the active text/audio response or model setup before starting image generation."})
             return
 
@@ -3814,22 +4180,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(202, {"job": flux_job_snapshot()})
 
 
-def run_server(port: int = 8000, *, allow_cors: bool = False) -> None:
+def _run_background_cache_cleanup() -> None:
+    try:
+        cleanup = storage_manager.cleanup_cache(ROOT, CACHE_DIR)
+        if cleanup["removedFiles"]:
+            print(
+                f"Cache cleanup removed {cleanup['removedFiles']} file(s) "
+                f"({cleanup['removedBytes']} bytes).",
+                flush=True,
+            )
+    except Exception as error:
+        print(f"Background cache cleanup skipped: {error}", flush=True)
+
+
+def run_server(port: int = 8000, *, allow_cors: bool = False, auth_token: str | None = None) -> None:
     OUTPUTS.mkdir(parents=True, exist_ok=True)
-    cleanup = storage_manager.cleanup_cache(ROOT, CACHE_DIR)
-    if cleanup["removedFiles"]:
-        print(
-            f"Cache cleanup removed {cleanup['removedFiles']} file(s) "
-            f"({cleanup['removedBytes']} bytes).",
-            flush=True,
-        )
 
     class ConfiguredHandler(Handler):
         pass
 
     ConfiguredHandler.allow_cors = allow_cors
+    ConfiguredHandler.auth_token = auth_token or None
     server = ThreadingHTTPServer(("127.0.0.1", port), ConfiguredHandler)
-    print(f"Fern API running on http://127.0.0.1:{port}", flush=True)
+    actual_port = int(server.server_address[1])
+    print(f"FERN_READY {json.dumps({'port': actual_port})}", flush=True)
+    print(f"Fern API running on http://127.0.0.1:{actual_port}", flush=True)
+    if hasattr(signal, "SIGTERM") and threading.current_thread() is threading.main_thread():
+        def _handle_sigterm(_signum: int, _frame: Any) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        try:
+            signal.signal(signal.SIGTERM, _handle_sigterm)
+        except (ValueError, OSError):
+            pass
+    threading.Thread(target=_run_background_cache_cleanup, name="fern-cache-cleanup", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -3838,6 +4221,8 @@ def run_server(port: int = 8000, *, allow_cors: bool = False) -> None:
         for cancel_event in (FLUX_CANCEL_EVENT, TEXT_CANCEL_EVENT, TTS_CANCEL_EVENT):
             if cancel_event is not None:
                 cancel_event.set()
+        LOCAL_AI_SERVER.stop()
+        MCP_HUB.close_all()
         INTEL_MEDIA.interrupt()
         GENERATION_WORKER.close()
         TAME_PONY_GENERATION_WORKER.close()
@@ -3845,7 +4230,7 @@ def run_server(port: int = 8000, *, allow_cors: bool = False) -> None:
         TTS_GENERATION_WORKER.close()
         QWEN_GENERATION_WORKER.close()
         FLUX3_GENERATION_WORKER.close()
-        TEXT_GENERATION_WORKER.close()
+        MODEL_DECK.close_all()
         VIDEO_JOBS.close()
         INTEL_MEDIA.close()
         server.server_close()
@@ -3855,13 +4240,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Fern image generation API server")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--cors", action="store_true", help="Allow cross-origin requests (dev mode)")
+    parser.add_argument("--auth-token", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    auth_token = args.auth_token or os.environ.pop("FERN_API_TOKEN", "").strip() or None
     if args.desktop and os.name == "nt":
         from windows_service_job import contain_service_process_tree
 
         contain_service_process_tree()
-    run_server(args.port, allow_cors=args.cors)
+    run_server(args.port, allow_cors=args.cors, auth_token=auth_token)
 
 
 if __name__ == "__main__":

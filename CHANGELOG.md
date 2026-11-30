@@ -6,6 +6,25 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.50] - 2026-11-30
+
+### Added
+
+- Unified **Settings** hub (`Ctrl+,` / `Cmd+,`) consolidating **General**, **Models** (with embedded **GPU Memory & Active Slots**), **Developer & MCP**, and **Local data** into a single left-rail settings screen.
+- Dual-slot **GPU Memory & Active Slots** manager inside Settings → Models: live VRAM fuel gauge, hover footprint previews, Slot A / Slot B loading & swapping, one-click Split Chat handoff, speculative decoding, and idle auto-unload.
+- **Developer & MCP** workspace: OpenAI- and Anthropic-compatible local AI server with API key masking, live hardware telemetry, MCP tool server management, and local model benchmarking.
+- **Hugging Face Hub** model discovery and download directly inside Settings → Models.
+- Interactive **Artifact Drawer** (sandboxed HTML/SVG/Mermaid previews), **Before/After** image comparison slider, **Quick-Chat** spotlight overlay, **Keyboard Shortcuts** sheet (`Ctrl+/`), **Personas**, **Project Settings**, **Audio Waveform** player, and local **Whisper** voice dictation.
+- **Apple Silicon (`macOS arm64`)** release build with precompiled Metal `llama.cpp` shaders and unified-memory telemetry (supporting up to 256 GB+ Mac Studio systems).
+- **Linux AppImage (`x86_64`)** release build for Ubuntu, Linux Mint, and other Debian/RPM distributions alongside the Omarchy Arch package.
+- Automatic **NVIDIA / AMD Vulkan** routing and **CPU fallback** (`AUTO`) on Linux and Windows so non-Intel GPUs (RTX 3090, GTX 1060, Vega 64) and CPU-only machines work out of the box.
+
+### Improved
+
+- Decluttered sidebar navigation to focus on workspaces (`Images`, `Video`), active threads, and a single `Settings` entry.
+- Refreshed monochrome design system with Geist (default) and Inter font selection, strictly 3 font weights (`400 / 500 / 600`), Phosphor icons, whisper-light light-mode hovers, and zero focus-ring glare.
+- Hardened backend API security (host/origin guards, path confinement, safe subprocess execution) and fixed streaming reconciliation on Stop, keep-alive highlight cleanup, and reload timer cleanup.
+
 ## [0.1.49] - 2026-11-28
 
 ### Added

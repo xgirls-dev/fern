@@ -1,7 +1,9 @@
 import { useRef } from "react";
+import { WarningCircleIcon as WarningCircle } from "@phosphor-icons/react/dist/csr/WarningCircle";
 import type { RuntimeStatus } from "../lib/types";
 import { useModalFocus } from "../hooks/useModalFocus";
 import { Button } from "./ui/controls";
+import { Disclosure } from "./ui/Disclosure";
 
 interface RuntimeLoadingDialogProps {
   onDismiss: () => void;
@@ -71,20 +73,19 @@ export function RuntimeLoadingDialog({
             className={failed ? "runtime-failure-mark" : "spinner"}
             aria-hidden="true"
           >
-            {failed ? "!" : null}
+            {failed ? <WarningCircle size={16} aria-hidden="true" /> : null}
           </span>
           <strong>{message}</strong>
           {!connecting && device ? <span className="runtime-loading-device">{formatDevice(device)}</span> : null}
         </div>
 
         {logs.length > 0 || (connecting && connectionError) ? (
-          <details className="runtime-loading-log">
-            <summary>Technical details</summary>
+          <Disclosure className="runtime-loading-log" label="Technical details">
             {connecting && connectionError ? <div>{connectionError}</div> : null}
             {logs.slice(-4).map((log, index) => (
               <div key={`${log}-${index}`}>{log}</div>
             ))}
-          </details>
+          </Disclosure>
         ) : null}
 
         {failed ? (

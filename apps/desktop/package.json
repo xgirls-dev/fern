@@ -1,6 +1,6 @@
 {
   "name": "@fern/desktop",
-  "version": "0.1.49",
+  "version": "0.1.50",
   "private": true,
   "description": "Fern local-first desktop studio for OpenVINO image, text, and audio models",
   "author": "Fern",
@@ -16,18 +16,28 @@
     "preview": "cross-env ELECTRON_RUN_AS_NODE= electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "package": "npm run build && electron-builder --win nsis --publish never",
+    "package:release": "npm run build && electron-builder --publish always",
     "package:omarchy": "npm run build && electron-builder --linux dir --x64 --publish never -c.directories.output=release-omarchy",
+    "package:linux": "npm run build && electron-builder --linux AppImage --x64 --publish never -c.directories.output=release-linux",
     "package:macos": "npm run build && electron-builder --mac zip --arm64 --publish never -c.directories.output=release-macos"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@fontsource-variable/geist": "^5.3.0",
+    "@fontsource-variable/geist-mono": "^5.3.0",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "electron-updater": "^6.8.11",
     "hast-util-to-jsx-runtime": "^2.3.7",
     "highlight.js": "~11.11.0",
+    "katex": "^0.19.1",
     "lowlight": "^3.3.0",
-    "lucide-react": "^1.25.0",
+    "mermaid": "^12.4.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
     "remark-parse": "^11.0.0",
     "remark-rehype": "^11.1.2",
     "remend": "1.5.0",
@@ -35,6 +45,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
+    "@types/katex": "^0.16.8",
     "@types/node": "^22.15.21",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.5",
@@ -52,6 +63,12 @@
     "compression": "normal",
     "copyright": "Copyright (c) 2026",
     "asar": true,
+    "publish": [
+      {
+        "provider": "github",
+        "releaseType": "release"
+      }
+    ],
     "directories": {
       "buildResources": "resources",
       "output": "release"
@@ -135,6 +152,8 @@
     },
     "linux": {
       "executableName": "fern",
+      "category": "Graphics",
+      "artifactName": "Fern-${version}-x86_64.${ext}",
       "icon": "resources/icon.png",
       "extraResources": [
         {

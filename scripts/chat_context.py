@@ -33,10 +33,25 @@ def validate_context_size(requested: object, maximum: int | None = None) -> int:
     return requested
 
 
-def validate_gguf_load_options(options: object, context_size: int) -> dict[str, Any]:
+def validate_gguf_load_options(
+    options: object,
+    context_size: int,
+    *,
+    allowed_draft_paths: set[str] | None = None,
+) -> dict[str, Any]:
     if options is None:
         return {}
-    if not isinstance(options, dict) or set(options) - {"flashAttention", "promptBatch", "microBatch", "keyCacheType", "valueCacheType"}:
+    allowed_keys = {
+        "flashAttention",
+        "promptBatch",
+        "microBatch",
+        "keyCacheType",
+        "valueCacheType",
+        "gpuLayers",
+        "draftModelPath",
+        "draftMax",
+    }
+    if not isinstance(options, dict) or set(options) - allowed_keys:
         raise ValueError("Choose valid GGUF load settings.")
     if options.get("flashAttention", "auto") not in ("auto", "on", "off"):
         raise ValueError("Choose Auto, On, or Off for Flash Attention.")
@@ -52,6 +67,20 @@ def validate_gguf_load_options(options: object, context_size: int) -> dict[str, 
     for key in ("keyCacheType", "valueCacheType"):
         if key in options and options[key] not in KV_CACHE_TYPES:
             raise ValueError("Choose a supported KV cache type.")
+    if "gpuLayers" in options and options["gpuLayers"] is not None:
+        gpu_layers = options["gpuLayers"]
+        if type(gpu_layers) is not int or not 0 <= gpu_layers <= 999:
+            raise ValueError("GPU offload layers must be a whole number between 0 and 999.")
+    if "draftModelPath" in options and options["draftModelPath"] is not None:
+        draft_path = options["draftModelPath"]
+        if not isinstance(draft_path, str) or not draft_path.strip() or not draft_path.lower().endswith(".gguf"):
+            raise ValueError("Draft model path must point to a local .gguf file.")
+        if allowed_draft_paths is not None and draft_path not in allowed_draft_paths:
+            raise ValueError("Draft model must be an installed local GGUF model in Fern's library.")
+    if "draftMax" in options and options["draftMax"] is not None:
+        draft_max = options["draftMax"]
+        if type(draft_max) is not int or not 1 <= draft_max <= 32:
+            raise ValueError("Speculative draft tokens must be a whole number between 1 and 32.")
     return options
 
 
