@@ -31,7 +31,7 @@ PYTHONNOUSERSITE=1 "$python" scripts/check-release-runtime.py
 "$python" scripts/audit-release-resources.py --stage
 
 find "$home" -type d -name __pycache__ -prune -exec rm -rf -- {} +
-find "$packages" -type d \( -name tests -o -name test -o -name testing -o -name include -o -name cmake \) -prune -exec rm -rf -- {} +
+find "$packages" -type d \( -name tests -o -name test -o -name include -o -name cmake \) -prune -exec rm -rf -- {} +
 mkdir "$stage/runtime"
 mv -- "$home" "$stage/runtime/python-home"
 rm -rf -- "$desktop/resources/runtime-linux"

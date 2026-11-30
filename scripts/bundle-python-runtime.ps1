@@ -61,7 +61,7 @@ if (Test-Path $DuplicateSitePackages) {
     Remove-Item $DuplicateSitePackages -Recurse -Force
 }
 
-$SiteExcludeDirs = @("__pycache__", "tests", "test", "testing", "include", "cmake")
+$SiteExcludeDirs = @("__pycache__", "tests", "test", "include", "cmake")
 $SiteExcludeArgs = $SiteExcludeDirs | ForEach-Object { "/XD", $_ }
 
 robocopy $SitePackages $SitePackagesTarget /E /NFL /NDL /NJH /NJS /nc /ns /np @SiteExcludeArgs /XF *.pdb *.lib | Out-Null

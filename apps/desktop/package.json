@@ -4,6 +4,7 @@
   "private": true,
   "description": "Fern local-first desktop studio for OpenVINO image, text, and audio models",
   "author": "Fern",
+  "repository": "https://github.com/xgirls-dev/fern",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -66,6 +67,8 @@
     "publish": [
       {
         "provider": "github",
+        "owner": "xgirls-dev",
+        "repo": "fern",
         "releaseType": "release"
       }
     ],
