@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,13 +10,16 @@ import { verifyChatComposer } from "./chat-composer.mjs";
 const executablePath = process.env.FERN_E2E_EXECUTABLE;
 assert(executablePath, "Set FERN_E2E_EXECUTABLE to the Fern.app executable.");
 assert.equal(process.arch, "arm64");
+const env = { ...process.env };
+delete env.PYTHONDONTWRITEBYTECODE;
+delete env.PYTHONPYCACHEPREFIX;
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-macos-preview-"));
 let app;
 try {
   app = await electron.launch({
     executablePath,
     args: [`--user-data-dir=${path.join(scratch, "profile")}`],
-    env: { ...process.env, FERN_ROOT: path.join(scratch, "data"), FERN_E2E_HEADLESS: "1" },
+    env: { ...env, FERN_ROOT: path.join(scratch, "data"), FERN_E2E_HEADLESS: "1" },
     timeout: 90_000,
   });
   app.process().stderr?.on("data", (chunk) => process.stderr.write(chunk));
@@ -54,3 +58,7 @@ try {
   if (app) await app.close();
   await rm(scratch, { recursive: true, force: true });
 }
+
+const appPath = path.resolve(path.dirname(executablePath), "../..");
+execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath], { stdio: "inherit" });
+console.log("The macOS app signature is valid after startup and shutdown.");
