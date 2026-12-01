@@ -6,6 +6,10 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the macOS app's code signature valid after its bundled Python service starts.
+
 ## [0.1.50] - 2026-11-30
 
 ### Added
