@@ -108,6 +108,20 @@ class ApiSecurityTests(unittest.TestCase):
         self.assertNotEqual(normalized.get("access-control-allow-origin"), "*")
         self.assertIn("Authorization", normalized.get("access-control-allow-headers", ""))
 
+    def test_tls_ca_bundle_defaults_to_certifi_and_preserves_override(self) -> None:
+        env: dict[str, str] = {}
+        configured = api_server._configure_tls_ca_bundle(env)
+        self.assertIsNotNone(configured)
+        self.assertTrue(Path(configured).is_file())
+        self.assertEqual(env["SSL_CERT_FILE"], configured)
+        self.assertEqual(env["REQUESTS_CA_BUNDLE"], configured)
+
+        custom_env = {"SSL_CERT_FILE": "/custom/ca-bundle.pem"}
+        kept = api_server._configure_tls_ca_bundle(custom_env)
+        self.assertEqual(kept, "/custom/ca-bundle.pem")
+        self.assertEqual(custom_env["SSL_CERT_FILE"], "/custom/ca-bundle.pem")
+        self.assertNotIn("REQUESTS_CA_BUNDLE", custom_env)
+
 
 if __name__ == "__main__":
     unittest.main()

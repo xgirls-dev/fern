@@ -111,11 +111,10 @@ class TtsGenerationWorker:
                     if not line:
                         continue
                     qwen_prefix = "FERN_QWEN_EVENT:"
-                    flux3_prefix = "FERN_FLUX3_EVENT:"
-                    if line.startswith((event_prefix, qwen_prefix, flux3_prefix)):
+                    if line.startswith((event_prefix, qwen_prefix)):
                         prefix = next(
                             prefix
-                            for prefix in (event_prefix, qwen_prefix, flux3_prefix)
+                            for prefix in (event_prefix, qwen_prefix)
                             if line.startswith(prefix)
                         )
                         event = json.loads(line[len(prefix):])

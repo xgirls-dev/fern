@@ -29,7 +29,7 @@ const { page, errors, close } = await fixture({
   textStatus: { models: [{ id: "local", name: "Local model", format: "gguf", installed: true }],
     ggufAvailable: true, job: { id: null, status: "idle" } },
 });
-const threadButton = (title) => page.getByRole("button", { name: `Text thread: ${title}`, exact: true });
+const threadButton = (title) => page.getByRole("button", { name: `Chat: ${title}`, exact: true });
 
 async function checkFirstFrame(title, targetId, { expectedRows, resizeTo } = {}) {
   const button = threadButton(title);

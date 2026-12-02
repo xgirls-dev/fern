@@ -22,11 +22,15 @@ function formatModelPath(path: string): string {
 function formatDevice(device: string): string {
   switch (device.toUpperCase()) {
     case "GPU":
+      return "GPU";
     case "INTEL_GPU":
       return "Intel GPU";
     case "NVIDIA_GPU":
     case "NVIDIA":
       return "NVIDIA GPU";
+    case "APPLE_GPU":
+    case "METAL":
+      return "Apple GPU";
     case "CPU":
       return "CPU";
     default:
@@ -87,7 +91,7 @@ export function PreviewMetadataHud({ image }: PreviewMetadataHudProps) {
       value: image.modelLabel ?? (image.model === "qwen21-turbo"
         ? "Qwen Image 2.1 Turbo · official"
         : image.model === "flux3-klein"
-          ? "FLUX.3 Klein · INT4"
+          ? "FLUX.3 Klein · Vulkan"
           : image.model === "tame-pony-v25-sdxl" || image.model === "tame-pony-v25-sdxl-int8"
             ? image.model.endsWith("-int8") ? "Tame Pony · SDXL INT8" : "Tame Pony · SDXL"
           : isKleinLoraModel(image.model) ? `FLUX.2 ${kleinLoraLabel(image.model)}` : `FLUX.2 Klein ${image.model?.toUpperCase()}`),

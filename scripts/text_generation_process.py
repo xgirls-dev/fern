@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -59,7 +60,10 @@ def terminate_tree(process: subprocess.Popen[str] | None) -> None:
         if process.poll() is None:
             process.terminate()
     else:
-        process.terminate()
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            process.terminate()
 
 
 def stop_unloaded_engine(engine: psutil.Process) -> None:
@@ -181,6 +185,11 @@ class TextGenerationProcess:
             try:
                 process.wait(timeout=4)
             except subprocess.TimeoutExpired:
+                if os.name != "nt":
+                    try:
+                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
                 process.kill()
                 process.wait(timeout=4)
         for stream in (process.stdin, process.stdout):
@@ -280,6 +289,7 @@ class TextGenerationProcess:
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
+                    start_new_session=(os.name != "nt"),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 self._process = process

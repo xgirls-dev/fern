@@ -1,6 +1,6 @@
 {
   "id": "klein-4b-mlx",
-  "label": "Klein 4B · MLX",
+  "label": "FLUX.2 Klein 4B · MLX",
   "repo": "mlx-community/flux2-klein-4b-4bit",
   "revision": "860e87183ceb29e39627c0612ebd66d8ea66e68c",
   "folder": "flux2-klein-4b-mlx-int4",

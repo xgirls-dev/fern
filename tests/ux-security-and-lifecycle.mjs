@@ -126,9 +126,10 @@ try {
   await page.keyboard.press("Control+f");
   await expect(page.locator(".text-find-bar")).toHaveCount(0);
 
-  // 5. Visit Models, then leave to General -> zero background /api/models polling leaks.
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  // 5. Visit Models, then leave to Settings -> General -> zero background /api/models polling leaks.
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.waitForTimeout(300);
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   const countAtLeave = modelPolls.length;
   await page.waitForTimeout(2500);

@@ -73,7 +73,7 @@ try {
   }), "Undo and dismissal should fit in a narrow conversation");
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  await button("Text thread: Second chat").click();
+  await button("Chat: Second chat").click();
   await expect(composer).toHaveValue("Other chat draft");
   await expect(undo).toHaveCount(0);
   await remove("other-prompt", "Delete message", "Delete this message?");
@@ -82,7 +82,7 @@ try {
   await expect(row("other-prompt")).toBeFocused();
   await expect(undo).toHaveCount(0);
 
-  await button("Text thread: First chat").click();
+  await button("Chat: First chat").click();
   await expect(page.getByText("Message and reply deleted.", { exact: true })).toBeVisible();
   await undo.click();
   await expect(row("first-prompt")).toBeFocused();
@@ -204,7 +204,7 @@ try {
   await expect(row("poster")).toHaveCount(0);
   await expect(undo).toHaveCount(0);
 
-  await button("Text thread: Chat with snapshots").click();
+  await button("Chat: Chat with snapshots").click();
   await remove("current-notes-reply", "Delete this version", "Delete reply version 2?");
   const notesReply = feed.getByRole("article", { name: "Model response" });
   await expect(notesReply).toContainText("First notes answer");

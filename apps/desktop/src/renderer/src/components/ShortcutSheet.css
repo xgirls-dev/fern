@@ -1,7 +1,8 @@
+@layer workspaces {
 .shortcut-sheet-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 460;
+  z-index: 440;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -295,4 +296,5 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
 }

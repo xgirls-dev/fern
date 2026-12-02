@@ -21,6 +21,7 @@ import { Button } from "./ui/controls";
 import { Tooltip } from "./ui/Tooltip";
 
 const StreamingCode = createContext(false);
+const AllowArtifacts = createContext(true);
 const DocumentCitations = createContext<{
   sources: ReadonlyMap<number, ChatDocumentSource>;
   onOpen: OpenDocumentSource;
@@ -67,6 +68,7 @@ const CODE_EXTENSIONS: Record<string, string> = {
 
 function CodeBlock({ children }: ComponentPropsWithoutRef<"pre">) {
   const streaming = useContext(StreamingCode);
+  const allowArtifacts = useContext(AllowArtifacts);
   const code = isValidElement<{ className?: string; children?: unknown }>(children) ? children.props : undefined;
   const language = code?.className?.match(/\blanguage-([\w+#.-]+)/)?.[1];
   const source = typeof code?.children === "string" ? code.children : undefined;
@@ -92,7 +94,7 @@ function CodeBlock({ children }: ComponentPropsWithoutRef<"pre">) {
 
   const scrollable = overflowing && !wrap;
   const isRunnableScript = previewLang === "js" || previewLang === "javascript";
-  const canPreviewArtifact = !streaming && !!source && (
+  const canPreviewArtifact = allowArtifacts && !streaming && !!source && (
     previewLang === "html" || previewLang === "htm" || previewLang === "svg" || isRunnableScript
   );
   const lines = source ? source.replace(/\n$/, "").split("\n") : [];
@@ -371,8 +373,9 @@ const MarkdownBlock = memo(function MarkdownBlock({ node }: { node: RootContent 
   (!isTable(next.node) && !isTable(previous.node) && sameHastNode(previous.node, next.node)));
 
 export const TextMarkdown = memo(function TextMarkdown({ content, streaming = false, receivingReply = streaming, stopped = false, preserveSelection = false,
-  documentSources, onOpenSource }: {
+  allowArtifacts = true, documentSources, onOpenSource }: {
   content: string; streaming?: boolean; receivingReply?: boolean; stopped?: boolean; preserveSelection?: boolean;
+  allowArtifacts?: boolean;
   documentSources?: readonly ChatDocumentSource[]; onOpenSource?: OpenDocumentSource;
 }) {
   const { blocks: parsed, pending } = useChatMarkdown(content, streaming, receivingReply, stopped);
@@ -403,7 +406,9 @@ export const TextMarkdown = memo(function TextMarkdown({ content, streaming = fa
     return () => window.clearTimeout(timer);
   }, [waitingWithPreview]);
   return <StreamingCode.Provider value={streaming}>
-    <DocumentCitations.Provider value={citations}>{elements}</DocumentCitations.Provider>
+    <AllowArtifacts.Provider value={allowArtifacts}>
+      <DocumentCitations.Provider value={citations}>{elements}</DocumentCitations.Provider>
+    </AllowArtifacts.Provider>
     {formatting && <div data-chat-markdown-formatting="" data-chat-markdown-pending={!hasBlocks || undefined}
       hidden={waitingWithPreview && !formattingDelayElapsed}>
       <span className="text-thinking">Formatting response…</span>

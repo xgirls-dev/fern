@@ -19,7 +19,7 @@ interface ToolCallCardsProps {
 
 export const ToolCallCards = memo(function ToolCallCards({ jobId, events }: ToolCallCardsProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [deciding, setDeciding] = useState<{ id: string; decision: "allow" | "always" | "deny" } | null>(null);
 
   if (!events?.length) return null;
 
@@ -28,13 +28,13 @@ export const ToolCallCards = memo(function ToolCallCards({ jobId, events }: Tool
 
   const decide = async (callId: string, decision: "allow" | "always" | "deny") => {
     if (!jobId) return;
-    setDecidingId(callId);
+    setDeciding({ id: callId, decision });
     try {
       await approveChatToolCall(jobId, callId, decision);
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not send tool approval decision.", "error");
     } finally {
-      setDecidingId((cur) => (cur === callId ? null : cur));
+      setDeciding((cur) => (cur?.id === callId ? null : cur));
     }
   };
 
@@ -93,7 +93,8 @@ export const ToolCallCards = memo(function ToolCallCards({ jobId, events }: Tool
                   <Button
                     variant="primary"
                     className="ui-button--sm"
-                    disabled={decidingId === event.id}
+                    loading={deciding?.id === event.id && deciding.decision === "allow"}
+                    disabled={deciding?.id === event.id}
                     onClick={() => void decide(event.id, "allow")}
                   >
                     Allow once
@@ -101,7 +102,8 @@ export const ToolCallCards = memo(function ToolCallCards({ jobId, events }: Tool
                   <Button
                     variant="secondary"
                     className="ui-button--sm"
-                    disabled={decidingId === event.id}
+                    loading={deciding?.id === event.id && deciding.decision === "always"}
+                    disabled={deciding?.id === event.id}
                     onClick={() => void decide(event.id, "always")}
                   >
                     Always allow
@@ -109,7 +111,8 @@ export const ToolCallCards = memo(function ToolCallCards({ jobId, events }: Tool
                   <Button
                     variant="ghost"
                     className="ui-button--sm"
-                    disabled={decidingId === event.id}
+                    loading={deciding?.id === event.id && deciding.decision === "deny"}
+                    disabled={deciding?.id === event.id}
                     onClick={() => void decide(event.id, "deny")}
                   >
                     Deny

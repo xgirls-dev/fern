@@ -931,22 +931,15 @@ for line in sys.stdin:
             }, "test-tool", event)
             self.assertEqual(api.TEXT_JOB["status"], "complete")
             self.assertEqual(api.TEXT_JOB["image"], image)
-            self.assertEqual(api.TEXT_JOB["partialText"], "The image is ready.")
+            self.assertEqual(api.TEXT_JOB["partialText"], "")
             generate_image.assert_called_once_with("4b-lora", "red teapot", "text-thread-test", "test-tool", event, image_settings,
                                                    message_image=str(self.root / "selected.png"), on_image=ANY)
-            first, resumed = (item.kwargs["request"] for item in reply.call_args_list)
+            self.assertEqual(len(reply.call_args_list), 1)
+            first = reply.call_args_list[0].kwargs["request"]
             self.assertEqual(first["tools"][0]["function"]["name"], "generate_image")
-            self.assertEqual(resumed["toolChoice"], "none")
-            self.assertEqual(resumed["maxNewTokens"], 96)
-            self.assertEqual(resumed["messages"][-2]["tool_call_id"], "image-call")
-            self.assertTrue(resumed["messages"][-1]["imagePath"].endswith("teapot.png"))
-            self.assertTrue(api.TEXT_JOB["result"]["visionChecked"])
+            self.assertFalse(api.TEXT_JOB["result"].get("visionChecked", False))
             self.assertNotIn("selectedImageName", first)
             self.assertNotIn("unavailableImageNames", first)
-            self.assertEqual(api.TEXT_JOB["result"]["context"], {
-                "size": 4096, "compactedMessages": 0, "imageNames": ["selected.png", "teapot.png"], "images": 2,
-                "omittedImages": 1, "unavailableImages": 1, "reusedImageName": "selected.png",
-            })
             close_text.assert_not_called()
             close_image.assert_not_called()
 

@@ -1,3 +1,4 @@
+@layer workspaces {
 .settings-hub {
   display: grid;
   grid-template-columns: 212px minmax(0, 1fr);
@@ -119,4 +120,5 @@
     min-height: 30px;
     padding: 0 10px;
   }
+}
 }

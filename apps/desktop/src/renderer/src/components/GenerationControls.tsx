@@ -167,12 +167,11 @@ export function GenerationControls({
 }: GenerationControlsProps) {
   const loras = selectedImageLoras(settings);
   const isQwenTurbo = settings.model === "qwen21-turbo";
-  const isFlux3Klein = settings.model === "flux3-klein";
   const isCustomImage = settings.model?.startsWith("custom-") ?? false;
   const fixedPreset = fixedImagePreset(settings.model);
   const fixedSizes = fixedPreset?.sizes;
   const adjustableSteps = Boolean(fixedPreset?.maximumSteps);
-  const hasFixedSampling = isQwenTurbo || isFlux3Klein || Boolean(fixedPreset);
+  const hasFixedSampling = isQwenTurbo || Boolean(fixedPreset);
   const hasFixedSteps = hasFixedSampling && !adjustableSteps;
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [referenceDragActive, setReferenceDragActive] = useState(false);
@@ -221,10 +220,10 @@ export function GenerationControls({
     });
     onSettingsChange({
       prompt: recipe.prompt,
-      width: fixedSizes ? settings.width : isFlux3Klein ? 1024 : recipe.width,
-      height: fixedSizes ? settings.height : isFlux3Klein ? 1024 : recipe.height,
-      steps: hasFixedSteps ? fixedPreset?.steps ?? (isFlux3Klein ? 16 : 8) : recipe.steps,
-      guidance: fixedPreset?.guidance ?? (hasFixedSampling ? (isFlux3Klein ? 0 : 1) : recipe.guidance),
+      width: fixedSizes ? settings.width : recipe.width,
+      height: fixedSizes ? settings.height : recipe.height,
+      steps: hasFixedSteps ? fixedPreset?.steps ?? 8 : recipe.steps,
+      guidance: fixedPreset?.guidance ?? (hasFixedSampling ? 1 : recipe.guidance),
     });
   };
 
@@ -350,8 +349,14 @@ export function GenerationControls({
             {isKleinLoraModel(settings.model) ? <p className="model-note field-note">Klein LoRA uses the Intel GPU and guidance 1.0. Attach up to four reference images.</p> : null}
             {hasFixedSampling ? (
               <p className="model-note field-note">
-                {fixedPreset ? (window.studio.platform === "darwin" ? "Text to image at 512 × 512 on Apple GPU." : fixedSizes ? "Text to image on Intel GPU. Choose a validated canvas size." : "Text to image on Intel GPU. Larger canvases take longer and use more memory.") : isFlux3Klein
-                  ? "FLUX.3 Klein uses 16 fixed steps and text-to-image only. GPU runs now use FP32 transformer inference; keep the canvas at 1024 × 1024 while output quality is rechecked."
+                {fixedPreset
+                  ? (window.studio.platform === "darwin"
+                    ? "Text to image at 512 × 512 on Apple GPU."
+                    : fixedSizes
+                      ? "Text to image on Intel GPU. Choose a validated canvas size."
+                      : maxReferenceImages(settings.model) > 0
+                        ? "Text to image and multi-reference editing on Intel GPU. Larger canvases take longer and use more memory."
+                        : "Text to image on Intel GPU. Larger canvases take longer and use more memory.")
                   : "Official Turbo runs 8 fixed steps and generates 1 image per request. Fern uses an available GPU automatically. This OpenVINO graph does not use the checkpoint’s KV cache, so it can be slower than CUDA Turbo. Larger canvases need more memory and take longer."}
               </p>
             ) : null}
@@ -559,7 +564,7 @@ export function GenerationControls({
             summary={hasFixedSteps
               ? fixedPreset
                 ? `${fixedPreset.steps} steps · guidance ${fixedPreset.guidance} (fixed)`
-                : isFlux3Klein ? "16 steps | no guidance (fixed)" : "8 steps | guidance 1.0 (fixed)"
+                : "8 steps | guidance 1.0 (fixed)"
               : `${settings.steps} steps | guidance ${settings.guidance}`}
           >
             <ImageSamplingFields model={settings.model} settings={settings} errors={errors} onChange={onSettingsChange} />

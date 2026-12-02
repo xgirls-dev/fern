@@ -55,7 +55,7 @@ try {
   connecting = true;
   await page.evaluate(() => sessionStorage.setItem("fern-fixture-hold-api", "1"));
   await page.reload();
-  await page.getByRole("button", { name: "Text thread: Poster", exact: true }).click();
+  await page.getByRole("button", { name: "Chat: Poster", exact: true }).click();
   await expect(page.getByText("Opening saved image…", { exact: true })).toHaveCount(posters.length);
   assert.deepEqual(prematureRequests, []);
   connecting = false;
@@ -81,7 +81,7 @@ try {
 
   redMissing = true;
   await page.reload();
-  await page.getByRole("button", { name: "Text thread: Poster", exact: true }).click();
+  await page.getByRole("button", { name: "Chat: Poster", exact: true }).click();
   const unavailable = page.locator(".text-generated-artifact").filter({ hasText: "Image unavailable" });
   await unavailable.scrollIntoViewIfNeeded();
   assert.equal(await unavailable.getByText("Image checked", { exact: true }).count(), 0);

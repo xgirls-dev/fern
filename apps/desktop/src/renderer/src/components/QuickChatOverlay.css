@@ -1,3 +1,4 @@
+@layer workspaces {
 .quick-chat-shell {
   width: 100vw;
   height: 100vh;
@@ -41,6 +42,16 @@
   background: var(--secondary-bg);
 }
 
+.quick-chat-model-select {
+  -webkit-app-region: no-drag;
+  height: 24px;
+  min-height: 24px;
+  max-width: 190px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
 .quick-chat-header-actions {
   display: inline-flex;
   align-items: center;
@@ -76,6 +87,20 @@
   font-size: 12px;
 }
 
+.quick-chat-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.quick-chat-placeholder--empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
 .quick-chat-answer .text-code-actions button[aria-label^="Preview "] {
   display: none;
 }
@@ -95,4 +120,5 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted-2);
+}
 }

@@ -1,14 +1,28 @@
 import { useId, type ComponentProps, type ReactNode, type Ref } from "react";
+import { CircleNotchIcon as CircleNotch } from "@phosphor-icons/react/dist/csr/CircleNotch";
 export { IconButton } from "./IconButton";
+export { ProgressBar } from "./Progress";
 export { Select } from "./Select";
 
 type ButtonProps = ComponentProps<"button"> & {
   variant?: "primary" | "secondary" | "ghost" | "danger";
+  loading?: boolean;
 };
 
 /** Shared interactive primitives. Keep their dimensions and states in design-system.css. */
-export function Button({ variant = "secondary", className = "", type = "button", ...props }: ButtonProps) {
-  return <button type={type} className={`ui-button ui-button--${variant} ${className}`} {...props} />;
+export function Button({ variant = "secondary", loading = false, disabled, className = "", type = "button", children, ...props }: ButtonProps) {
+  return (
+    <button
+      type={type}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      className={`ui-button ui-button--${variant}${loading ? " is-loading" : ""} ${className}`}
+      {...props}
+    >
+      {loading ? <CircleNotch size={14} className="spinner" aria-hidden="true" /> : null}
+      {children}
+    </button>
+  );
 }
 
 export function MenuItem({ destructive = false, className = "", type = "button", ref, ...props }: ComponentProps<"button"> & { destructive?: boolean; ref?: Ref<HTMLButtonElement> }) {

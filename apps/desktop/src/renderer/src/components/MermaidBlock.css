@@ -1,3 +1,4 @@
+@layer workspaces {
 .text-mermaid-label {
   display: inline-flex;
   align-items: center;
@@ -102,4 +103,5 @@
 .text-message-content .katex {
   font-size: 1.04em;
   color: var(--foreground);
+}
 }

@@ -1,3 +1,4 @@
+@layer workspaces {
 .chat-arena-bar {
   display: flex;
   align-items: center;
@@ -46,12 +47,6 @@
   }
 }
 
-@media (max-height: 580px) {
-  .chat-arena-bar:not([data-arena-active="true"]) {
-    display: none;
-  }
-}
-
 @media (max-height: 620px) {
   .chat-arena-bar {
     min-height: 28px;
@@ -95,4 +90,5 @@
   font-size: 11.5px;
   font-weight: 500;
   color: var(--muted);
+}
 }

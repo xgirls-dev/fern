@@ -157,6 +157,7 @@ export function StorageView({
     try { await window.studio.restoreWorkspaceBackup(preview.token); }
     catch (cause) {
       workspaceError(cause, "Could not restore this workspace.");
+    } finally {
       setAction(null);
     }
   };
@@ -166,6 +167,7 @@ export function StorageView({
     try { await window.studio.switchWorkspace(selectedWorkspace); }
     catch (cause) {
       workspaceError(cause, "Could not switch workspaces.");
+    } finally {
       setAction(null);
     }
   };
@@ -176,6 +178,8 @@ export function StorageView({
     try {
       const result = await clearGenerationCache();
       setStorage(result.storage);
+      const freed = result.cleanup?.removedBytes ?? 0;
+      notify(freed > 0 ? `Cleared ${formatBytes(freed)} of cache and unloaded resident models.` : "Cache cleared.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not clear the generation cache.");
     } finally {
@@ -190,6 +194,7 @@ export function StorageView({
       await onResetLocalData();
       setConfirmingReset(false);
       await refreshStorage();
+      notify("Local workspace data cleared.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not clear local data.");
     } finally {
@@ -280,7 +285,7 @@ export function StorageView({
               </article>
               {storage.video ? <article className="storage-card">
                 <span className="storage-icon"><Clapperboard size={16} aria-hidden="true" /></span>
-                <div><span>Video clips</span><strong>{formatBytes(storage.video.bytes)}</strong><small>{storage.video.fileCount} WebM files</small></div>
+                <div><span>Video clips</span><strong>{formatBytes(storage.video.bytes)}</strong><small>{storage.video.fileCount} {storage.video.fileCount === 1 ? "video file" : "video files"}</small></div>
               </article> : null}
               <article className="storage-card">
                 <span className="storage-icon"><AudioLines size={16} aria-hidden="true" /></span>
@@ -296,15 +301,15 @@ export function StorageView({
                   <small>Chats, attachments, and preferences</small>
                 </div>
               </article>
-              <article className="storage-card">
+              <article className="storage-card storage-card--with-action">
                 <span className="storage-icon">
                   <Database size={16} aria-hidden="true" />
                 </span>
                 <div>
                   <span>Downloaded models</span>
                   <strong>{formatBytes(storage.models.bytes)}</strong>
-                  <Button variant="ghost" onClick={onOpenModels}>Manage models</Button>
                 </div>
+                <Button variant="secondary" className="ui-button--sm storage-card-action" onClick={onOpenModels}>Manage models</Button>
               </article>
             </div>
           </>

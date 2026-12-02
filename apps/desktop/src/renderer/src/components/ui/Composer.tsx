@@ -319,7 +319,7 @@ export function ComposerActionButton({
       type={isStop ? "button" : "submit"}
       variant="primary"
       shape="circle"
-      className={`composer-submit ui-composer-submit${isStop ? " is-stop" : ""}${className ? ` ${className}` : ""}`}
+      className={`composer-submit ui-composer-submit${isStop ? " is-stop" : ""}${loading ? " is-loading" : ""}${className ? ` ${className}` : ""}`}
       disabled={disabled}
       onClick={isStop ? onStop : undefined}
       aria-busy={ariaBusy || undefined}

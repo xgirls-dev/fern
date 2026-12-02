@@ -47,11 +47,11 @@ try {
   await button("Return to draft").click();
   assert.equal(await page.locator("#prompt").inputValue(), draft);
   await setup.click();
-  await button("Images").click();
-  await page.getByRole("heading", { name: "Images", exact: true }).waitFor();
+  await button("Library").click();
+  await page.getByRole("heading", { name: "Library", exact: true }).waitFor();
   await button("Return to draft").waitFor();
   await page.reload();
-  await page.getByRole("heading", { name: "Images", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Library", exact: true }).waitFor();
   await button("Return to draft").click();
   assert.equal(await page.locator("#prompt").inputValue(), draft);
   await setup.click();
@@ -61,6 +61,7 @@ try {
   const kleinCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Klein 4B", exact: true }) });
   const install = kleinCard.getByRole("button", { name: "Install", exact: true });
   await expect(kleinCard.getByText("Recommended", { exact: true })).toBeVisible();
+  await kleinCard.getByRole("button", { name: "Details", exact: true }).click();
   await expect(install).toHaveAccessibleDescription(/Klein 4B\s+Download\s+4\.00 GB\s+Device/);
   await expect(install).toHaveAccessibleDescription(platform === "darwin" ? /Apple GPU/ : /Intel GPU, NVIDIA GPU.*CPU/);
   await expect(install).toHaveAccessibleDescription(/Free space\s+At least 6\.15 GB for a fresh install/);
@@ -96,12 +97,14 @@ try {
   await page.getByText("Gemma · 5.00 GB download", { exact: true }).waitFor();
   await page.getByText("Klein 4B · Installed", { exact: true }).waitFor();
   const gemmaCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Gemma", exact: true }) });
+  await gemmaCard.getByRole("button", { name: "Details", exact: true }).click();
   await expect(gemmaCard.locator("dl")).toContainText(platform === "darwin" ? "Apple GPU" : "Intel GPU");
   await expect(gemmaCard.locator("dl")).toContainText("5.54 GB for a fresh install");
   await expect(gemmaCard.locator("dl")).toContainText("Vision projector · 560 MB");
   if (platform !== "darwin") {
-    await expect(page.getByRole("article").filter({ hasText: "Qwen3 4B Instruct 2507" }))
-      .toContainText("Fern prepares the tokenizer and detokenizer");
+    const qwenCard = page.getByRole("article").filter({ hasText: "Qwen3 4B Instruct 2507" });
+    await qwenCard.getByRole("button", { name: "Details", exact: true }).click();
+    await expect(qwenCard).toContainText("Fern prepares the tokenizer and detokenizer");
   }
   await gemmaCard.getByRole("button", { name: "Download", exact: true }).click();
   await button("Use models in draft").click();
@@ -111,7 +114,8 @@ try {
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   const device = page.getByLabel("Generation device", { exact: true });
   await chooseSelectOption(device, "CPU");
-  await page.getByRole("button", { name: /Text thread: New text thread/ }).click();
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
+  await page.getByRole("button", { name: /Chat: New text thread/ }).click();
   await button("Chat settings").click();
   await button("Image").click();
   await button("Open compute settings").click();

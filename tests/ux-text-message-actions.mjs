@@ -165,8 +165,8 @@ try {
   await openMenu("reply-two");
   await item("Delete reply").click();
   await page.setViewportSize({ width: 1440, height: 880 });
-  await button("Text thread: Another chat").click();
-  await button("Text thread: Message actions").click();
+  await button("Chat: Another chat").click();
+  await button("Chat: Message actions").click();
   await expect(confirmation).toHaveCount(0);
   await expect(row("reply-two")).toContainText("Here is a second idea.");
 

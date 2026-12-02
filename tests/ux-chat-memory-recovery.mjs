@@ -109,7 +109,7 @@ try {
   }).toEqual(expect.arrayContaining(["A useful partial answer", "The workshop is ready for review."]));
 
   await page.setViewportSize({ width: 1200, height: 760 });
-  await button("Text thread: Earlier local chat").click();
+  await button("Chat: Earlier local chat").click();
   await expect(reply).toContainText("An earlier partial answer");
   await expect(reply).toContainText("The model ran out of memory.");
   await expect(reply).not.toContainText("/private/older.gguf");

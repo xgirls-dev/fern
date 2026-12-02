@@ -20,6 +20,8 @@ function formatDevice(device: string | null): string {
       return "Intel GPU";
     case "NVIDIA_GPU":
       return "NVIDIA GPU";
+    case "APPLE_GPU":
+      return "Apple GPU";
     case "CPU":
       return "CPU";
     default:

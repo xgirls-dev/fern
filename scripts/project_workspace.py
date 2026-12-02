@@ -37,8 +37,16 @@ _BLOCKED_SECRET_NAMES = {
     ".env", ".npmrc", ".netrc", ".pypirc", ".git-credentials",
     "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "credentials", "credentials.json",
     "authorized_keys", "known_hosts", "kubeconfig", "shadow", "passwd",
+    "mcp.json", "secrets.json", "secrets.yaml", "secrets.yml", "token.json",
+    "service-account.json", "terraform.tfstate", ".htpasswd",
 }
-_BLOCKED_SECRET_EXTS = {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".env", ".kdbx", ".ovpn"}
+_BLOCKED_SECRET_EXTS = {
+    ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".env", ".kdbx", ".ovpn",
+    ".tfvars", ".ppk",
+}
+
+_FERN_ROOT = Path(__file__).resolve().parents[1]
+_FERN_PROTECTED_DIRS = tuple((_FERN_ROOT / sub).resolve() for sub in ("data", "models", ".cache", ".runtime"))
 
 
 def _clean_segment(name: str) -> str:
@@ -77,6 +85,8 @@ def _resolve_root(workspace_path: str) -> Path:
     raw = str(workspace_path or "").strip()
     if not raw:
         raise ValueError("Provide a local workspace folder path.")
+    if raw.startswith("\\\\") or raw.startswith("//"):
+        raise ValueError("Network/UNC paths cannot be used as a project workspace.")
     root = Path(raw).expanduser().resolve()
     if not root.exists() or not root.is_dir():
         raise ValueError(f"Workspace directory not found: {raw}")
@@ -88,14 +98,28 @@ def _resolve_root(workspace_path: str) -> Path:
         home = None
     if home is not None and root == home:
         raise ValueError("Choose a specific project subfolder rather than your home directory.")
-    # Reject sensitive OS / hidden directories (e.g., ~/.ssh, ~/.aws, /etc, C:\Windows).
+    # Block Fern's own internal data/model/runtime directories (e.g., data/mcp.json).
+    for protected in _FERN_PROTECTED_DIRS:
+        if root == protected or root.is_relative_to(protected):
+            raise ValueError("Fern internal storage directories cannot be used as a project workspace.")
+    # Reject sensitive OS / hidden directories across any drive letter (e.g., ~/.ssh, /etc, X:\Windows, AppData).
     lower_str = str(root).lower().replace("\\", "/")
-    blocked_prefixes = ("/etc", "/proc", "/sys", "/dev", "/private/etc", "c:/windows", "c:/programdata")
+    blocked_prefixes = ("/etc", "/proc", "/sys", "/dev", "/private/etc")
     if any(lower_str == p or lower_str.startswith(p + "/") for p in blocked_prefixes):
         raise ValueError("System directories cannot be used as a project workspace.")
-    sensitive_hidden = {".ssh", ".aws", ".kube", ".gnupg", ".docker", ".azure", ".gcloud", ".config"}
-    if any(_clean_segment(part) in sensitive_hidden for part in root.parts):
+    clean_parts = [_clean_segment(part) for part in root.parts]
+    if len(clean_parts) >= 2 and clean_parts[1] in ("windows", "programdata", "program files", "program files (x86)"):
+        raise ValueError("System directories cannot be used as a project workspace.")
+    sensitive_dirs = {".ssh", ".aws", ".kube", ".gnupg", ".docker", ".azure", ".gcloud", ".config"}
+    if any(part in sensitive_dirs for part in clean_parts):
         raise ValueError("Sensitive configuration directories cannot be used as a project workspace.")
+    if "appdata" in clean_parts:
+        appdata_idx = clean_parts.index("appdata")
+        # Allow temporary scratch/test directories under AppData/Local/Temp/<dir>,
+        # while blocking AppData itself and all Roaming/Local app profiles.
+        tail = clean_parts[appdata_idx + 1 :]
+        if not (len(tail) >= 3 and tail[0] == "local" and tail[1] == "temp"):
+            raise ValueError("Sensitive configuration directories cannot be used as a project workspace.")
     return root
 
 
@@ -113,6 +137,13 @@ def list_project_files(workspace_path: str, *, query: str = "", limit: int = 30)
             if scanned > 6000:
                 return matches
             full = Path(current) / filename
+            if full.is_symlink():
+                try:
+                    resolved_target = full.resolve()
+                    if not resolved_target.is_relative_to(root):
+                        continue
+                except OSError:
+                    continue
             if not _is_allowed_text_file(full):
                 continue
             try:

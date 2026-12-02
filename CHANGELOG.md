@@ -6,9 +6,30 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.51] - 2026-12-02
+
+### Added
+
+- **FLUX.3 Klein · Vulkan** image generation wired into Fern's managed `sd-server` Vulkan runtime (`unsloth/flux-3-image-klein-GGUF` + `Qwen3-VL-4B` text encoder), replacing the retired OpenVINO FLUX.3 pipeline.
+- **Unified Library** view combining Images, Videos, and Audio into a single full-width indexed grid with shared top search, sort, multi-select, and bulk delete across every tab (`All`, `Images`, `Videos`, `Audio`).
+- Design-system **`ProgressBar`** component (`@base-ui/react/progress`) replacing all raw HTML `<progress>` elements across Models, Chat, and LoRA download views, plus Base UI **`Slider`** in audio waveforms.
+- Dedicated **Models** workspace in the sidebar with Model Deck, Text, Image, Video, Speech, and Hugging Face Discover tabs.
+
+### Improved
+
+- Renamed **FLUX.2 Klein** models (`FLUX.2 Klein 4B`, `FLUX.2 Klein 9B`, LoRA, and MLX variants) to clearly distinguish FLUX.2 Klein from FLUX.3 Klein.
+- Disabled **Enhance prompt** when no local text model is installed (with clear tooltip and toast guidance) and removed the hardcoded template fallback from `/api/enhance-prompt`.
+- Preserved Library search, sort, and scroll position across workspace switches and restored keyboard focus cleanly after bulk deletions.
+- Cleaned up sidebar navigation (single `+ Create` menu for Chat, Image, Video, Speech, and Chat folder; removed redundant per-media toolbar buttons and static sidebar loading spinners) and refined compact short-viewport composer spacing.
+
 ### Fixed
 
 - Keep the macOS app's code signature valid after its bundled Python service starts.
+- Fixed **FLUX.3 Klein · Vulkan** false GPU-residency errors on lazy-loading `sd-server` (`model_manager.cpp` Vulkan VRAM log parsing and post-first-render verification).
+- Fixed Windows backend startup stalls caused by blocking stdin reads racing with native BLAS initialization by replacing the parent-exit watchdog with non-blocking `PeekNamedPipe`.
+- Eliminated 404 console spam from deleted speech `.wav` files by returning live disk outputs in `/api/tts/status`, pruning stale takes, caching missing waveform URLs, and lazy-loading peaks via `IntersectionObserver`.
+- Fixed CSS Cascade Layer ordering (`@layer tokens, globals, primitives, studio, workspaces, utilities;` loaded first via `layers.css`) so composer input borders, spacing, model card error colors, and compact split-chat attachment grids render consistently.
+- Fixed **Video** form action overlap (`Generate video` overlapping `Aspect ratio & size`) and fixed a React StrictMode state-updater bug in `useVideo` that could leave video controls stuck after restarting the local service.
 
 ## [0.1.50] - 2026-11-30
 

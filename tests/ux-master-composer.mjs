@@ -64,7 +64,7 @@ try {
 
   // 2. IMAGE MASTER COMPOSER
   await page.locator(".sidebar-new-button").click();
-  await page.getByRole("menuitem", { name: "Create image", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Image", exact: true }).click();
   const imageInput = page.getByRole("textbox", { name: "Image prompt", exact: true });
   await imageInput.waitFor();
   const imageComposer = page.locator(".ui-composer.ui-composer--dock.prompt-composer");
@@ -100,7 +100,7 @@ try {
 
   // 3. SPEECH MASTER COMPOSER
   await page.locator(".sidebar-new-button").click();
-  await page.getByRole("menuitem", { name: "Create speech", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   const speechInput = page.getByRole("textbox", { name: "Text to speak", exact: true });
   await speechInput.waitFor();
   const speechComposer = page.locator(".ui-composer.ui-composer--embedded.tts-script-composer");
@@ -120,7 +120,8 @@ try {
   await expect(speechInput).toBeFocused();
 
   // 4. VIDEO MASTER COMPOSER
-  await button("Video").click();
+  await page.locator(".sidebar-new-menu > button").click();
+  await page.getByRole("menuitem", { name: "Video", exact: true }).click();
   const videoInput = page.locator("#video-prompt");
   await videoInput.waitFor();
   const videoComposer = page.locator(".ui-composer.ui-composer--embedded.video-prompt-composer");

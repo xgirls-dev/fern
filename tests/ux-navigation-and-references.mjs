@@ -15,13 +15,13 @@ try {
   await page.locator("#prompt").waitFor();
   await expect(page.locator(".sidebar-new-button")).toHaveCount(1);
   await page.locator(".sidebar-new-menu > button").click();
-  await expect(page.getByRole("menuitem", { name: /^(Chat|Chat folder|Create image|Create speech)$/ })).toHaveCount(4);
+  await expect(page.getByRole("menuitem", { name: /^(Chat|Chat folder|Image|Video|Speech)$/ })).toHaveCount(5);
   await page.keyboard.press("Escape");
   const scrolling = await page.locator(".sidebar-scroll-area").evaluate((sidebar) => ({ owner: getComputedStyle(sidebar).overflowY, overflowing: sidebar.scrollHeight > sidebar.clientHeight, nested: [...sidebar.querySelectorAll(".sidebar-threads")].map((section) => getComputedStyle(section).overflowY) }));
   assert.equal(scrolling.owner, "auto"); assert(scrolling.overflowing);
   assert(scrolling.nested.every((value) => value === "visible"), "Thread groups must share the sidebar scroll container");
   await page.locator(".sidebar-scroll-area").evaluate((element) => { element.scrollTop = element.scrollHeight; });
-  await expect(button("Images")).toBeInViewport();
+  await expect(button("Library")).toBeInViewport();
   await expect(button("Settings")).toBeInViewport();
   await page.locator(".sidebar-scroll-area").evaluate((element) => { element.scrollTop = 0; });
 
@@ -53,12 +53,12 @@ try {
   await expect(threadSearch).toHaveCount(0);
   await expect(searchThreads).toBeFocused();
 
-  await button("Settings").click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
+  await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Image", exact: true }).click();
   await page.getByRole("heading", { name: "Image models", exact: true }).waitFor();
-  const modelLayout = await page.locator(".models-view").evaluate((view) => ({ width: view.getBoundingClientRect().width, paneWidth: view.closest(".settings-pane").getBoundingClientRect().width, bodyOverflow: view.querySelector(".models-body").scrollWidth > view.querySelector(".models-body").clientWidth }));
-  assert(Math.abs(modelLayout.width - modelLayout.paneWidth) <= 2, "Models must fill the settings content pane, not an inspector column");
+  const modelLayout = await page.locator(".models-view").evaluate((view) => ({ width: view.getBoundingClientRect().width, paneWidth: view.closest(".dashboard").getBoundingClientRect().width, bodyOverflow: view.querySelector(".models-body").scrollWidth > view.querySelector(".models-body").clientWidth }));
+  assert(Math.abs(modelLayout.width - modelLayout.paneWidth) <= 2, "Models must fill the main workspace pane, not an inspector column");
   assert.equal(modelLayout.bodyOverflow, false, "Model management must not scroll horizontally");
   await page.screenshot({ path: `${dir}/models-image-panel.png` });
   await expect(page.getByLabel("Hugging Face repository")).toBeHidden();
@@ -88,12 +88,14 @@ try {
   await page.getByRole("heading", { name: "Text models", exact: true }).waitFor();
   await expect(button("Add local model")).toBeVisible();
   await page.screenshot({ path: `${dir}/models-text-panel.png` });
-  await button("Audio").click();
-  await page.getByRole("heading", { name: "Audio models", exact: true }).waitFor();
+  await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Speech", exact: true }).click();
+  await page.getByRole("heading", { name: "Speech models", exact: true }).waitFor();
   await expect(page.getByRole("heading", { name: "Custom Voice · 0.6B" })).toBeVisible();
+  await button("Settings").click();
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Image models" })).toHaveCount(0);
 
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
   await page.locator('.sidebar-thread-button[data-thread-id="study"]').click();
   await page.getByRole("button", { name: "Image model: Klein 9B" }).click();
   const modelMenu = page.getByRole("menu", { name: "Image model", exact: true });
@@ -131,7 +133,7 @@ try {
   await page.reload();
   await expect(page.locator(".composer-reference")).toHaveCount(3, { timeout: 20_000 });
   await expect(page.locator(".composer-reference small").first()).toHaveText("blue.png");
-  await newThread("Create image");
+  await newThread("Image");
   await expect(page.locator(".composer-reference")).toHaveCount(0);
   await page.locator('.sidebar-thread-button[data-thread-id="study"]').click();
   await expect(page.locator(".composer-reference")).toHaveCount(3);

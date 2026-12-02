@@ -71,7 +71,7 @@ try {
     };
   });
   await page.reload();
-  await page.getByRole("button", { name: `Text thread: ${prompt}`, exact: true }).click();
+  await page.getByRole("button", { name: `Chat: ${prompt}`, exact: true }).click();
   await retry.waitFor();
   await retry.evaluate((button) => { button.click(); button.click(); });
   await page.waitForFunction(() => document.querySelector(".text-generated-artifact figcaption")?.textContent.includes("Checking image…"));

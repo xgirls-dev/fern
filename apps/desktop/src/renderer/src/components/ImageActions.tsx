@@ -14,6 +14,8 @@ type ImageHandlers = {
   onRemix: (image: ImageRecord) => void;
   onRemixInNewThread: (image: ImageRecord) => void;
   onDelete: (image: ImageRecord) => Promise<void>;
+  onToggleRenderInfo?: () => void;
+  onAnimate?: (image: ImageRecord) => void;
 };
 
 function useImageOperations(onDelete: ImageHandlers["onDelete"]) {
@@ -71,19 +73,25 @@ function useImageOperations(onDelete: ImageHandlers["onDelete"]) {
   return { busy, run, save, confirm, dialog };
 }
 
-function ImageMenuItems({ image, allowSaveAndRemix, operations, choose, trigger, onRemix, onRemixInNewThread }: {
+function ImageMenuItems({ image, allowSaveAndRemix, operations, choose, trigger, onRemix, onRemixInNewThread, onToggleRenderInfo, onAnimate }: {
   image: ImageRecord;
   allowSaveAndRemix?: boolean;
   operations: ReturnType<typeof useImageOperations>;
   choose: ReturnType<typeof useDropdownActions>["choose"];
   trigger: RefObject<HTMLButtonElement | null>;
-} & Pick<ImageHandlers, "onRemix" | "onRemixInNewThread">) {
+} & Pick<ImageHandlers, "onRemix" | "onRemixInNewThread" | "onToggleRenderInfo" | "onAnimate">) {
   const { busy, run, save, confirm } = operations;
   return <>
     {allowSaveAndRemix && <>
       <DropdownItem disabled={busy} onClick={() => choose(() => save(image))}>Save image</DropdownItem>
       <DropdownItem disabled={busy} onClick={() => choose(() => onRemix(image))}>Remix</DropdownItem>
     </>}
+    {onToggleRenderInfo && (
+      <DropdownItem disabled={busy} onClick={() => choose(() => onToggleRenderInfo())}>Render info</DropdownItem>
+    )}
+    {onAnimate && (
+      <DropdownItem disabled={busy} onClick={() => choose(() => onAnimate(image))}>Animate image</DropdownItem>
+    )}
     <DropdownItem disabled={busy} onClick={() => choose(() => onRemixInNewThread(image))}>Remix in new thread</DropdownItem>
     <DropdownItem disabled={busy || !image.prompt} onClick={() => choose(() =>
       void run(() => window.studio.copyText(image.prompt ?? ""), "Prompt copied."),
@@ -115,7 +123,7 @@ function imageMenuTop() {
   return (document.querySelector(".titlebar")?.getBoundingClientRect().bottom ?? 0) + 8;
 }
 
-export function ImageActions({ image, onRemix, onRemixInNewThread, onDelete, menuContainer }: ImageHandlers & {
+export function ImageActions({ image, onRemix, onRemixInNewThread, onDelete, onToggleRenderInfo, onAnimate, menuContainer }: ImageHandlers & {
   image: ImageRecord;
   menuContainer?: RefObject<HTMLElement | null>;
 }) {
@@ -135,7 +143,7 @@ export function ImageActions({ image, onRemix, onRemixInNewThread, onDelete, men
       trigger={<IconButton ref={trigger} className="image-menu-trigger" aria-label={`Image actions for ${image.name}`}>
         <MoreHorizontal size={16} aria-hidden="true" />
       </IconButton>}>
-      <ImageMenuItems {...{ image, operations, choose, trigger, onRemix, onRemixInNewThread }} />
+      <ImageMenuItems {...{ image, operations, choose, trigger, onRemix, onRemixInNewThread, onToggleRenderInfo, onAnimate }} />
     </Dropdown>
     {operations.dialog}
   </div>;

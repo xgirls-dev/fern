@@ -99,8 +99,7 @@ try {
     return match && syntax && match.priority > syntax.priority ? [...match][0]?.toString() : "";
   })).toBe("print");
   await search.press("Escape");
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await expect.poll(() => page.evaluate(() => CSS.highlights.has("fern-code-keyword"))).toBe(false);
   assert.deepEqual(errors, []);
   console.log("Code colors, selection, wrapping during streaming, keyboard scrolling, exact copying, and highlight cleanup passed.");

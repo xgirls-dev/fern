@@ -25,8 +25,8 @@ try {
   };
   await page.waitForTimeout(3300);
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await button("Images").click();
-  await page.locator(".history-grid").waitFor();
+  await button("Library").click();
+  await page.locator(".library-grid").waitFor();
   await button("Stop generation").click();
   assert.equal(state.job.status, "cancelled");
   state.runtime = { status: "idle", message: "Ready", logs: [] };
@@ -109,7 +109,7 @@ try {
   assert.equal(workspace.threads.length, 1);
   assert.notEqual(workspace.threads[0].id, "study");
   assert.equal(workspace.threads[0].settings.seed, 42);
-  await button("Images").click();
+  await button("Library").click();
   await page.locator("#library-view").waitFor();
   assert.equal(await page.locator(".thumb-wrap").count(), 0);
   assert.deepEqual(errors, []);

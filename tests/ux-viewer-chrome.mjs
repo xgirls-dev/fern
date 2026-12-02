@@ -13,7 +13,7 @@ try {
     }),
   );
   await page.reload();
-  await page.getByRole("button", { name: "Images", exact: true }).click();
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   const firstImage = page.getByRole("button", { name: /^Review.*audit-1\.png$/, exact: true });
   await firstImage.waitFor();
   await expect(firstImage.locator("img")).toHaveAttribute("src", fallbackImage.url);
@@ -37,11 +37,11 @@ try {
       const rect = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
       return {
         title: rect(".library-view-header h2"),
-        toolbar: rect(".gallery-panel-tools button"),
-        firstTile: rect(".history-grid .thumb"),
+        toolbar: rect(".library-toolbar button"),
+        firstTile: rect(".library-grid .thumb"),
         create: rect(".library-view-header .workspace-header-actions button:last-child"),
-        caption: rect(".history-grid .thumb-meta"),
-        scrollport: rect(".gallery-panel-body"),
+        caption: rect(".library-grid .library-card-footer"),
+        scrollport: rect(".library-body"),
       };
     });
     assert(Math.abs(title.x - toolbar.x) < 1 && Math.abs(title.x - firstTile.x) < 1,

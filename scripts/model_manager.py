@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import threading
+import time
 import urllib.request
 from pathlib import Path
 from model_catalog import MODEL_CATALOG, installed, model_spec
@@ -225,7 +226,14 @@ class ModelManager:
                 json.dumps({"model": model, "revision": spec["revision"]})
             )
             destination = self.folder(model)
-            stage.rename(destination)
+            for attempt in range(6):
+                try:
+                    stage.rename(destination)
+                    break
+                except PermissionError:
+                    if attempt == 5:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
             if spec.get("temporarySources"):
                 # Downloaded inputs for a locally converted model can be removed
                 # only after the prepared installation is ready to use.

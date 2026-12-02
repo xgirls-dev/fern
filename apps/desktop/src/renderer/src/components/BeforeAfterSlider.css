@@ -1,3 +1,4 @@
+@layer workspaces {
 .before-after-slider {
   position: relative;
   display: inline-grid;
@@ -39,6 +40,12 @@
   align-items: center;
   justify-content: center;
   color: var(--foreground);
+  transition: transform var(--duration-fast) var(--ease-out-desktop), background var(--duration-fast) var(--ease-out-desktop);
+}
+
+.before-after-slider:hover .before-after-handle {
+  transform: translate(-50%, -50%) scale(1.08);
+  background: var(--secondary-hover);
 }
 
 .before-after-badge {
@@ -59,4 +66,5 @@
 
 .before-after-badge--right {
   right: 10px;
+}
 }

@@ -111,29 +111,37 @@
     "folder": "wan-turbo-intel-vulkan",
     "repo": "xgirls/Wan2.2-TI2V-5B-Turbo-Intel-Vulkan",
     "revision": "9806f497503361492c26f9d87d48b515ba0878ec",
-    "description": "Animate a still image into a short portrait video.",
+    "description": "Fast text-to-video and image-to-video with the full Wan 2.2 VAE.",
     "category": "video",
     "runtimeBackend": "Vulkan",
     "quantization": "Q4_0 \u00b7 Vulkan",
-    "memoryGiB": 8,
+    "memoryGiB": 10,
     "defaultWidth": 544,
     "defaultHeight": 704,
-    "defaultSteps": 4,
+    "defaultSteps": 6,
     "defaultGuidance": 1.0,
+    "requiresReferenceImage": false,
+    "supportsAudio": false,
+    "dimensionStep": 16,
     "dimensions": [
       544,
       704
     ],
+    "qualityPresets": [
+      { "id": "fast", "label": "Fast \u00b7 4 steps", "steps": 4 },
+      { "id": "balanced", "label": "Balanced \u00b7 6 steps", "steps": 6 },
+      { "id": "high", "label": "High \u00b7 8 steps", "steps": 8 }
+    ],
     "preset": {
       "flow_shift": 8,
       "scheduler": "simple",
-      "gpu_budget_gib": 8,
-      "vae_tile_size": 128
+      "gpu_budget_gib": 10,
+      "vae_tile_size": 256
     },
     "assets": {
       "diffusion": "Wan2_2-TI2V-5B-Turbo-Q4_0.gguf",
       "t5": "umt5-xxl-encoder-Q4_K_M.gguf",
-      "tae": "taew2_2.safetensors"
+      "vae": "wan2.2_vae.safetensors"
     },
     "files": [
       {
@@ -149,15 +157,93 @@
         "url": "https://huggingface.co/off-grid-ai/Video-Companions-GGUF/resolve/18b5ae5e93799acd6cd20819f898ff60f4b822d1/umt5-xxl-encoder-Q4_K_M.gguf"
       },
       {
-        "path": "taew2_2.safetensors",
-        "size": 22848048,
-        "sha256": "b84609b2a133d48434bd9636bfcb44bf05168dc436e2d3cecf26256faa1f5325",
-        "url": "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_2.safetensors"
+        "path": "wan2.2_vae.safetensors",
+        "size": 1409400960,
+        "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156",
+        "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors"
       }
     ],
-    "frames": 21,
-    "frameOptions": [21, 65, 81, 97, 113, 129, 145, 161],
+    "frames": 33,
+    "frameOptions": [17, 33, 49, 65, 81, 97, 113, 129, 145, 161],
     "fps": 16
+  },
+  "ltx23-distilled": {
+    "id": "ltx23-distilled",
+    "label": "LTX-2.3 Distilled · Light",
+    "folder": "ltx23-distilled-intel-vulkan",
+    "repo": "unsloth/LTX-2.3-GGUF",
+    "revision": "96e8ed4925ead3db9ff4d0084f165ef6a74f28d0",
+    "description": "Cinematic text-to-video and image-to-video with synced audio (Q3_K_M + Gemma 3).",
+    "category": "video",
+    "runtimeBackend": "Vulkan",
+    "quantization": "Q3_K_M · Vulkan",
+    "memoryGiB": 12,
+    "defaultWidth": 512,
+    "defaultHeight": 320,
+    "defaultSteps": 4,
+    "defaultGuidance": 1.0,
+    "requiresReferenceImage": false,
+    "supportsAudio": true,
+    "dimensionStep": 32,
+    "dimensions": [
+      320,
+      512
+    ],
+    "qualityPresets": [
+      { "id": "fast", "label": "Fast · 4 steps (Draft)", "steps": 4, "targetPixels": 114688 },
+      { "id": "balanced", "label": "Balanced · 4 steps", "steps": 4, "targetPixels": 163840 },
+      { "id": "high", "label": "High · 8 steps (HD)", "steps": 8, "targetPixels": 393216 }
+    ],
+    "preset": {
+      "scheduler": "ltx2",
+      "cache_mode": "easycache",
+      "gpu_budget_gib": 12,
+      "vae_tile_size": 256,
+      "offload_to_cpu": true,
+      "te_backend": "cpu"
+    },
+    "assets": {
+      "diffusion": "ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf",
+      "llm": "gemma-3-12b-it-Q3_K_S.gguf",
+      "embeddings_connectors": "ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
+      "vae": "ltx-2.3-22b-distilled_video_vae.safetensors",
+      "audio_vae": "ltx-2.3-22b-distilled_audio_vae.safetensors"
+    },
+    "files": [
+      {
+        "path": "ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf",
+        "size": 10629508128,
+        "sha256": "f58cbbe86bffecc5779170142fcacf13b1eadf31940ea6945a03f07f2791940d",
+        "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/96e8ed4925ead3db9ff4d0084f165ef6a74f28d0/distilled-1.1/ltx-2.3-22b-distilled-1.1-Q3_K_M.gguf"
+      },
+      {
+        "path": "gemma-3-12b-it-Q3_K_S.gguf",
+        "size": 5458315616,
+        "sha256": "99d72d010140472e81b92faf06e8ac9e365d885b0a03f7047159ace50514d440",
+        "url": "https://huggingface.co/unsloth/gemma-3-12b-it-GGUF/resolve/d15e4c7dc21dc55d56bf8549db57a71ad8a2a35d/gemma-3-12b-it-Q3_K_S.gguf"
+      },
+      {
+        "path": "ltx-2.3-22b-distilled_embeddings_connectors.safetensors",
+        "size": 2312144712,
+        "sha256": "c61cbb396e2a8175d8b2da51f0fdac885a4ccd22c9f64dafa5aa2c455dc8a507",
+        "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/96e8ed4925ead3db9ff4d0084f165ef6a74f28d0/text_encoders/ltx-2.3-22b-distilled_embeddings_connectors.safetensors"
+      },
+      {
+        "path": "ltx-2.3-22b-distilled_video_vae.safetensors",
+        "size": 1452256522,
+        "sha256": "e68d6d8f8a42942ac9b862cc315beb3bc30805a8876c7ad63ba5bf7a2b8e168a",
+        "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/96e8ed4925ead3db9ff4d0084f165ef6a74f28d0/vae/ltx-2.3-22b-distilled_video_vae.safetensors"
+      },
+      {
+        "path": "ltx-2.3-22b-distilled_audio_vae.safetensors",
+        "size": 364853140,
+        "sha256": "3cd6a6eb8cb28f5ecc12f1f3126952b2a3d2b0b42ad3270e63cefafafe0d9b57",
+        "url": "https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/96e8ed4925ead3db9ff4d0084f165ef6a74f28d0/vae/ltx-2.3-22b-distilled_audio_vae.safetensors"
+      }
+    ],
+    "frames": 49,
+    "frameOptions": [25, 49, 73, 97, 121, 145, 169, 193],
+    "fps": 24
   },
   "sana-sprint": {
     "id": "sana-sprint",
@@ -365,6 +451,70 @@
         "size": 1189176800,
         "sha256": "1e5cab4428f38b21b398ba2afd017b49e8f9523f9a3a1984187638d95b80feff",
         "url": "https://huggingface.co/lodestones/Kromoss/resolve/0143e52d81ebee440649f47c74f12744cd29258c/experimental/opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
+      }
+    ]
+  },
+  "flux3-klein": {
+    "id": "flux3-klein",
+    "label": "FLUX.3 Klein \u00b7 Vulkan",
+    "folder": "flux3-klein-intel-vulkan",
+    "repo": "unsloth/flux-3-image-klein-GGUF",
+    "revision": "12ef13ce920d53f45fe805093910c899668b9e76",
+    "description": "FLUX.3 Image Klein (5.6B distilled) with Qwen3-VL 4B and FLUX.2 VAE for text-to-image and multi-reference editing. Start with 16 steps.",
+    "category": "image",
+    "runtimeBackend": "Vulkan",
+    "quantization": "UD-Q4_K_XL \u00b7 Vulkan",
+    "memoryGiB": 10,
+    "defaultWidth": 512,
+    "defaultHeight": 512,
+    "defaultSteps": 16,
+    "defaultGuidance": 1,
+    "supportsReferenceImage": true,
+    "maxReferenceImages": 4,
+    "minimumDimension": 64,
+    "maximumDimension": 4096,
+    "dimensionMultiple": 16,
+    "maximumSteps": 2147483646,
+    "preset": {
+      "flow_shift": 6.93,
+      "scheduler": "discrete",
+      "gpu_budget_gib": 10
+    },
+    "assets": {
+      "diffusion": "flux-3-image-klein-UD-Q4_K_XL.gguf",
+      "llm": "Qwen3-VL-4B-Instruct-Q4_K_M.gguf",
+      "vae": "flux2-vae.safetensors"
+    },
+    "files": [
+      {
+        "path": "flux-3-image-klein-UD-Q4_K_XL.gguf",
+        "size": 3929944992,
+        "sha256": "0a057e07550a5b2169e344d686171a7dd3c7d82c7d8d1d1605d8d881c16e9fa7",
+        "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/flux-3-image-klein-UD-Q4_K_XL.gguf"
+      },
+      {
+        "path": "Qwen3-VL-4B-Instruct-Q4_K_M.gguf",
+        "size": 2497282336,
+        "sha256": "d4dcd426bfba75752a312b266b80fec8136fbaca13c62d93b7ac41fa67f0492b",
+        "url": "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/00c00da0690c4b14b5539b02c4ea5d7c9102b35e/Qwen3-VL-4B-Instruct-Q4_K_M.gguf"
+      },
+      {
+        "path": "flux2-vae.safetensors",
+        "size": 336213556,
+        "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
+        "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7/split_files/vae/flux2-vae.safetensors"
+      },
+      {
+        "path": "LICENSE.md",
+        "size": 19593,
+        "sha256": "100a3a5af8f1a2943dca0d127671bcaa93ad894a63330825219f1a0a44451f22",
+        "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md"
+      },
+      {
+        "path": "NOTICE.md",
+        "size": 416,
+        "sha256": "3d5a5dad582cb4f390481830e501fb3df75195f5b1119c6b608cf3467cc2d268",
+        "url": "https://huggingface.co/unsloth/flux-3-image-klein-GGUF/resolve/12ef13ce920d53f45fe805093910c899668b9e76/NOTICE.md"
       }
     ]
   }

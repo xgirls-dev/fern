@@ -83,11 +83,11 @@ export function Lightbox({
             )
           )
             return;
-          if (!zoom && event.key === "ArrowLeft") {
+          if (zoom <= 1 && event.key === "ArrowLeft") {
             event.preventDefault();
             move(-1);
           }
-          if (!zoom && event.key === "ArrowRight") {
+          if (zoom <= 1 && event.key === "ArrowRight") {
             event.preventDefault();
             move(1);
           }

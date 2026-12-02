@@ -1,3 +1,4 @@
+@layer workspaces {
 .deck-embedded {
   display: flex;
   flex-direction: column;
@@ -142,6 +143,28 @@
     color-mix(in srgb, var(--foreground) 40%, var(--card)) 8px
   );
   border-left: 1px solid var(--card);
+}
+
+.deck-bar-seg--img {
+  background: var(--brand);
+  border-left: 1px solid var(--card);
+}
+
+.deck-swatch--img {
+  background: var(--brand);
+}
+
+.deck-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  border-radius: var(--ui-radius-surface);
+  background: color-mix(in srgb, var(--danger) 8%, var(--card));
+  color: var(--danger);
+  font-size: var(--text-sm);
 }
 
 .deck-bar-seg--preview {
@@ -568,4 +591,5 @@
   gap: var(--ui-space-2);
   color: var(--muted);
   font-size: var(--text-sm);
+}
 }

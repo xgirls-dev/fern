@@ -40,8 +40,8 @@ try {
   const wav = silentWav(24_000, 1);
   await page.route("**/audio/test-take.wav", (route) => route.fulfill({ contentType: "audio/wav", body: wav }));
 
-  await button("New thread").click();
-  await page.getByRole("menuitem", { name: "Create speech", exact: true }).click();
+  await button("Create").click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   await script.fill(draft);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.press("Enter");
@@ -60,8 +60,9 @@ try {
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   Object.assign(state.ttsStatus, { phase: renderPhase, logs: [firstPhase, renderPhase] });
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-speech-activity"))).toContain(renderPhase);
-  await expect(button("Audio thread: New audio thread")).toHaveAccessibleDescription("Qwen3-TTS job running");
-  await button("Audio thread: New audio thread").click();
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
+  await expect(button("Speech thread: New audio thread")).toHaveAccessibleDescription("Speech job running");
+  await button("Speech thread: New audio thread").click();
   await expect(header.getByRole("status")).toContainText(renderPhase);
   await expect(scrollback).toContainText(renderPhase);
 
@@ -120,8 +121,8 @@ try {
   await button("Clear Local Data").click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-speech-activity"))).toBeNull();
-  await button("New thread").click();
-  await page.getByRole("menuitem", { name: "Create speech", exact: true }).click();
+  await button("Create").click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.press("Enter");
   await expect(scrollback).toContainText("No generation activity yet.");

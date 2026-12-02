@@ -1,7 +1,5 @@
+@layer workspaces {
 .hub-discovery {
-  margin-top: var(--ui-space-5);
-  padding-top: var(--ui-space-5);
-  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: var(--ui-space-4);
@@ -253,4 +251,5 @@
 .hub-fit-badge--too-large {
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
+}
 }

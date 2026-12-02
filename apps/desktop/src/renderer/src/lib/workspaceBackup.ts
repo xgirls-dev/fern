@@ -1,12 +1,19 @@
 import { readWorkspaceReferences, saveThreadWorkspace, writeThreadReference, type ThreadWorkspace } from "./threads";
 import { restoreTextThreads, type TextThreadWorkspace } from "./textThreads";
 import { seedTextWorkspace } from "./textThreadStorage";
+import {
+  clearTtsReferences,
+  readAllTtsReferences,
+  writeAllTtsReferences,
+  type SerializedTtsReference,
+} from "./ttsReferenceStorage";
 import { saveAudioThreads, type AudioThreadWorkspace } from "./ttsThreads";
 import type { ReferenceAttachment } from "./reference";
 import type { StudioSettings } from "./types";
 
-const preferenceKeys = [
+export const WORKSPACE_BACKUP_PREFERENCE_KEYS = [
   "fern-compute-preference:v1",
+  "fern-chat-personas:v1",
   "fern-chat-reading:v1",
   "fern-last-workspace:v1",
   "fern-model-setup:v1",
@@ -14,7 +21,10 @@ const preferenceKeys = [
   "fern-sidebar-collapsed",
   "fern-terminal-expanded",
   "fern-terminal-height",
-];
+  "fern-ui-font:v1",
+] as const;
+
+const preferenceKeys = WORKSPACE_BACKUP_PREFERENCE_KEYS;
 
 export interface WorkspaceBackupSnapshot {
   chats: TextThreadWorkspace;
@@ -28,9 +38,16 @@ export async function saveWorkspaceBackup(snapshot: WorkspaceBackupSnapshot): Pr
     const value = localStorage.getItem(key);
     return value === null ? [] : [[key, value]];
   }));
-  const imageReferences = await readWorkspaceReferences(snapshot.images.threads.map(({ id }) => id));
+  const [imageReferences, ttsReferences] = await Promise.all([
+    readWorkspaceReferences(snapshot.images.threads.map(({ id }) => id)),
+    readAllTtsReferences(snapshot.speech.threads.map(({ id }) => id)),
+  ]);
   return window.studio.saveWorkspaceBackup(JSON.stringify({
-    version: 1, ...snapshot, preferences, imageReferences: Object.fromEntries(imageReferences),
+    version: 1,
+    ...snapshot,
+    preferences,
+    imageReferences: Object.fromEntries(imageReferences),
+    ttsReferences: Object.fromEntries(ttsReferences),
   }));
 }
 
@@ -83,10 +100,43 @@ export async function restoreWorkspaceSeed(): Promise<void> {
     return [id, images];
   });
 
+  const speechIds = new Set(speechThreads.map(({ id }) => id));
+  const ttsReferences = new Map<string, SerializedTtsReference>();
+  if (backup.ttsReferences !== undefined) {
+    if (!record(backup.ttsReferences)) {
+      throw new Error("This backup contains invalid speech references.");
+    }
+    for (const [id, rawClip] of Object.entries(backup.ttsReferences)) {
+      if (
+        !speechIds.has(id)
+        || !record(rawClip)
+        || typeof rawClip.name !== "string"
+        || typeof rawClip.type !== "string"
+        || typeof rawClip.dataBase64 !== "string"
+        || typeof rawClip.lastModified !== "number"
+        || !Number.isFinite(rawClip.lastModified)
+        || !/^[A-Za-z0-9+/=]+$/.test(rawClip.dataBase64)
+      ) {
+        throw new Error("This backup contains invalid speech references.");
+      }
+      ttsReferences.set(id, {
+        name: rawClip.name,
+        type: rawClip.type,
+        lastModified: rawClip.lastModified,
+        dataBase64: rawClip.dataBase64,
+      });
+    }
+  }
+
   // Seeding runs before the App mounts in the new workspace's own storage partition.
   await seedTextWorkspace(chats);
   await writeThreadReference(null, "");
   for (const [id, images] of references) await writeThreadReference(id, images);
+  if (ttsReferences.size > 0) {
+    await writeAllTtsReferences(ttsReferences);
+  } else {
+    await clearTtsReferences();
+  }
   saveThreadWorkspace(backup.images as ThreadWorkspace);
   saveAudioThreads(backup.speech as AudioThreadWorkspace);
   localStorage.setItem("fern-studio-settings:v3", JSON.stringify(backup.settings));

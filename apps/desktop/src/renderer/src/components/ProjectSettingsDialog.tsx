@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 import { FolderIcon as Folder } from "@phosphor-icons/react/dist/csr/Folder";
 import { PlugIcon as Plug } from "@phosphor-icons/react/dist/csr/Plug";
@@ -44,6 +45,7 @@ export function ProjectSettingsDialog({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector(".ui-popup, [data-popup-open]")) return;
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -76,7 +78,7 @@ export function ProjectSettingsDialog({
   const toggleMcp = (name: string) =>
     setSelectedMcp((prev) => (prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]));
 
-  return (
+  return createPortal(
     <div
       className="shortcut-sheet-backdrop"
       role="presentation"
@@ -136,7 +138,7 @@ export function ProjectSettingsDialog({
             <label htmlFor="project-workspace-path">Local workspace path (optional)</label>
             <Input
               id="project-workspace-path"
-              placeholder="e.g. C:\Users\dev\my-project"
+              placeholder={window.studio.platform === "win32" ? "e.g. C:\\Users\\dev\\my-project" : "e.g. ~/projects/my-project"}
               value={workspacePath}
               onChange={(event) => setWorkspacePath(event.currentTarget.value)}
             />
@@ -187,6 +189,7 @@ export function ProjectSettingsDialog({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

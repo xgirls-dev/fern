@@ -6,7 +6,7 @@ function subscribeToCompactSidebar(listener: () => void) {
   return () => compactSidebarMedia.removeEventListener("change", listener);
 }
 
-export function useSidebarLayout() {
+export function useSidebarLayout(autoCollapsed = false) {
   const [wideSidebarCollapsed, setWideSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem("fern-sidebar-collapsed") === "true";
@@ -14,10 +14,17 @@ export function useSidebarLayout() {
       return false;
     }
   });
+  const [expandedWhileAutoCollapsed, setExpandedWhileAutoCollapsed] = useState(false);
+  useEffect(() => {
+    setExpandedWhileAutoCollapsed(false);
+  }, [autoCollapsed]);
   const compactLayout = useSyncExternalStore(subscribeToCompactSidebar, () => compactSidebarMedia.matches);
   const [compactSidebarOpen, setCompactSidebarOpen] = useState(false);
   const sidebarOverlayOpen = compactLayout && compactSidebarOpen;
-  const sidebarIsCollapsed = compactLayout ? !sidebarOverlayOpen : wideSidebarCollapsed;
+  const effectiveWideCollapsed = autoCollapsed
+    ? !expandedWhileAutoCollapsed
+    : wideSidebarCollapsed;
+  const sidebarIsCollapsed = compactLayout ? !sidebarOverlayOpen : effectiveWideCollapsed;
   const sidebarRef = useRef<HTMLElement>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const sidebarOpenerRef = useRef<HTMLElement | null>(null);
@@ -38,9 +45,24 @@ export function useSidebarLayout() {
     });
   }, []);
   const toggleWideSidebar = useCallback(() => setWideSidebarCollapsed((value) => !value), []);
+  const collapseSidebar = useCallback(() => {
+    if (!compactLayout) {
+      if (autoCollapsed) {
+        setExpandedWhileAutoCollapsed(false);
+      } else {
+        setWideSidebarCollapsed(true);
+      }
+    } else if (sidebarOverlayOpen) {
+      closeSidebarOverlay("workspace");
+    }
+  }, [autoCollapsed, compactLayout, sidebarOverlayOpen, closeSidebarOverlay]);
   const toggleSidebar = useCallback(() => {
     if (!compactLayout) {
-      toggleWideSidebar();
+      if (autoCollapsed) {
+        setExpandedWhileAutoCollapsed((value) => !value);
+      } else {
+        toggleWideSidebar();
+      }
     } else if (sidebarOverlayOpen) {
       closeSidebarOverlay("opener");
     } else {
@@ -50,7 +72,7 @@ export function useSidebarLayout() {
         ? focused : sidebarToggleRef.current;
       setCompactSidebarOpen(true);
     }
-  }, [compactLayout, sidebarOverlayOpen, closeSidebarOverlay, toggleWideSidebar]);
+  }, [autoCollapsed, compactLayout, sidebarOverlayOpen, closeSidebarOverlay, toggleWideSidebar]);
 
   useLayoutEffect(() => {
     if (!sidebarOverlayOpen) return;
@@ -112,6 +134,7 @@ export function useSidebarLayout() {
     sidebarToggleRef,
     toggleSidebar,
     toggleWideSidebar,
+    collapseSidebar,
     closeSidebarOverlay,
   };
 }

@@ -21,11 +21,14 @@ const GROUPS: Array<{
       { label: "Command palette", keys: [mod, "K"] },
       { label: "Open Settings", keys: [mod, ","] },
       { label: "Keyboard shortcuts", keys: [mod, "/"] },
+      { label: "Keyboard shortcuts (quick)", keys: ["?"] },
       { label: "Toggle sidebar", keys: [mod, "B"] },
       { label: "Quick-Chat spotlight", keys: [mod, "Shift", "Space"] },
       { label: "New thread", keys: [mod, "N"] },
+      { label: "New chat thread", keys: [mod, "Alt", "N"] },
       { label: "New speech thread", keys: [mod, "Shift", "N"] },
-      { label: "Open Image Library", keys: [mod, "L"] },
+      { label: "Open Library", keys: [mod, "L"] },
+      { label: "Open Video", keys: [mod, "Alt", "V"] },
     ],
   },
   {
@@ -35,7 +38,9 @@ const GROUPS: Array<{
       { label: "Go to Image Studio", keys: ["G", "I"] },
       { label: "Go to Speech Studio", keys: ["G", "S"] },
       { label: "Go to Video Studio", keys: ["G", "V"] },
-      { label: "Settings · Models & GPU", keys: ["G", "M"] },
+      { label: "Go to Library", keys: ["G", "L"] },
+      { label: "Go to Model Deck", keys: ["G", "D"] },
+      { label: "Go to Models", keys: ["G", "M"] },
       { label: "Settings · Developer & MCP", keys: ["G", "X"] },
       { label: "Settings · General", keys: ["G", "P"] },
     ],
@@ -143,7 +148,7 @@ export function ShortcutSheet({ open, onClose }: ShortcutSheetProps) {
                 {group.items.map((item) => (
                   <li key={item.label} className="shortcut-sheet-row">
                     <span>{item.label}</span>
-                    <span className="shortcut-sheet-keys" aria-hidden="true">
+                    <span className="shortcut-sheet-keys">
                       {item.keys.map((key, idx) => (
                         <span key={`${item.label}-${key}-${idx}`} className="shortcut-sheet-key-wrap">
                           {idx > 0 && group.title === "Go To Chords" ? (

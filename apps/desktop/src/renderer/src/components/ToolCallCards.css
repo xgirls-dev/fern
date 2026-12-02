@@ -1,3 +1,4 @@
+@layer workspaces {
 .tool-call-list {
   display: flex;
   flex-direction: column;
@@ -154,4 +155,5 @@
 .tool-call-section--error .tool-call-pre {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+}
 }

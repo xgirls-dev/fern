@@ -57,7 +57,7 @@ try {
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue(draft);
   await expect(button("Send message")).toBeDisabled();
-  await expect(button("Resume model download")).toBeVisible();
+  await expect(button("Resume download")).toBeVisible();
   assert.equal(state.textRequests.length, 0);
 
   // A new backend process sees staged bytes even when its live install record is gone.

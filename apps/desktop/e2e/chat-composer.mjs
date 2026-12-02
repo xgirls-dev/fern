@@ -15,7 +15,7 @@ export async function verifyChatComposer(page) {
     await writeFile(dropPath, "# Color notes\n\nThe glaze reads copper.");
 
     const button = (name) => page.getByRole("button", { name, exact: true });
-    await page.locator(".sidebar-new-menu").getByRole("button", { name: "New thread", exact: true }).click();
+    await page.locator(".sidebar-new-menu").getByRole("button", { name: "Create", exact: true }).click();
     await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     const composeForm = page.locator(".text-composer");

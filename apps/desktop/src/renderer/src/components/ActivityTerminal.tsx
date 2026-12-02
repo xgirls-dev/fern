@@ -66,6 +66,12 @@ export const ActivityTerminal = memo(function ActivityTerminal({ jobs, running, 
   const panelId = useId();
 
   useEffect(() => {
+    const collapse = () => setExpanded(false);
+    window.addEventListener("fern-collapse-activity", collapse);
+    return () => window.removeEventListener("fern-collapse-activity", collapse);
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem(EXPANDED_KEY, String(expanded));
   }, [expanded]);
 

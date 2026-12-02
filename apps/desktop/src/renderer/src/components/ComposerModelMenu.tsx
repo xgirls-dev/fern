@@ -15,13 +15,13 @@ export interface ComposerModel {
 }
 
 const MODEL_LABELS: Record<string, string> = {
-  [APPLE_IMAGE_MODEL]: "Klein 4B · MLX",
-  "9b": "Klein 9B",
-  "4b": "Klein 4B",
+  [APPLE_IMAGE_MODEL]: "FLUX.2 Klein 4B · MLX",
+  "9b": "FLUX.2 Klein 9B",
+  "4b": "FLUX.2 Klein 4B",
   "4b-lora": kleinLoraLabel("4b-lora"),
   "9b-lora": kleinLoraLabel("9b-lora"),
   "qwen21-turbo": "Qwen Image 2.1 Turbo",
-  "flux3-klein": "FLUX.3 Klein · INT4",
+  "flux3-klein": "FLUX.3 Klein · Vulkan",
   "tame-pony-v25-sdxl": "Tame Pony · SDXL",
   "tame-pony-v25-sdxl-int8": "Tame Pony · SDXL INT8",
   "sana-sprint": "SANA-Sprint 0.6B",

@@ -102,6 +102,13 @@ export function getPythonEnvironment(): NodeJS.ProcessEnv {
         }
       : {}),
   };
+  if (useExtractedRuntime && bundledSitePackages) {
+    const bundledCertifi = join(bundledSitePackages, "certifi", "cacert.pem");
+    if (existsSync(bundledCertifi)) {
+      if (!env.SSL_CERT_FILE) env.SSL_CERT_FILE = bundledCertifi;
+      if (!env.REQUESTS_CA_BUNDLE) env.REQUESTS_CA_BUNDLE = bundledCertifi;
+    }
+  }
   if (app.isPackaged && process.platform !== "win32") {
     // The system Python configuration must not override the packaged interpreter.
     delete env.PYTHONHOME;
@@ -109,10 +116,14 @@ export function getPythonEnvironment(): NodeJS.ProcessEnv {
     env.PYTHONNOUSERSITE = "1";
     if (process.platform === "darwin") {
       env.PYTHONDONTWRITEBYTECODE = "1";
-      env.SSL_CERT_FILE = join(
-        process.resourcesPath, "runtime", "python-home", "lib", "python3.12",
-        "site-packages", "certifi", "cacert.pem",
-      );
+    }
+    const bundledCertifi = join(
+      process.resourcesPath, "runtime", "python-home", "lib", "python3.12",
+      "site-packages", "certifi", "cacert.pem",
+    );
+    if (process.platform === "darwin" || existsSync(bundledCertifi)) {
+      if (!env.SSL_CERT_FILE) env.SSL_CERT_FILE = bundledCertifi;
+      if (!env.REQUESTS_CA_BUNDLE) env.REQUESTS_CA_BUNDLE = bundledCertifi;
     }
   }
   return env;

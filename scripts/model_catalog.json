@@ -1,7 +1,7 @@
 {
   "9b": {
     "id": "9b",
-    "label": "Klein 9B",
+    "label": "FLUX.2 Klein 9B",
     "repo": "xgirls/FLUX.2-klein-9B-ov-int4",
     "revision": "74a4022819d82a0574a75ab138b4d908e85e6796",
     "folder": "flux2-klein-9b-circulus-int4",
@@ -172,7 +172,7 @@
   },
   "4b": {
     "id": "4b",
-    "label": "Klein 4B",
+    "label": "FLUX.2 Klein 4B",
     "repo": "xgirls/FLUX.2-klein-4B-ov-int4",
     "revision": "f53967e707ab0a1ab795c5d0704b8c4f0e2f22c3",
     "folder": "flux2-klein-4b-int4",
@@ -343,7 +343,7 @@
   },
   "4b-lora": {
     "id": "4b-lora",
-    "label": "Klein 4B \u00b7 LoRA",
+    "label": "FLUX.2 Klein 4B \u00b7 LoRA",
     "repo": "xgirls/FLUX.2-klein-4B-OpenVINO-INT4-LoRA",
     "revision": "ce9983685156b50dd947b2992ef7412bab7313bd",
     "folder": "flux2-klein-4b-lora-int4",
@@ -508,7 +508,7 @@
   },
   "9b-lora": {
     "id": "9b-lora",
-    "label": "Klein 9B \u00b7 LoRA",
+    "label": "FLUX.2 Klein 9B \u00b7 LoRA",
     "repo": "xgirls/FLUX.2-klein-9B-OpenVINO-INT4-LoRA",
     "revision": "d86c12a559e245d8347465a0c43ad6d93ba5514b",
     "folder": "flux2-klein-9b-lora-int4",

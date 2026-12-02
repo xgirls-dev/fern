@@ -60,7 +60,7 @@ try {
   state.textStatus.job = { id: null, status: "idle" };
   await page.reload();
   await installClipboard("0.1.49");
-  await page.getByRole("button", { name: `Text thread: ${prompt}`, exact: true }).click();
+  await page.getByRole("button", { name: `Chat: ${prompt}`, exact: true }).click();
   await expect(failed).toBeVisible();
   await chooseMessageAction(failed, "Copy reply diagnostics");
   await expect.poll(() => page.evaluate(() => window.copiedDiagnostics)).toBe(expected);

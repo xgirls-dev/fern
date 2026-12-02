@@ -26,8 +26,8 @@ try {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const menuItem = (name) => page.getByRole("menuitem", { name, exact: true });
   await page.reload();
-  await button("New thread").click();
-  await menuItem("Create image").click();
+  await button("Create").click();
+  await menuItem("Image").click();
   await button("Image model: Klein 4B · MLX").click();
   await expect(page.getByRole("menuitemradio")).toHaveCount(1);
   await page.keyboard.press("Escape");
@@ -41,7 +41,7 @@ try {
   assert.equal(image.device, "AUTO");
   assert.deepEqual([image.width, image.height, image.steps, image.guidance], [512, 512, 4, 1]);
 
-  await button("New thread").click();
+  await button("Create").click();
   await menuItem("Chat").click();
   await button("Chat settings").click();
   await button("Image").click();

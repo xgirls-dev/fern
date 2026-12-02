@@ -6,12 +6,12 @@ import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
 import { StopIcon as Square } from "@phosphor-icons/react/dist/csr/Stop";
 import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import type { BackendFailure } from "../../../preload/types";
-import { resolveAssetUrl } from "../lib/api";
+import { getApiBaseUrl, resolveAssetUrl } from "../lib/api";
 import { notify } from "../lib/notifications";
 import { readReference } from "../lib/reference";
-import type { useVideo } from "../hooks/useVideo";
+import { dimensionsForAspect, VIDEO_ASPECT_RATIOS, type useVideo } from "../hooks/useVideo";
 import { isComposingKey } from "../lib/keyboard";
-import { Button, ErrorMessage, InlineConfirmation, Input, PageHeader, Select } from "./ui/controls";
+import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, Select } from "./ui/controls";
 import {
   ComposerClearButton,
   ComposerEditor,
@@ -59,8 +59,10 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   onRestartBackend?: () => Promise<void>;
   activity: ReactNode;
 }) {
-  const { clips, model, job, running, available, recovering, pending, interrupted, error, connectionError, reference, frames } = video;
+  const { clips, model, models, modelId, setSelectedModelId, job, running, available, recovering, pending, interrupted, error, connectionError, reference, frames } = video;
   const format = model?.videoFormat;
+  const requiresReference = format?.requiresReferenceImage !== false;
+  const modelLabel = model?.label ?? (modelId === "ltx23-distilled" ? "LTX-2.3 Distilled · Light" : "Wan 2.2 Turbo");
   const [selected, setSelected] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
@@ -68,7 +70,38 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const heading = useRef<HTMLHeadingElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [installingModel, setInstallingModel] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [widthDraft, setWidthDraft] = useState(() => String(video.width));
+  const [heightDraft, setHeightDraft] = useState(() => String(video.height));
+  useEffect(() => {
+    setWidthDraft(String(video.width));
+  }, [video.width]);
+  useEffect(() => {
+    setHeightDraft(String(video.height));
+  }, [video.height]);
+
+  async function installDefaultVideoModel() {
+    if (installingModel) return;
+    setInstallingModel(true);
+    video.setError("");
+    try {
+      const response = await fetch(`${getApiBaseUrl()}/api/models/install`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not start video model download.");
+      notify(`Started downloading ${modelLabel}.`);
+    } catch (cause) {
+      video.setError(cause instanceof Error ? cause.message : "Could not start video model download.");
+    } finally {
+      setInstallingModel(false);
+    }
+  }
   const allClips = job?.output && !clips?.some((clip) => clip.id === job.output?.id)
     ? [job.output, ...(clips ?? [])] : clips ?? [];
   const clip = allClips.find((item) => item.id === selected) ?? allClips[0];
@@ -124,33 +157,59 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
       : { tone: "", label: "Setup required" };
 
   return <section className="shell-page video-workspace" hidden={!active} aria-labelledby="video-heading" style={ratioStyle}>
-    <PageHeader
-      className="shell-page-header"
-      id="video-heading"
-      title="Video"
-      titleRef={heading}
-      description="Animate a still image locally with Wan 2.2 Turbo."
-      actions={
+    <header className="workspace-header video-workspace-header">
+      <div className="workspace-heading">
+        <h2 id="video-heading" ref={heading} tabIndex={-1}>Video</h2>
+        <span className="workspace-heading-divider" aria-hidden="true">/</span>
+        <span>{model?.label ?? "Local video"}</span>
+      </div>
+      <div className="workspace-header-actions">
         <span className={`ui-mono-badge ${statusBadge.tone}`}>
           <span className="video-status-dot" aria-hidden="true" />
           {statusBadge.label}
         </span>
-      }
-    />
+      </div>
+    </header>
     <div className="shell-page-body video-body">
       <div className="video-columns">
         <form className="video-form" onSubmit={submit}>
           <div className="video-card-header">
-            <h2>Create a clip</h2>
+            <h3>Create a clip</h3>
             <span className="ui-mono-badge">
-              {format ? `${format.width} × ${format.height} · ${format.fps} fps` : "544 × 704 · 16 fps"}
+              {video.resolvedDims
+                ? `${video.resolvedDims.width} × ${video.resolvedDims.height}${video.steps ? ` · ${video.steps} steps` : ""} · ${format?.fps ?? 16} fps`
+                : `Match image${video.steps ? ` · ${video.steps} steps` : ""} · ${format?.fps ?? 16} fps`}
             </span>
           </div>
           <fieldset disabled={running || pending || loadingImage}>
+            {models.length > 1 ? (
+              <div className="video-field">
+                <label htmlFor="video-model">Video model</label>
+                <Select
+                  id="video-model"
+                  value={modelId}
+                  disabled={running || pending || loadingImage}
+                  options={models.map((item) => {
+                    const id = item.id ?? item.selectedModel ?? "wan22-turbo";
+                    const name = item.label ?? id;
+                    return {
+                      value: id,
+                      label: item.installed ? name : `${name} (not installed)`,
+                    };
+                  })}
+                  onChange={(next) => {
+                    setSelectedModelId(next);
+                    video.setFrames(undefined);
+                  }}
+                />
+              </div>
+            ) : null}
             <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="Choose first frame"
               onChange={(event) => { void attach(event.target.files?.[0]); event.target.value = ""; }} />
             <div className="video-field">
-              <span className="video-field-label" id="video-reference-label">First frame</span>
+              <span className="video-field-label" id="video-reference-label">
+                {requiresReference ? "First frame" : "First frame (optional · leave blank for text-to-video)"}
+              </span>
               <button type="button" className={`video-reference${reference ? " has-reference" : ""}`}
                 aria-label={reference ? "Replace first frame" : "Choose first frame"}
                 onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()}
@@ -174,7 +233,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                     placeholder="Describe how the subject and camera move…"
                     onKeyDown={(event) => {
                       if (isComposingKey(event.nativeEvent)) return;
-                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canGenerate && !connectionError && !loadingImage && reference && video.prompt.trim()) {
+                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canGenerate && !connectionError && !loadingImage && (!requiresReference || reference) && video.prompt.trim()) {
                         event.preventDefault();
                         setSelected(null);
                         video.generate();
@@ -217,7 +276,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                 {format && frames !== undefined ? (
                   <Select id="video-duration" value={frames} onChange={video.setFrames} disabled={running || pending || loadingImage}
                     options={format.frameOptions.map((count) => ({ value: count,
-                      label: `${(count / format.fps).toFixed(count === format.defaultFrames ? 2 : 0)} s`,
+                      label: `${Math.max(1, Math.round((count - 1) / format.fps))} s`,
                     }))} />
                 ) : (
                   <Select id="video-duration" value={0} onChange={() => {}} disabled
@@ -230,34 +289,165 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                   type="number" inputMode="numeric" min={0} max={2147483647} step={1} required />
               </div>
             </div>
+            {format?.qualityPresets && format.qualityPresets.length > 0 ? (
+              <div className="video-field">
+                <label htmlFor="video-quality">Speed &amp; quality</label>
+                <Select
+                  id="video-quality"
+                  value={video.qualityPreset}
+                  disabled={running || pending || loadingImage}
+                  options={format.qualityPresets.map((preset) => ({ value: preset.id, label: preset.label }))}
+                  onChange={video.setQualityPreset}
+                />
+              </div>
+            ) : null}
+            {format?.supportsAudio ? (
+              <div className="video-field">
+                <label className="video-checkbox-label">
+                  <Checkbox
+                    checked={video.enableAudio}
+                    disabled={running || pending || loadingImage}
+                    onChange={(event) => video.setEnableAudio(event.target.checked)}
+                  />
+                  <span>Generate synced audio</span>
+                </label>
+              </div>
+            ) : null}
+            <div className="video-field">
+              <label htmlFor="video-aspect">Aspect ratio &amp; size</label>
+              <Select
+                id="video-aspect"
+                value={video.aspectPreset}
+                disabled={running || pending || loadingImage}
+                options={VIDEO_ASPECT_RATIOS.map((preset) => {
+                  if (preset.value === "auto") {
+                    return {
+                      value: preset.value,
+                      label: reference ? "Auto (match image)" : "Auto (model default)",
+                    };
+                  }
+                  if (preset.ratioW > 0 && preset.ratioH > 0) {
+                    const dims = dimensionsForAspect(preset.ratioW, preset.ratioH, video.targetPixels, video.dimensionStep);
+                    return {
+                      value: preset.value,
+                      label: `${preset.label} (${dims.width} × ${dims.height})`,
+                    };
+                  }
+                  return { value: preset.value, label: preset.label };
+                })}
+                onChange={(next) => {
+                  video.setAspectPreset(next);
+                  const found = VIDEO_ASPECT_RATIOS.find((p) => p.value === next);
+                  if (found && found.ratioW > 0 && found.ratioH > 0) {
+                    const dims = dimensionsForAspect(found.ratioW, found.ratioH, video.targetPixels, video.dimensionStep);
+                    video.setWidth(dims.width);
+                    video.setHeight(dims.height);
+                  }
+                }}
+              />
+            </div>
+            {video.aspectPreset === "custom" ? (
+              <div className="video-format-row">
+                <div className="video-field">
+                  <label htmlFor="video-width">Width</label>
+                  <Input
+                    id="video-width"
+                    type="number"
+                    inputMode="numeric"
+                    min={256}
+                    max={1280}
+                    step={format?.dimensionStep ?? 16}
+                    value={widthDraft}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      setWidthDraft(raw);
+                      const v = Number(raw);
+                      if (raw.trim() && Number.isFinite(v) && v >= 256 && v <= 1280) {
+                        video.setWidth(v);
+                      }
+                    }}
+                    onBlur={() => {
+                      const step = format?.dimensionStep ?? 16;
+                      const parsed = Number(widthDraft);
+                      const clamped = Number.isFinite(parsed) && parsed > 0
+                        ? Math.max(256, Math.min(1280, Math.round(parsed / step) * step))
+                        : video.width;
+                      video.setWidth(clamped);
+                      setWidthDraft(String(clamped));
+                    }}
+                  />
+                </div>
+                <div className="video-field">
+                  <label htmlFor="video-height">Height</label>
+                  <Input
+                    id="video-height"
+                    type="number"
+                    inputMode="numeric"
+                    min={256}
+                    max={1280}
+                    step={format?.dimensionStep ?? 16}
+                    value={heightDraft}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      setHeightDraft(raw);
+                      const v = Number(raw);
+                      if (raw.trim() && Number.isFinite(v) && v >= 256 && v <= 1280) {
+                        video.setHeight(v);
+                      }
+                    }}
+                    onBlur={() => {
+                      const step = format?.dimensionStep ?? 16;
+                      const parsed = Number(heightDraft);
+                      const clamped = Number.isFinite(parsed) && parsed > 0
+                        ? Math.max(256, Math.min(1280, Math.round(parsed / step) * step))
+                        : video.height;
+                      video.setHeight(clamped);
+                      setHeightDraft(String(clamped));
+                    }}
+                  />
+                </div>
+              </div>
+            ) : null}
             {format && frames !== format.defaultFrames ? (
               <span className="video-status">Longer clips take more time and GPU memory.</span>
             ) : null}
           </fieldset>
           {backendFailure ? <div className="video-setup">
             <ErrorMessage>{backendFailure.message}</ErrorMessage>
-            {onRestartBackend && <Button onClick={() => {
+            {onRestartBackend && <Button loading={restarting || backendConnecting} onClick={() => {
+              if (restarting || backendConnecting) return;
               heading.current?.focus({ preventScroll: true });
-              void onRestartBackend();
-            }}>{backendFailure.stage === "running" ? "Restart local service" : "Retry starting Fern"}</Button>}
+              setRestarting(true);
+              void onRestartBackend().finally(() => setRestarting(false));
+            }}>{restarting || backendConnecting
+              ? (backendFailure.stage === "running" ? "Restarting…" : "Retrying…")
+              : (backendFailure.stage === "running" ? "Restart local service" : "Retry starting Fern")}</Button>}
           </div> : serviceStatus ? <p role="status" className="video-status">{connectionError || serviceStatus}</p>
             : !model && !connectionError ? <p role="status" className="video-status">Checking local video model…</p> : null}
           {available && model && !model.runtimeReady ? <div className="video-setup">
             <p>{model.runtimeNote}</p>
-            {model.platformSupported ? <Button onClick={openModels}>Open video models</Button> : null}
+            {model.platformSupported ? (
+              <div className="video-setup-actions">
+                <Button variant="primary" disabled={installingModel || busyElsewhere} onClick={() => void installDefaultVideoModel()}>
+                  <Download size={14} aria-hidden="true" />
+                  {installingModel ? "Starting download…" : `Download ${modelLabel}`}
+                </Button>
+                <Button variant="secondary" onClick={openModels}>Open video models</Button>
+              </div>
+            ) : null}
           </div> : null}
           {available && model?.runtimeReady && device === "CPU" ? <div className="video-setup">
-            <p>Video generation requires Intel GPU. Select GPU in Preferences.</p>
+            <p>Video generation requires a GPU. Select GPU in Preferences.</p>
             <Button onClick={openCompute}>Open compute settings</Button>
           </div> : null}
           {available && busyElsewhere && !running ? <p className="video-status">Finish or stop the active job to generate a video.</p> : null}
           {!backendFailure && !serviceStatus && (error || connectionError || job?.error)
             ? <ErrorMessage>{error || connectionError || job?.error}</ErrorMessage> : null}
           <div className="video-actions">
-            {running ? <Button onClick={() => void video.update("stop")} disabled={!available || pending || job?.status === "stopping"}>
-              <Square size={14} weight="fill" aria-hidden="true" /> Stop
+            {running ? <Button loading={job?.status === "stopping"} onClick={() => void video.update("stop")} disabled={!available || pending || job?.status === "stopping"}>
+              {job?.status !== "stopping" ? <Square size={14} weight="fill" aria-hidden="true" /> : null} {job?.status === "stopping" ? "Stopping…" : "Stop"}
             </Button> : <Button type="submit" variant="primary"
-              disabled={!canGenerate || Boolean(connectionError) || !reference || !video.prompt.trim() || loadingImage}>
+              disabled={!canGenerate || Boolean(connectionError) || (requiresReference && !reference) || !video.prompt.trim() || loadingImage}>
               <Play size={14} weight="fill" aria-hidden="true" /> Generate video
             </Button>}
             <span className="video-status" role="status">{loadingImage ? "Reading first frame…" : available && (running ? job?.phase
@@ -268,8 +458,13 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
 
         <section className="video-results" aria-labelledby="video-preview-heading">
           <div className="video-card-header">
-            <h2 id="video-preview-heading">Preview</h2>
-            {clip ? <Button onClick={() => void exportClip()} disabled={saving}><Download size={14} aria-hidden="true" /> Save WebM</Button> : null}
+            <h3 id="video-preview-heading">Preview</h3>
+            {clip ? (
+              <Button loading={saving} onClick={() => void exportClip()} disabled={saving}>
+                {!saving ? <Download size={14} aria-hidden="true" /> : null}
+                {saving ? "Saving…" : clip.name.endsWith(".mp4") ? "Save MP4" : "Save WebM"}
+              </Button>
+            ) : null}
           </div>
           {clip ? <>
             <div className="video-preview">
@@ -279,8 +474,50 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             </div>
             {available && playbackError === clip.id ? <ErrorMessage>Video playback failed. You can still save the file.</ErrorMessage> : null}
             <p className="video-clip-prompt">{clip.prompt}</p>
+            <dl className="video-details-grid" aria-label="Video details">
+              <div>
+                <dt>Model</dt>
+                <dd>{clip.modelLabel}</dd>
+              </div>
+              <div>
+                <dt>Dimensions</dt>
+                <dd>{clip.width} × {clip.height}</dd>
+              </div>
+              <div>
+                <dt>Duration</dt>
+                <dd>{clip.duration.toFixed(2)} s{clip.fps ? ` · ${clip.fps} fps` : ""}</dd>
+              </div>
+              {clip.steps ? (
+                <div>
+                  <dt>Steps</dt>
+                  <dd>{clip.steps}</dd>
+                </div>
+              ) : null}
+              <div>
+                <dt>Format</dt>
+                <dd>{(clip.format ?? (clip.name.endsWith(".mp4") ? "mp4" : "webm")).toUpperCase()}</dd>
+              </div>
+              {clip.enableAudio !== undefined ? (
+                <div>
+                  <dt>Audio</dt>
+                  <dd>{clip.enableAudio ? "Synced audio" : "Silent"}</dd>
+                </div>
+              ) : null}
+              {Number.isFinite(clip.generationTime) ? (
+                <div>
+                  <dt>Render time</dt>
+                  <dd>{clip.generationTime >= 60
+                    ? `${Math.floor(clip.generationTime / 60)}m ${Math.round(clip.generationTime % 60)}s`
+                    : `${clip.generationTime.toFixed(1)}s`}</dd>
+                </div>
+              ) : null}
+              <div>
+                <dt>Seed</dt>
+                <dd>{clip.seed}</dd>
+              </div>
+            </dl>
             <div className="video-clip-details">
-              <span className="video-spec-line">{clip.width} × {clip.height} · {clip.duration.toFixed(2)} s · Seed {clip.seed}</span>
+              <span className="video-spec-line">{clip.name}</span>
               <Button ref={deleteButton} variant="ghost" className="ui-button--sm" disabled={!available} onClick={() => setRemoving(clip.id)}>
                 <Trash2 size={14} aria-hidden="true" /> Delete
               </Button>

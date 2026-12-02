@@ -21,6 +21,7 @@ interface Props {
   onOpenLightbox: () => void;
   onDelete: (image: ImageRecord) => Promise<void>;
   onToggleRenderInfo?: () => void;
+  onAnimate?: (image: ImageRecord) => void;
   onOpenImage?: (image: ImageRecord, images: ImageRecord[]) => void;
   onSetupModel?: () => void;
   onCreateImage?: () => void;
@@ -46,6 +47,7 @@ export function OutputWorkspace({
   onOpenLightbox,
   onDelete,
   onToggleRenderInfo,
+  onAnimate,
   onOpenImage,
   onSetupModel,
   onCreateImage,
@@ -121,18 +123,61 @@ export function OutputWorkspace({
       aria-label="Output workspace"
     >
       {mode === "create" && images.length ? (
-        <SegmentedControl
-          className="output-view-toolbar"
-          label="Image workspace view"
-          value={view.gallery ? "gallery" : "preview"}
-          options={[{ value: "preview", label: "Preview" }, { value: "gallery", label: `Thread images ${images.length}` }]}
-          onChange={(value) => setView((current) => ({ ...current, gallery: value === "gallery" }))}
-        />
+        <div className="output-top-row">
+          <SegmentedControl
+            className="output-view-toolbar"
+            label="Image workspace view"
+            value={view.gallery ? "gallery" : "preview"}
+            options={[{ value: "preview", label: "Preview" }, { value: "gallery", label: `Thread images ${images.length}` }]}
+            onChange={(value) => {
+              const nextGallery = value === "gallery";
+              if (nextGallery) {
+                window.dispatchEvent(new Event("fern-collapse-activity"));
+              }
+              setView((current) => ({ ...current, gallery: nextGallery }));
+            }}
+          />
+          {view.gallery ? (
+            <div className="output-top-row-tools">
+              <Input
+                ref={search}
+                className="gallery-search"
+                type="search"
+                aria-label="Filter images"
+                placeholder="Search images…"
+                value={view.query}
+                onChange={(event) => {
+                  resetGalleryScroll();
+                  setView((v) => ({
+                    ...v,
+                    query: event.target.value,
+                    limit: 48,
+                  }));
+                }}
+              />
+              <Select<View["sort"]>
+                aria-label="Sort images"
+                value={view.sort}
+                options={[{ value: "newest", label: "Newest" }, { value: "oldest", label: "Oldest" }]}
+                onChange={(sort) => {
+                  if (view.sort === sort) return;
+                  resetGalleryScroll();
+                  setView((v) => ({ ...v, sort }));
+                }}
+              />
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {!gallery ? (
         <div className="output-preview-area">
           <div className="stage">
-            {url && !failed ? (
+            {running ? (
+              <div className="stage-shimmer-placeholder" role="status" aria-label="Generating image">
+                <div className="stage-shimmer-sweep" aria-hidden="true" />
+                <span className="stage-shimmer-label">Generating image…</span>
+              </div>
+            ) : url && !failed ? (
               comparing && referenceImage ? (
                 <BeforeAfterSlider
                   beforeSrc={referenceImage}
@@ -208,16 +253,10 @@ export function OutputWorkspace({
                       onRemix(image);
                     }}
                     onRemixInNewThread={onRemixInNewThread}
+                    onToggleRenderInfo={onToggleRenderInfo}
+                    onAnimate={onAnimate}
                     onDelete={onDelete}
                   />
-                  {onToggleRenderInfo ? (
-                    <Button
-                      variant="ghost"
-                      onClick={onToggleRenderInfo}
-                    >
-                      Render info
-                    </Button>
-                  ) : null}
                 </div>
               </div>
             </>
@@ -231,7 +270,7 @@ export function OutputWorkspace({
           ref={galleryFocus}
           tabIndex={-1}
         >
-          {images.length ? <div className="gallery-panel-header">
+          {mode === "library" && images.length ? <div className="gallery-panel-header">
             <span className="gallery-panel-count" role="status">
               {view.query
                 ? `${filtered.length} of ${images.length} images`

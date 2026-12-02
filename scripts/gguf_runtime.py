@@ -32,6 +32,10 @@ from chat_context import DEFAULT_CONTEXT_SIZE, MAX_IMAGE_TOKENS, CompactedHistor
 from chat_documents import add_document_context
 
 
+_DEVICE_PROBE_CACHE_LOCK = threading.Lock()
+_DEVICE_PROBE_CACHE: dict[tuple[str, int, int, str, str], str] = {}
+
+
 _BUILD = "b12498"
 _RUNTIME_MANIFEST = ".fern-runtime.json"
 _WINDOWS_ASSETS = {
@@ -422,7 +426,7 @@ class GGUFServer:
                 if not has_draft:
                     raise
                 # Draft/target tokenizer mismatch or incompatible draft model: retry cleanly without speculative decoding.
-                self.close(force=True)
+                self.close(force=True, cleanup_diagnostics=False)
                 self.load_options = {k: v for k, v in self.load_options.items() if k not in ("draftModelPath", "draftMax")}
                 if on_phase is not None:
                     on_phase("loading-model", "Draft model incompatible — loading target model…")
@@ -476,6 +480,16 @@ class GGUFServer:
                     f"Linux could not load Vulkan. {_LINUX_DRIVER_HELP}" if sys.platform == "linux" else
                     "Windows could not load Vulkan. Install or update your Intel graphics driver, then retry."
                 ) from error
+        cache_key: tuple[str, int, int, str, str] | None = None
+        try:
+            st = executable.stat()
+            cache_key = (str(executable.resolve()), st.st_mtime_ns, st.st_size, self.backend, self.device)
+            with _DEVICE_PROBE_CACHE_LOCK:
+                cached_dev = _DEVICE_PROBE_CACHE.get(cache_key)
+                if cached_dev is not None:
+                    return cached_dev
+        except OSError:
+            pass
         result = subprocess.run(
             [str(executable), "--list-devices"], cwd=executable.parent,
             env=env, capture_output=True, check=self.backend != "vulkan",
@@ -506,7 +520,11 @@ class GGUFServer:
         if not match:
             raise RuntimeError(f"The {self.backend} GGUF runtime did not detect the selected {self.device} device.")
         result.check_returncode()
-        return match[1]
+        selected = match[1]
+        if cache_key is not None:
+            with _DEVICE_PROBE_CACHE_LOCK:
+                _DEVICE_PROBE_CACHE[cache_key] = selected
+        return selected
 
     def _wait_ready(self, startup: _StartupLog | None = None) -> None:
         assert self.process is not None
@@ -550,7 +568,7 @@ class GGUFServer:
             headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"},
         )
 
-    def close(self, *, force: bool = False) -> None:
+    def close(self, *, force: bool = False, cleanup_diagnostics: bool = True) -> None:
         if self.process is not None and self.process.poll() is None:
             if force:
                 self.process.kill()
@@ -561,7 +579,8 @@ class GGUFServer:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-        self.diagnostics.cleanup()
+        if cleanup_diagnostics:
+            self.diagnostics.cleanup()
 
     def _post(self, route: str, body: dict, cancellation: CompletionCancellation) -> dict:
         with self._post_response(route, body, cancellation, timeout=30) as response:
@@ -685,10 +704,12 @@ class GGUFServer:
                     "schema": request["jsonSchema"],
                 },
             }
-        requested_tokens = request["maxNewTokens"]
+        raw_requested = request.get("maxNewTokens")
+        unlimited_output = raw_requested is None or int(raw_requested) <= 0
+        requested_tokens = self.context_size if unlimited_output else int(raw_requested)
         # Leave room for history when fitting it, and let longer responses use the
         # remaining window once the prompt and any image overhead are measured.
-        reserved_tokens = min(requested_tokens, self.context_size // 2)
+        reserved_tokens = min(1024, self.context_size // 4) if unlimited_output else min(requested_tokens, self.context_size // 2)
         context_budget = self.context_size - 256
         history = recent_images(request["messages"])
         if system := (request.get("systemPrompt") or "").strip():
@@ -741,9 +762,9 @@ class GGUFServer:
                 if fallback_budget == preferred_budget:
                     raise
                 history, document_sources, measured = add_document_context(history, passages, fallback_budget, prompt_tokens, chars_per_unit=4)
-            max_tokens = min(requested_tokens, context_budget - measured)
-        elif requested_tokens > reserved_tokens or budget > preferred_budget:
-            max_tokens = min(requested_tokens, context_budget - prompt_tokens(history))
+            max_tokens = max(1, min(requested_tokens, context_budget - measured))
+        elif unlimited_output or requested_tokens > reserved_tokens or budget > preferred_budget:
+            max_tokens = max(1, min(requested_tokens, context_budget - prompt_tokens(history)))
         messages = []
         for message in history:
             cancellation.check()

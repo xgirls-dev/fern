@@ -83,6 +83,9 @@ export function PreferencesView({
   onToggleSidebar,
 }: PreferencesViewProps) {
   const device = useRef<HTMLButtonElement>(null);
+  const [requestingNotification, setRequestingNotification] = useState(false);
+  const [startingWhisper, setStartingWhisper] = useState(false);
+  const [restartingUpdate, setRestartingUpdate] = useState(false);
   const [keepInTray, setKeepInTray] = useState(false);
   const [updateState, setUpdateState] = useState<AppUpdateState>({ status: "idle" });
   const [sttStatus, setSttStatus] = useState<SttRuntimeStatus | null>(null);
@@ -105,6 +108,7 @@ export function PreferencesView({
   useEffect(() => {
     if (!active || !sttStatus?.installing) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void fetchSttStatus().then((s) => setSttStatus(s)).catch(() => {});
     }, 1500);
     return () => window.clearInterval(timer);
@@ -246,14 +250,18 @@ export function PreferencesView({
                 </div>
                 <Button
                   variant="secondary"
-                  disabled={notificationPermission === "granted"}
+                  loading={requestingNotification}
+                  disabled={notificationPermission === "granted" || requestingNotification}
                   onClick={() => {
+                    if (requestingNotification) return;
+                    setRequestingNotification(true);
                     void Notification.requestPermission()
                       .then((perm) => setNotificationPermission(perm))
-                      .catch(() => {});
+                      .catch(() => {})
+                      .finally(() => setRequestingNotification(false));
                   }}
                 >
-                  {notificationPermission === "granted" ? "Enabled" : "Allow notifications"}
+                  {notificationPermission === "granted" ? "Enabled" : requestingNotification ? "Requesting…" : "Allow notifications"}
                 </Button>
               </div>
             ) : null}
@@ -272,18 +280,24 @@ export function PreferencesView({
               </div>
               <Button
                 variant="secondary"
-                disabled={Boolean(sttStatus?.ready || sttStatus?.installing)}
+                loading={startingWhisper || Boolean(sttStatus?.installing)}
+                disabled={Boolean(sttStatus?.ready || sttStatus?.installing || startingWhisper)}
                 onClick={() => {
+                  if (startingWhisper) return;
+                  setStartingWhisper(true);
                   void installLocalWhisper()
                     .then((s) => setSttStatus(s))
-                    .catch(() => {});
+                    .catch(() => {})
+                    .finally(() => setStartingWhisper(false));
                 }}
               >
                 {sttStatus?.ready
                   ? "Installed"
                   : sttStatus?.installing
                     ? "Installing…"
-                    : "Install Whisper"}
+                    : startingWhisper
+                      ? "Starting…"
+                      : "Install Whisper"}
               </Button>
             </div>
             {window.studio.checkForUpdates ? (
@@ -295,23 +309,32 @@ export function PreferencesView({
                       const appVer =
                         typeof window.studio.appVersion === "string" && window.studio.appVersion.trim()
                           ? window.studio.appVersion.trim()
-                          : "0.1.49";
+                          : null;
                       return updateState.message ??
                         (updateState.status === "downloaded"
                           ? `Fern v${updateState.version} is ready to install.`
                           : updateState.status === "up-to-date"
-                            ? `You are running the latest version (v${updateState.version ?? appVer}).`
-                            : `Current version v${appVer}.`);
+                            ? `You are running the latest version${updateState.version || appVer ? ` (v${updateState.version ?? appVer})` : ""}.`
+                            : appVer ? `Current version v${appVer}.` : "Automatic updates check GitHub Releases.");
                     })()}
                   </small>
                 </div>
                 {updateState.status === "downloaded" ? (
-                  <Button variant="primary" onClick={() => void window.studio.installUpdate?.()}>
-                    Restart to install
+                  <Button
+                    variant="primary"
+                    loading={restartingUpdate}
+                    onClick={() => {
+                      if (restartingUpdate) return;
+                      setRestartingUpdate(true);
+                      void Promise.resolve(window.studio.installUpdate?.()).finally(() => setRestartingUpdate(false));
+                    }}
+                  >
+                    {restartingUpdate ? "Restarting…" : "Restart to install"}
                   </Button>
                 ) : (
                 <Button
                   variant="secondary"
+                  loading={updateState.status === "checking" || updateState.status === "downloading"}
                   disabled={updateState.status === "checking" || updateState.status === "downloading"}
                   onClick={() => {
                     setUpdateState({ status: "checking" });
@@ -329,12 +352,16 @@ export function PreferencesView({
                       });
                   }}
                 >
-                    <RefreshCw size={14} aria-hidden="true" />
+                    {!(updateState.status === "checking" || updateState.status === "downloading") ? (
+                      <RefreshCw size={14} aria-hidden="true" />
+                    ) : null}
                     {updateState.status === "checking"
                       ? "Checking…"
                       : updateState.status === "downloading"
                         ? `${updateState.progress ?? 0}%`
-                        : "Check for updates"}
+                        : updateState.status === "available"
+                          ? `Download v${updateState.version ?? ""}`
+                          : "Check for updates"}
                   </Button>
                 )}
               </div>
@@ -436,6 +463,18 @@ export function PreferencesView({
               <span>{shortcut.label}</span>
               <span className="kbd">{shortcutLabel(shortcut)}</span>
             </div>)}
+            <div>
+              <span>Open Settings</span>
+              <span className="kbd">{window.studio.platform === "darwin" ? "Cmd ," : "Ctrl ,"}</span>
+            </div>
+            <div>
+              <span>Full shortcuts reference</span>
+              <span className="kbd">{window.studio.platform === "darwin" ? "Cmd /" : "Ctrl /"}</span>
+            </div>
+            <div>
+              <span>Workspace chords (Chat, Image, Speech, Video, Library, Models)</span>
+              <span className="kbd">G then C/I/S/V/L/M</span>
+            </div>
             <div>
               <span>Generate image or speech</span>
               <span>

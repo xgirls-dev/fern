@@ -68,9 +68,11 @@ def _execute_tool(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         return json.dumps(info, indent=2), False
 
     if name == "fern_list_models":
-        import api_server
+        from text_model_registry import TextModelRegistry
 
-        models = api_server.TEXT_MODEL_REGISTRY.snapshot()
+        root = Path(__file__).resolve().parents[1]
+        reg_path = Path(os.environ.get("FERN_TEXT_MODEL_REGISTRY", root / "data" / "text-models.json")).resolve()
+        models = TextModelRegistry(reg_path).snapshot()
         return json.dumps({"models": models}, indent=2), False
 
     if name == "fern_search_hub":
@@ -156,8 +158,15 @@ def serve_stdio() -> int:
         try:
             msg = json.loads(line)
             if not isinstance(msg, dict):
-                continue
+                raise ValueError("JSON-RPC payload must be an object.")
         except ValueError:
+            err_resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "Parse error"},
+            }
+            sys.stdout.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
             continue
         response = handle_jsonrpc_message(msg)
         if response is not None:

@@ -1,7 +1,9 @@
 import { ArrowSquareOutIcon as OpenExternal } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
 import { SparkleIcon as Sparkle } from "@phosphor-icons/react/dist/csr/Sparkle";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchTextStatus,
   setApiBaseUrl,
@@ -17,7 +19,7 @@ import {
   ComposerSurface,
   ComposerToolbar,
 } from "./ui/Composer";
-import { Button, IconButton } from "./ui/controls";
+import { Button, IconButton, Select } from "./ui/controls";
 import "./QuickChatOverlay.css";
 
 export function QuickChatOverlay() {
@@ -26,16 +28,21 @@ export function QuickChatOverlay() {
   const [models, setModels] = useState<TextModel[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [reply, setReply] = useState("");
+  const [copiedReply, setCopiedReply] = useState(false);
   const [phase, setPhase] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const activeJobRef = useRef<{ jobId: string; threadId: string; unsub?: () => void } | null>(null);
   const runningRef = useRef(false);
   runningRef.current = running;
+  const copiedTimerRef = useRef<number | null>(null);
 
   const refreshRuntime = useCallback(() => {
     setError(null);
+    setRetrying(true);
     return window.studio
       .getApiBaseUrl()
       .then((url) => {
@@ -46,10 +53,15 @@ export function QuickChatOverlay() {
         const installed = Array.isArray(status?.models) ? status.models.filter((m: TextModel) => m.installed) : [];
         setModels(installed);
         const preferred = status?.residentModel?.modelId || installed[0]?.id || "";
-        setSelectedModelId(preferred);
+        setSelectedModelId((current) =>
+          current && installed.some((m) => m.id === current) ? current : preferred,
+        );
       })
       .catch(() => {
         setError("Waiting for Fern’s local runtime. Retry once Fern finishes starting.");
+      })
+      .finally(() => {
+        setRetrying(false);
       });
   }, []);
 
@@ -78,26 +90,73 @@ export function QuickChatOverlay() {
       if (typeof unsubTheme === "function") unsubTheme();
       window.removeEventListener("focus", handleWindowFocus);
       activeJobRef.current?.unsub?.();
+      activeJobRef.current = null;
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, [refreshRuntime]);
 
   const stop = useCallback(() => {
     const active = activeJobRef.current;
-    if (!active) return;
-    void stopTextGeneration(active.jobId, active.threadId);
-  }, []);
+    if (!active || stopping) return;
+    setStopping(true);
+    void stopTextGeneration(active.jobId, active.threadId).catch(() => {
+      setStopping(false);
+    });
+  }, [stopping]);
 
   const hideOverlay = useCallback(() => {
     void window.studio.hideQuickChat?.();
   }, []);
 
+  const openModelsInMain = useCallback(() => {
+    void window.studio.openQuickChatInMain?.({ openModels: true });
+  }, []);
+
   const openInMain = useCallback(() => {
-    const handoff =
-      draft.trim() ||
-      (lastPrompt && reply.trim() ? `${lastPrompt}\n\n---\n${reply.trim()}` : lastPrompt) ||
-      undefined;
-    void window.studio.openQuickChatInMain?.(handoff);
-  }, [draft, lastPrompt, reply]);
+    if (runningRef.current) {
+      stop();
+    }
+    if (activeJobRef.current) {
+      activeJobRef.current.unsub?.();
+      activeJobRef.current = null;
+      setRunning(false);
+      setStopping(false);
+      setPhase(null);
+    }
+    const trimmedPrompt = lastPrompt.trim();
+    const trimmedReply = reply.trim();
+    const trimmedDraft = draft.trim();
+    if (trimmedPrompt && trimmedReply) {
+      void window.studio.openQuickChatInMain?.({
+        prompt: trimmedPrompt,
+        reply: trimmedReply,
+        modelId: selectedModelId || undefined,
+        draft: trimmedDraft || undefined,
+      });
+      setLastPrompt("");
+      setReply("");
+      setDraft("");
+      return;
+    }
+    void window.studio.openQuickChatInMain?.(
+      trimmedDraft || trimmedPrompt
+        ? { draft: trimmedDraft || trimmedPrompt, modelId: selectedModelId || undefined }
+        : undefined,
+    );
+  }, [draft, lastPrompt, reply, selectedModelId, stop]);
+
+  const copyReply = useCallback(() => {
+    const text = reply.trim();
+    if (!text) return;
+    const finish = () => {
+      setCopiedReply(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopiedReply(false), 1600);
+    };
+    void window.studio.copyText(text).then(finish).catch(() => {
+      void navigator.clipboard?.writeText(text).then(finish).catch(() => {});
+    });
+  }, [reply]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -154,6 +213,7 @@ export function QuickChatOverlay() {
           if (job.phase) setPhase(job.phase);
           if (job.status === "complete" || job.status === "failed" || job.status === "stopped") {
             setRunning(false);
+            setStopping(false);
             setPhase(null);
             if (job.status === "failed" && job.error) setError(job.error);
             unsub();
@@ -162,18 +222,25 @@ export function QuickChatOverlay() {
         },
         () => {
           setRunning(false);
+          setStopping(false);
           setPhase(null);
+          setError("Connection to Fern’s local runtime was interrupted.");
         },
       );
       activeJobRef.current = { jobId, threadId, unsub };
     } catch (err) {
       setRunning(false);
+      setStopping(false);
       setPhase(null);
       setError(err instanceof Error ? err.message : "Could not run Quick-Chat.");
     }
   }, [draft, running, selectedModelId]);
 
   const activeModel = models.find((m) => m.id === selectedModelId);
+  const modelOptions = useMemo(
+    () => models.map((m) => ({ value: m.id, label: m.name })),
+    [models],
+  );
 
   return (
     <div className="quick-chat-shell">
@@ -181,9 +248,26 @@ export function QuickChatOverlay() {
         <div className="quick-chat-brand">
           <Sparkle size={14} aria-hidden="true" />
           <span>Fern Quick-Chat</span>
-          {activeModel ? <span className="quick-chat-model">{activeModel.name}</span> : null}
+          {models.length > 1 ? (
+            <Select
+              aria-label="Quick-Chat model"
+              className="quick-chat-model-select"
+              value={selectedModelId || null}
+              options={modelOptions}
+              disabled={running}
+              onChange={(value) => setSelectedModelId(value)}
+            />
+          ) : activeModel ? (
+            <span className="quick-chat-model">{activeModel.name}</span>
+          ) : null}
         </div>
         <div className="quick-chat-header-actions">
+          {reply.trim() ? (
+            <Button variant="ghost" className="ui-button--sm" onClick={copyReply} aria-label="Copy reply">
+              {copiedReply ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              {copiedReply ? "Copied" : "Copy"}
+            </Button>
+          ) : null}
           <Button variant="ghost" className="ui-button--sm" onClick={openInMain}>
             <OpenExternal size={13} aria-hidden="true" />
             Open in Fern
@@ -198,18 +282,32 @@ export function QuickChatOverlay() {
         {error ? (
           <div className="quick-chat-error" role="alert">
             <span>{error}</span>
-            <Button variant="ghost" className="ui-button--sm" onClick={() => void refreshRuntime()}>
-              Retry
-            </Button>
+            <div className="quick-chat-error-actions">
+              {models.length === 0 ? (
+                <Button variant="primary" className="ui-button--sm" onClick={openModelsInMain}>
+                  Open Models
+                </Button>
+              ) : null}
+              <Button variant="ghost" className="ui-button--sm" loading={retrying} onClick={() => void refreshRuntime()}>
+                {retrying ? "Retrying…" : "Retry"}
+              </Button>
+            </div>
           </div>
         ) : null}
         {reply ? (
           <div className="quick-chat-answer">
-            <TextMarkdown content={reply} streaming={running} />
+            <TextMarkdown content={reply} streaming={running} allowArtifacts={false} />
+          </div>
+        ) : !retrying && !error && models.length === 0 ? (
+          <div className="quick-chat-placeholder quick-chat-placeholder--empty">
+            <span>No local text model is installed yet.</span>
+            <Button variant="primary" className="ui-button--sm" onClick={openModelsInMain}>
+              Open Models in Fern
+            </Button>
           </div>
         ) : (
           <div className="quick-chat-placeholder">
-            {phase ? phase : "Ask anything locally. Press Enter to send, Ctrl+O to continue in Fern, or Esc to dismiss."}
+            {phase ? phase : `Ask anything locally. Press Enter to send, ${window.studio.platform === "darwin" ? "Cmd+O" : "Ctrl+O"} to continue in Fern, or Esc to dismiss.`}
           </div>
         )}
       </div>
@@ -237,11 +335,12 @@ export function QuickChatOverlay() {
             }}
           />
           <ComposerToolbar
-            left={<span className="quick-chat-hint">Enter to send · Ctrl+O open in Fern · Esc close</span>}
+            left={<span className="quick-chat-hint">Enter to send · {window.studio.platform === "darwin" ? "Cmd+O" : "Ctrl+O"} open in Fern · Esc close</span>}
             right={
               <ComposerActionButton
                 mode={running ? "stop" : "submit"}
-                disabled={running ? false : !draft.trim()}
+                loading={running && stopping}
+                disabled={running ? stopping : !draft.trim()}
                 ariaLabel={running ? "Stop reply" : "Send quick prompt"}
                 tooltip={running ? "Stop · Esc" : "Send · Enter"}
                 onStop={stop}

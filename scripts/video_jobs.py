@@ -51,22 +51,48 @@ class VideoJobs:
             identifier = path.stem
             if not VIDEO_JOB_ID.fullmatch(identifier):
                 continue
-            if not (self.outputs / f"wan-{identifier}.webm").is_file():
-                continue
             try:
-                records.append(json.loads(path.read_text(encoding="utf-8")))
+                record = json.loads(path.read_text(encoding="utf-8"))
             except (ValueError, OSError):
                 continue
+            name = record.get("name")
+            if not isinstance(name, str) or name not in (f"wan-{identifier}.mp4", f"wan-{identifier}.webm"):
+                continue
+            if not (self.outputs / name).is_file():
+                continue
+            records.append(record)
         return records
 
     def start(self, request, release_models):
-        from intel_media import VIDEO_ID
+        from intel_media import VIDEO_ID, VIDEO_IDS
 
-        spec = INTEL_MEDIA_CATALOG[VIDEO_ID]
+        model_id = request.get("model") or VIDEO_ID
+        if model_id not in VIDEO_IDS:
+            raise ValueError("Choose a supported video model.")
+        spec = INTEL_MEDIA_CATALOG[model_id]
         frames = request.get("frames", spec["frames"])
-        if type(frames) is not int or frames not in spec["frameOptions"]:
-            raise ValueError("Choose one of the available video durations.")
-        request = {**request, "frames": frames}
+        valid_frames = (
+            isinstance(frames, int)
+            and not isinstance(frames, bool)
+            and frames in spec["frameOptions"]
+        )
+        if not valid_frames:
+            raise ValueError("Choose a valid video duration.")
+        width = int(request.get("width") or spec["defaultWidth"])
+        height = int(request.get("height") or spec["defaultHeight"])
+        steps = request.get("steps", spec["defaultSteps"])
+        if type(steps) is not int or not (1 <= steps <= 20):
+            raise ValueError("Choose between 1 and 20 video steps.")
+        enable_audio = bool(request.get("enableAudio", spec.get("supportsAudio", False)))
+        request = {
+            **request,
+            "model": model_id,
+            "frames": frames,
+            "width": width,
+            "height": height,
+            "steps": steps,
+            "enableAudio": enable_audio,
+        }
         with self.lock:
             if self.job["status"] in ("running", "stopping"):
                 raise ValueError("A video job is already running.")
@@ -108,6 +134,7 @@ class VideoJobs:
             if not stage.is_symlink() and pending.is_file():
                 pending.unlink(missing_ok=True)
                 shutil.rmtree(stage, ignore_errors=True)
+            (self.outputs / f"wan-{identifier}.mp4").unlink(missing_ok=True)
             (self.outputs / f"wan-{identifier}.webm").unlink(missing_ok=True)
             (self.metadata / f"{identifier}.json").unlink(missing_ok=True)
             (self.posters / f"wan-{identifier}.jpg").unlink(missing_ok=True)
@@ -124,22 +151,26 @@ class VideoJobs:
                 continue
             try:
                 record = json.loads(pending.read_text(encoding="utf-8"))
-                if not isinstance(record, dict) or (
+                if not isinstance(record, dict):
+                    continue
+                name = record.get("name")
+                ext = ".mp4" if name == f"wan-{identifier}.mp4" else ".webm" if name == f"wan-{identifier}.webm" else None
+                if ext is None or (
                     record.get("id"), record.get("name"), record.get("url"), record.get("posterUrl")
                 ) != (
-                    identifier, f"wan-{identifier}.webm", f"/outputs/wan-{identifier}.webm",
+                    identifier, f"wan-{identifier}{ext}", f"/outputs/wan-{identifier}{ext}",
                     f"/references/wan-{identifier}.jpg",
                 ):
                     continue
-                self._publish(stage, identifier)
+                self._publish(stage, identifier, ext)
             except (OSError, ValueError):
                 # Preserve anything already rendered so a later restart can retry.
                 continue
             shutil.rmtree(stage, ignore_errors=True)
 
-    def _publish(self, stage, identifier):
+    def _publish(self, stage, identifier, ext=".webm"):
         for source, destination in (
-            (stage / "video.webm", self.outputs / f"wan-{identifier}.webm"),
+            (stage / f"video{ext}", self.outputs / f"wan-{identifier}{ext}"),
             (stage / "poster.jpg", self.posters / f"wan-{identifier}.jpg"),
         ):
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +185,6 @@ class VideoJobs:
         from intel_media import VIDEO_ID, check_cancel
 
         stage = self.cache / f"video-{identifier}"
-        filename = f"wan-{identifier}.webm"
         poster_name = f"wan-{identifier}.jpg"
         made_stage = False
         publishing = False
@@ -171,28 +201,46 @@ class VideoJobs:
             stage.mkdir(parents=True, exist_ok=False)
             made_stage = True
             source, elapsed = self.runtime.generate_video(request, stage, event, log)
-            spec = INTEL_MEDIA_CATALOG[VIDEO_ID]
+            ext = source.suffix.lower() if source.suffix.lower() in (".mp4", ".webm") else ".webm"
+            filename = f"wan-{identifier}{ext}"
+            model_id = request.get("model") or VIDEO_ID
+            spec = INTEL_MEDIA_CATALOG[model_id]
             record = {
                 "id": identifier, "name": filename, "url": "/outputs/" + filename,
                 "posterUrl": "/references/" + poster_name,
                 "prompt": request["prompt"], "seed": request["seed"],
-                "width": spec["defaultWidth"], "height": spec["defaultHeight"],
+                "width": request["width"], "height": request["height"],
                 "fps": spec["fps"], "frames": request["frames"], "duration": request["frames"] / spec["fps"],
-                "model": VIDEO_ID, "modelLabel": spec["label"], "modelRevision": spec["revision"],
+                "steps": request["steps"], "enableAudio": bool(request.get("enableAudio", False)),
+                "format": ext.lstrip("."),
+                "model": model_id, "modelLabel": spec["label"], "modelRevision": spec["revision"],
                 "device": "INTEL_GPU", "generationTime": round(elapsed, 2), "createdAt": time.time(),
             }
-            staged_clip = stage / "video.webm"
+            staged_clip = stage / f"video{ext}"
             if source != staged_clip:
                 source.replace(staged_clip)
-            request["reference"].save(stage / "poster.jpg", format="JPEG", quality=85)
+            if request.get("reference") is not None:
+                request["reference"].save(stage / "poster.jpg", format="JPEG", quality=85)
+            else:
+                from PIL import Image
+                Image.new("RGB", (max(64, request["width"] // 2), max(64, request["height"] // 2)), (18, 18, 20)).save(
+                    stage / "poster.jpg", format="JPEG", quality=80
+                )
             (stage / "video.json").write_text(json.dumps(record), encoding="utf-8")
             with self.lock:
                 check_cancel(event)
                 # Commit intent only after the job can no longer be cancelled.
                 (stage / "video.json").replace(stage / "publish.json")
                 publishing = True
-                self._publish(stage, identifier)
+                self._publish(stage, identifier, ext)
                 publishing = False
+                audio_tag = " · Audio" if record["enableAudio"] else ""
+                self._record_activity(
+                    f"Rendered {record['width']}×{record['height']} · {record['duration']:.2f}s "
+                    f"({record['fps']} fps) · {record['steps']} steps{audio_tag} · "
+                    f"{record['format'].upper()} · {record['modelLabel']} in {record['generationTime']:.1f}s "
+                    f"(Seed {record['seed']})."
+                )
                 self._record_activity("Video saved.")
                 self.job.update(status="complete", phase=None, error=None, output=record)
         except Exception as error:

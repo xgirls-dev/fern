@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import gguf_metadata
 import hardware_inventory
 from text_generation_process import TextGenerationProcess
 
@@ -59,15 +60,40 @@ def measure_model_bytes(path_str: str | None, projector_path: str | None = None)
     return total
 
 
-def estimate_context_kv_bytes(model_bytes: int, context_size: int) -> int:
-    per_token = max(32_768, int((max(model_bytes, 1) / 1e9) * 28_000))
+def estimate_context_kv_bytes(
+    model_bytes: int,
+    context_size: int,
+    *,
+    model_path: str | None = None,
+) -> int:
+    per_token: int | None = None
+    if model_path and str(model_path).lower().endswith(".gguf"):
+        try:
+            meta = gguf_metadata.read_metadata(Path(model_path))
+            per_token = gguf_metadata.kv_bytes_per_token(meta)
+        except (OSError, ValueError):
+            per_token = None
+    if not per_token or per_token <= 0:
+        per_token = max(32_768, int((max(model_bytes, 1) / 1e9) * 28_000))
     return int(per_token * max(512, int(context_size)))
 
 
-def estimate_total_bytes(model_bytes: int, context_size: int) -> tuple[int, int, int]:
-    """Return (weights_bytes, kv_cache_bytes, total_bytes)."""
-    weights = max(0, int(model_bytes))
-    kv = estimate_context_kv_bytes(weights, context_size) if weights > 0 else 0
+def estimate_total_bytes(
+    model_bytes: int,
+    context_size: int,
+    *,
+    projector_bytes: int = 0,
+    model_path: str | None = None,
+) -> tuple[int, int, int]:
+    """Return (weights_bytes, kv_cache_bytes, total_bytes).
+
+    KV cache is estimated from the language model's GGUF header (or language-model weight
+    bytes), never inflated by an optional vision projector's weight size.
+    """
+    lm_bytes = max(0, int(model_bytes))
+    proj_bytes = max(0, int(projector_bytes))
+    weights = lm_bytes + proj_bytes
+    kv = estimate_context_kv_bytes(lm_bytes, context_size, model_path=model_path) if lm_bytes > 0 else 0
     overhead = _RUNTIME_OVERHEAD_BYTES if weights > 0 else 0
     return weights, kv, weights + kv + overhead
 
@@ -88,6 +114,8 @@ class ModelDeck:
         check_busy: Callable[[], str | None] | None = None,
         get_primary_override: Callable[[], TextGenerationProcess] | None = None,
         on_swap: Callable[[TextGenerationProcess, TextGenerationProcess], None] | None = None,
+        get_resident_image_model: Callable[[], dict[str, Any] | None] | None = None,
+        eject_image_model: Callable[[], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._workers: dict[str, TextGenerationProcess] = {
@@ -97,6 +125,8 @@ class ModelDeck:
         self._last_synced_primary = primary_worker
         self._get_primary_override = get_primary_override
         self._on_swap = on_swap
+        self._get_resident_image_model = get_resident_image_model
+        self._eject_image_model = eject_image_model
         self._get_installed_models = get_installed_models
         self._build_load_command = build_load_command
         self._worker_cwd = worker_cwd
@@ -231,30 +261,38 @@ class ModelDeck:
         out: list[dict[str, Any]] = []
         with self._lock:
             for slot_id in SLOT_IDS:
-                res = self._workers[slot_id].resident_model()
+                res = self._slot_worker_locked(slot_id).resident_model()
                 if res:
                     out.append({"slotId": slot_id, **res})
         return out
 
+    def is_loading(self) -> bool:
+        """Return True if either deck slot is currently loading a model."""
+        with self._lock:
+            return any(slot.get("status") == "loading" for slot in self._slots.values())
+
     def set_idle_ttl(self, seconds: float) -> float:
         with self._lock:
-            ttl = self._workers["slot-a"].set_idle_ttl(seconds)
-            self._workers["slot-b"].set_idle_ttl(seconds)
+            ttl = self._slot_worker_locked("slot-a").set_idle_ttl(seconds)
+            self._slot_worker_locked("slot-b").set_idle_ttl(seconds)
             return ttl
 
     def idle_ttl_seconds(self) -> float:
         with self._lock:
-            return self._workers["slot-a"].idle_ttl_seconds()
+            return self._slot_worker_locked("slot-a").idle_ttl_seconds()
 
     def close_all(self) -> None:
+        workers_to_close: list[TextGenerationProcess] = []
         with self._lock:
             for slot_id in SLOT_IDS:
                 cancel = self._cancels.get(slot_id)
                 if cancel is not None:
                     cancel.set()
                     self._cancels[slot_id] = None
-                self._workers[slot_id].close()
+                workers_to_close.append(self._slot_worker_locked(slot_id))
                 self._slots[slot_id] = self._empty_slot(slot_id)
+        for worker in workers_to_close:
+            worker.close()
 
     def _find_model(self, model_id: str) -> dict[str, Any] | None:
         for model in self._get_installed_models():
@@ -264,15 +302,21 @@ class ModelDeck:
 
     def _sync_slot_locked(self, slot_id: str, installed_by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
         slot = dict(self._slots[slot_id])
-        resident = self._workers[slot_id].resident_model()
+        resident = self._slot_worker_locked(slot_id).resident_model()
         if slot["status"] == "loading":
             return slot
         if resident and resident.get("modelId"):
             model_id = str(resident["modelId"])
             meta = installed_by_id.get(model_id)
             ctx = int(slot.get("contextSize") or 8192)
-            model_bytes = measure_model_bytes(meta.get("path"), meta.get("projectorPath")) if meta else int(slot.get("weightsBytes") or 0)
-            weights, kv, total = estimate_total_bytes(model_bytes, ctx)
+            model_bytes = measure_model_bytes(meta.get("path")) if meta else int(slot.get("weightsBytes") or 0)
+            proj_bytes = measure_model_bytes(meta.get("projectorPath")) if meta else 0
+            weights, kv, total = estimate_total_bytes(
+                model_bytes,
+                ctx,
+                projector_bytes=proj_bytes,
+                model_path=meta.get("path") if meta else None,
+            )
             slot.update(
                 status="loaded",
                 modelId=model_id,
@@ -315,7 +359,7 @@ class ModelDeck:
         ctx = max(1024, min(int(context_size or 8192), 131072))
         other_slot = "slot-b" if slot_id == "slot-a" else "slot-a"
 
-        def _prepare() -> tuple[threading.Event, TextGenerationProcess]:
+        def _prepare() -> tuple[threading.Event, threading.Event | None, TextGenerationProcess]:
             with self._lock:
                 self._assert_not_busy()
                 installed_by_id = {str(m["id"]): m for m in self._get_installed_models() if m.get("installed")}
@@ -329,8 +373,14 @@ class ModelDeck:
                 cancel_event = threading.Event()
                 self._cancels[slot_id] = cancel_event
 
-                model_bytes = measure_model_bytes(model.get("path"), model.get("projectorPath"))
-                weights, kv, total = estimate_total_bytes(model_bytes, ctx)
+                model_bytes = measure_model_bytes(model.get("path"))
+                proj_bytes = measure_model_bytes(model.get("projectorPath"))
+                weights, kv, total = estimate_total_bytes(
+                    model_bytes,
+                    ctx,
+                    projector_bytes=proj_bytes,
+                    model_path=model.get("path"),
+                )
                 self._slots[slot_id] = {
                     "slotId": slot_id,
                     "label": SLOT_LABELS[slot_id],
@@ -348,13 +398,15 @@ class ModelDeck:
                     "error": None,
                     "loadedAt": None,
                 }
-                return cancel_event, self._workers[slot_id]
+                return cancel_event, prev_cancel, self._slot_worker_locked(slot_id)
 
         if self._admission_lock is not None:
             with self._admission_lock:
-                cancel_event, worker = _prepare()
+                cancel_event, prev_cancel, worker = _prepare()
         else:
-            cancel_event, worker = _prepare()
+            cancel_event, prev_cancel, worker = _prepare()
+        if prev_cancel is not None:
+            worker.request_stop(prev_cancel)
 
         def _run_load() -> None:
             try:
@@ -420,17 +472,32 @@ class ModelDeck:
                 self._slots[slot_id]["phase"] = phase
 
     def eject_slot(self, slot_id: str) -> dict[str, Any]:
+        if slot_id == "image":
+            def _eject_image() -> None:
+                self._assert_not_busy()
+                if self._eject_image_model is not None:
+                    self._eject_image_model()
+            if self._admission_lock is not None:
+                with self._admission_lock:
+                    _eject_image()
+            else:
+                _eject_image()
+            return self.snapshot()
         if slot_id == "all":
             if self._admission_lock is not None:
                 with self._admission_lock:
                     self._assert_not_busy()
                     self.close_all()
+                    if self._eject_image_model is not None:
+                        self._eject_image_model()
             else:
                 self._assert_not_busy()
                 self.close_all()
+                if self._eject_image_model is not None:
+                    self._eject_image_model()
             return self.snapshot()
         if slot_id not in SLOT_IDS:
-            raise ValueError("Choose slot-a, slot-b, or all.")
+            raise ValueError("Choose slot-a, slot-b, image, or all.")
 
         def _eject() -> TextGenerationProcess:
             with self._lock:
@@ -439,7 +506,7 @@ class ModelDeck:
                 if cancel is not None:
                     cancel.set()
                     self._cancels[slot_id] = None
-                worker = self._workers[slot_id]
+                worker = self._slot_worker_locked(slot_id)
                 self._slots[slot_id] = self._empty_slot(slot_id)
                 return worker
 
@@ -460,7 +527,9 @@ class ModelDeck:
                 b_state = self._sync_slot_locked("slot-b", installed_by_id)
                 if a_state.get("status") == "loading" or b_state.get("status") == "loading":
                     raise RuntimeError("Wait for model loading to finish before swapping slots.")
-                self._workers["slot-a"], self._workers["slot-b"] = self._workers["slot-b"], self._workers["slot-a"]
+                slot_a_worker = self._slot_worker_locked("slot-a")
+                slot_b_worker = self._slot_worker_locked("slot-b")
+                self._workers["slot-a"], self._workers["slot-b"] = slot_b_worker, slot_a_worker
                 self._last_synced_primary = self._workers["slot-a"]
                 if self._on_swap is not None:
                     self._on_swap(self._workers["slot-a"], self._workers["slot-b"])
@@ -476,12 +545,35 @@ class ModelDeck:
 
     def snapshot(self, *, force_hardware_refresh: bool = False) -> dict[str, Any]:
         hw = hardware_inventory.probe_hardware(force_refresh=force_hardware_refresh, include_openvino=False)
-        installed_models = [m for m in self._get_installed_models() if m.get("installed")]
+        raw_models = self._get_installed_models()
+        installed_models = [m for m in raw_models if m.get("installed")]
         installed_by_id = {str(m["id"]): m for m in installed_models}
+        all_by_id = {str(m["id"]): m for m in raw_models if m.get("id")}
 
         with self._lock:
             slots = [self._sync_slot_locked(slot_id, installed_by_id) for slot_id in SLOT_IDS]
-            ttl = self._workers["slot-a"].idle_ttl_seconds()
+            ttl = self._slot_worker_locked("slot-a").idle_ttl_seconds()
+
+        # Ensure any actively loaded/resident model is always represented in installed_models
+        # even if a transient stat/inspection hiccuped during generation.
+        for s in slots:
+            mid = s.get("modelId")
+            if s.get("status") in ("loaded", "loading") and mid and str(mid) not in installed_by_id:
+                fallback = all_by_id.get(str(mid)) or {
+                    "id": str(mid),
+                    "name": s.get("modelName") or str(mid),
+                    "format": s.get("format") or "gguf",
+                    "installed": True,
+                }
+                installed_models.append({**fallback, "installed": True})
+                installed_by_id[str(mid)] = installed_models[-1]
+
+        image_resident = self._get_resident_image_model() if self._get_resident_image_model is not None else None
+        image_gpu_bytes = (
+            int(image_resident.get("estimatedTotalBytes") or 0)
+            if image_resident and str(image_resident.get("device") or "GPU").upper() != "CPU"
+            else 0
+        )
 
         primary_gpu = hw.get("primaryGpu")
         mem = hw.get("memory") or {}
@@ -494,10 +586,10 @@ class ModelDeck:
 
         slot_a_bytes = int(slots[0]["estimatedTotalBytes"]) if slots[0]["status"] in ("loaded", "loading") and slots[0].get("device") != "CPU" else 0
         slot_b_bytes = int(slots[1]["estimatedTotalBytes"]) if slots[1]["status"] in ("loaded", "loading") and slots[1].get("device") != "CPU" else 0
-        used_gpu_bytes = slot_a_bytes + slot_b_bytes
+        used_gpu_bytes = slot_a_bytes + slot_b_bytes + image_gpu_bytes
         remaining_gpu_bytes = max(0, effective_budget - used_gpu_bytes)
         utilization_pct = min(999, int(round((used_gpu_bytes / effective_budget) * 100))) if effective_budget > 0 else 0
-        loaded_count = sum(1 for s in slots if s["status"] == "loaded")
+        loaded_count = sum(1 for s in slots if s["status"] == "loaded") + (1 if image_resident else 0)
 
         loaded_slot_by_model = {
             str(s["modelId"]): s["slotId"]
@@ -508,9 +600,14 @@ class ModelDeck:
         catalog: list[dict[str, Any]] = []
         for model in installed_models:
             mid = str(model["id"])
-            m_bytes = measure_model_bytes(model.get("path"), model.get("projectorPath"))
-            weights, kv_8k, total_8k = estimate_total_bytes(m_bytes, 8192)
-            ctx_estimates = {str(c): estimate_total_bytes(m_bytes, c)[2] for c in CONTEXT_PRESETS}
+            m_bytes = measure_model_bytes(model.get("path"))
+            p_bytes = measure_model_bytes(model.get("projectorPath"))
+            m_path = model.get("path")
+            weights, kv_8k, total_8k = estimate_total_bytes(m_bytes, 8192, projector_bytes=p_bytes, model_path=m_path)
+            ctx_estimates = {
+                str(c): estimate_total_bytes(m_bytes, c, projector_bytes=p_bytes, model_path=m_path)[2]
+                for c in CONTEXT_PRESETS
+            }
             loaded_in = loaded_slot_by_model.get(mid)
 
             if loaded_in:
@@ -579,6 +676,7 @@ class ModelDeck:
                 "loadedCount": loaded_count,
             },
             "slots": slots,
+            "residentImageModel": image_resident,
             "installedModels": catalog,
             "idleTtlSeconds": ttl,
             "speculative": speculative,

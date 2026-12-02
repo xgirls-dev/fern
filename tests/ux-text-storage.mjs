@@ -228,7 +228,7 @@ try {
   await button("Clear Local Data").click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(async () => (await savedTextWorkspace(page)).threads.map((thread) => thread.id)).not.toContain(threadId);
-  await expect(button("Text thread: Migrated conversation")).toHaveCount(0);
+  await expect(button("Chat: Migrated conversation")).toHaveCount(0);
   const cleared = await savedTextWorkspace(page);
   assert.equal(cleared.threads.length, 1);
   assert.equal(cleared.threads[0].messages.length, 0);

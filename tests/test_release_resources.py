@@ -20,7 +20,7 @@ class ReleaseResourceTests(unittest.TestCase):
             (root / name).write_text('# fixture')
         scripts = Path(__file__).parents[1] / 'scripts'
         for name in (
-            'model_catalog.json', 'flux3_klein_model_catalog.json',
+            'model_catalog.json', 'intel_media_catalog.json',
             'tame_pony_model_catalog.json', 'qwen21_turbo_model_catalog.json',
             'tts_model_catalog.json', 'text_model_catalog.json',
         ):

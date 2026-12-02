@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import gc
+import importlib.util
 import json
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -96,13 +98,33 @@ def save_image_atomic(image: Any, output_path: Path) -> None:
             pass
 
 
+def _has_flux2_klein_pipeline() -> bool:
+    """Verify optimum.intel + diffusers expose OVFlux2KleinPipeline without loading torch/transformers."""
+    if "optimum.intel" in sys.modules:
+        return hasattr(sys.modules["optimum.intel"], "OVFlux2KleinPipeline")
+    if importlib.util.find_spec("diffusers") is None:
+        return False
+    spec = importlib.util.find_spec("optimum.intel")
+    if spec is None:
+        return False
+    origin = spec.origin or ""
+    if origin.endswith(".py") and Path(origin).is_file():
+        try:
+            return "OVFlux2KleinPipeline" in Path(origin).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            pass
+    from optimum.intel import OVFlux2KleinPipeline  # noqa: F401
+    return True
+
+
 def _openvino_dependency_status() -> dict[str, Any]:
     global _OPENVINO_DEPENDENCY_STATUS
     if _OPENVINO_DEPENDENCY_STATUS is not None:
         return dict(_OPENVINO_DEPENDENCY_STATUS)
     try:
         import openvino as ov
-        from optimum.intel import OVFlux2KleinPipeline  # noqa: F401
+        if not _has_flux2_klein_pipeline():
+            raise ImportError("OVFlux2KleinPipeline is unavailable in optimum.intel.")
 
         core = ov.Core()
         devices = [str(device) for device in core.available_devices]
@@ -362,6 +384,42 @@ def release_pipeline() -> None:
         pass
 
 
+def _normalize_text_encoder_output(output: Any) -> Any:
+    """Ensure dict outputs from older OpenVINO Klein text encoders expose `prompt_embeds`."""
+    if not isinstance(output, dict) or "prompt_embeds" in output:
+        return output
+    layer_keys = ("hidden_states.9", "hidden_states.18", "hidden_states.27")
+    if all(key in output for key in layer_keys):
+        parts = [output[key] for key in layer_keys]
+        if hasattr(parts[0], "detach"):
+            import torch
+            stacked = torch.cat(parts, dim=-1)
+        else:
+            import numpy as np
+            stacked = np.concatenate(parts, axis=-1)
+        return {**output, "prompt_embeds": stacked}
+    if "last_hidden_state" in output:
+        return {**output, "prompt_embeds": output["last_hidden_state"]}
+    if len(output) == 1:
+        return {**output, "prompt_embeds": next(iter(output.values()))}
+    return output
+
+
+def _wrap_text_encoder_for_prompt_embeds(pipeline: Any) -> None:
+    text_encoder = getattr(pipeline, "text_encoder", None)
+    if text_encoder is None or getattr(text_encoder, "_fern_prompt_embeds_wrapped", False):
+        return
+    original_forward = getattr(text_encoder, "forward", None)
+    if not callable(original_forward):
+        return
+
+    def wrapped_forward(*args: Any, **kwargs: Any) -> Any:
+        return _normalize_text_encoder_output(original_forward(*args, **kwargs))
+
+    text_encoder.forward = wrapped_forward
+    text_encoder._fern_prompt_embeds_wrapped = True
+
+
 def load_pipeline(*, device: str = DEFAULT_DEVICE, model="9b", use_uncensored_text_encoder: bool = False, log: Callable[[str], None] | None = None):
     import flux2_klein_lora
     flux2_klein_lora.release()
@@ -425,6 +483,7 @@ def load_pipeline(*, device: str = DEFAULT_DEVICE, model="9b", use_uncensored_te
             str(optional_encoder_dir / "openvino_model.xml")
         )
     pipeline = OVFlux2KleinPipeline.from_pretrained(str(model_dir), **pipeline_options)
+    _wrap_text_encoder_for_prompt_embeds(pipeline)
     if cache_enabled:
         storage_manager.touch_cache(cache_dir)
 

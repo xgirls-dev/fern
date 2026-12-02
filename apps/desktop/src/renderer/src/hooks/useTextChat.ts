@@ -227,7 +227,7 @@ function untouchedNewChat(thread: TextThread) {
     !thread.messages.length && !thread.draft && !thread.draftImage && !thread.draftContextImage && !thread.pendingJobId && !thread.systemPrompt &&
     !thread.documents?.length && !thread.promptEdit && !thread.modelId && !thread.sampling && !thread.loadOptions &&
     !thread.imageRenderSettings && thread.title === "New text thread" &&
-    thread.contextSize === 8192 && thread.temperature === 0.7 && thread.topP === 0.9 && thread.maxNewTokens === 512;
+    thread.contextSize === 8192 && thread.temperature === 0.7 && thread.topP === 0.9 && (thread.maxNewTokens === 0 || thread.maxNewTokens === 512);
 }
 
 function newChatModelSettings(workspace: TextThreadWorkspace, status: TextRuntimeStatus): Partial<TextThread> | undefined {
@@ -1348,6 +1348,13 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
         // Ignore invalid draft schema until user completes JSON.
       }
     }
+    const recentImageNames = messages
+      .flatMap((item) => [
+        ...(item.generatedImages?.map((img) => img.name) ?? []),
+        ...(item.generatedImage ? [item.generatedImage.name] : []),
+      ])
+      .filter((name, index, arr) => Boolean(name) && arr.indexOf(name) === index)
+      .slice(-8);
     try {
       const accepted = await startTextGeneration({
         requestId,
@@ -1355,6 +1362,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
         modelId,
         device: computeDevice === "CPU" ? "CPU" : "AUTO",
         messages: history.messages,
+        ...(recentImageNames.length ? { recentImageNames } : {}),
         ...(thread.documents?.length ? { documentIds: thread.documents.map(({ id }) => id) } : {}),
         ...(model.supportsReasoning ? { mode: thread.mode } : {}),
         ...(imageModel && imageSettings ? { imageModel: imageModel.id, imageSettings: {
@@ -1623,6 +1631,77 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     });
   }, [storageReady]);
 
+  const handoffQuickChat = useCallback((handoff: { prompt?: string; reply?: string; modelId?: string; draft?: string }) => {
+    if (!storageReady) return;
+    const now = Date.now();
+    const trimmedPrompt = handoff.prompt?.trim();
+    const trimmedReply = handoff.reply?.trim();
+    const trimmedDraft = handoff.draft?.trim();
+    setChatState((current) => {
+      const { workspace, status } = current;
+      if (trimmedPrompt && trimmedReply) {
+        const modelName = handoff.modelId
+          ? status.models.find((m) => m.id === handoff.modelId)?.name
+          : undefined;
+        const base = createTextThread();
+        const titleSource = trimmedPrompt.replace(/\s+/g, " ").slice(0, 64);
+        const thread: TextThread = {
+          ...base,
+          title: titleSource || "Quick-Chat",
+          modelId: handoff.modelId ?? base.modelId,
+          draft: trimmedDraft ?? "",
+          updatedAt: now,
+          messages: [
+            { id: `qc-user-${now}`, role: "user", content: trimmedPrompt, createdAt: now },
+            {
+              id: `qc-asst-${now}`,
+              role: "assistant",
+              content: trimmedReply,
+              status: "complete",
+              modelName,
+              createdAt: now + 1,
+            },
+          ],
+        };
+        return {
+          ...current,
+          workspace: {
+            ...showChatThread(workspace, thread.id),
+            threads: [thread, ...workspace.threads],
+          },
+        };
+      }
+      if (trimmedDraft) {
+        const active = workspace.threads.find((t) => t.id === workspace.activeId);
+        if (active && !active.draft.trim() && !active.messages.length) {
+          return {
+            ...current,
+            workspace: {
+              ...workspace,
+              threads: workspace.threads.map((t) =>
+                t === active ? { ...t, draft: trimmedDraft, modelId: handoff.modelId ?? t.modelId, updatedAt: now } : t,
+              ),
+            },
+          };
+        }
+        const fresh: TextThread = {
+          ...createTextThread(),
+          draft: trimmedDraft,
+          modelId: handoff.modelId ?? null,
+          updatedAt: now,
+        };
+        return {
+          ...current,
+          workspace: {
+            ...showChatThread(workspace, fresh.id),
+            threads: [fresh, ...workspace.threads],
+          },
+        };
+      }
+      return current;
+    });
+  }, [storageReady]);
+
   return {
     sidebarThreads,
     workspaceSnapshot: () => workspaceRef.current,
@@ -1640,7 +1719,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       || !!stoppingId && submission.current?.modelLoad && submission.current.id === stoppingId && submission.current.threadId === thread.id
       || status.job.status === "running" && status.job.threadId === thread.id
         && (status.job.id === stoppingId || status.job.phase === "Stopping generation…"),
-    newThread, selectThread, copyThread, exportTranscript, resetWorkspace, renameThread, archiveThread, deleteThread, deleteMessage,
+    newThread, handoffQuickChat, selectThread, copyThread, exportTranscript, resetWorkspace, renameThread, archiveThread, deleteThread, deleteMessage,
     messageDeletions, undoMessageDeletion, dismissMessageDeletion,
     updateThread, importModel, deleteModel, loadModel, unloadModel, installRecommendedModel, pauseRecommendedModel, attachImages, clearAttachment, send, retry, continueReply, retryInspection, selectReply, revisePrompt, restorePromptVersion, stop, refresh, refreshModels, selectModel, setDevice,
   };

@@ -32,7 +32,7 @@ const { page, state, errors, close } = await fixture({
 const button = (name) => page.getByRole("button", { name, exact: true });
 const message = page.getByRole("textbox", { name: "Message", exact: true });
 const setup = page.getByRole("region", { name: "Draft setup" });
-const modelReadiness = page.locator(".text-model-readiness");
+const modelReadiness = page.locator(".text-model-readiness, .text-ftue-card");
 let delayCatalog = true;
 let catalogOffline = true;
 let openCatalog;
@@ -70,10 +70,13 @@ try {
   await expect(setup).toContainText("River 3B · 2.00 GB download");
   await expect(cardFor(river.name)).toContainText("Recommended");
   await expect(compactCard).not.toContainText("Recommended");
+  await compactCard.getByRole("button", { name: "Details", exact: true }).click();
   await expect(downloadCompact).toHaveAccessibleDescription(/Download\s+491 MB\s+Verified on\s+CPU/);
   await expect(cardFor(largerDownload.name)).not.toContainText("Recommended");
+  await cardFor(unsupportedDownload.name).getByRole("button", { name: "Details", exact: true }).click();
   await expect(cardFor(unsupportedDownload.name)).toContainText("The OpenVINO text runtime is unavailable.");
   await expect(cardFor(unsupportedDownload.name).getByRole("button", { name: "Download", exact: true })).toHaveCount(0);
+  await cardFor(river.name).getByRole("button", { name: "Details", exact: true }).click();
   await expect(download).toHaveAccessibleDescription(/Download\s+2\.00 GB\s+Device\s+Intel GPU/);
   await expect(download).toHaveAccessibleDescription(/Free space\s+2\.54 GB for a fresh install/);
   await expect(download).toHaveAccessibleDescription(/Vision projector\s+·\s+256 MB/);
@@ -87,11 +90,14 @@ try {
   await button("Settings").click();
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await chooseSelectOption(page.getByLabel("Generation device", { exact: true }), "CPU");
-  await button("Text thread: First draft").click();
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
+  await button("Chat: First draft").click();
   await expect(message).toHaveValue(draft);
   await button("Browse models").click();
   await expect(compactCard).toContainText("Recommended");
   await expect(setup).toContainText("Compact 0.5B · 491 MB download");
+  const compactDetails = compactCard.getByRole("button", { name: "Details", exact: true });
+  if (await compactDetails.isVisible()) await compactDetails.click();
   await expect(downloadCompact).toHaveAccessibleDescription(/1\.03 GB for a fresh install/);
   await expect(downloadCompact).not.toHaveAccessibleDescription(/Vision projector/);
   await downloadCompact.click();
@@ -105,17 +111,17 @@ try {
   await expect(button("Send message")).toBeDisabled();
   await page.reload();
   await expect(message).toHaveValue(draft);
-  await expect(button("View model download")).toBeVisible();
+  await expect(button("View in Models")).toBeVisible();
   assert.equal(state.textRequests.length, 0);
 
   state.textStatus.modelInstall = { ...state.textStatus.modelInstall, status: "failed", error: "The download was interrupted." };
   await expect(modelReadiness.getByRole("alert")).toContainText("The download was interrupted.");
-  await button("Open model setup").click();
+  await button("Browse models").click();
   await downloadCompact.click();
   await expect(page.getByRole("progressbar", { name: "Text model installation" })).toBeVisible();
   await button("Return to draft").click();
-  await button("View model download").focus();
-  await expect(button("View model download")).toBeFocused();
+  await button("View in Models").focus();
+  await expect(button("View in Models")).toBeFocused();
   state.textStatus.defaultModelId = compact.id;
   state.textStatus.recommendedModels = [{ ...compact, installed: true }];
   state.textStatus.models = [{ ...compact, installed: true }, spruce, retired];
@@ -133,7 +139,7 @@ try {
   await expect(button("Text model: Spruce 4B")).toBeVisible();
   assert.equal(state.textRequests.length, 0);
 
-  await button("Text thread: Existing chat").click();
+  await button("Chat: Existing chat").click();
   await expect(message).toHaveValue("Keep this follow-up.");
   await expect(page.getByText("An earlier reply.", { exact: true })).toBeVisible();
   await expect(modelReadiness).toContainText("Alpine 7B is unavailable.");
@@ -144,14 +150,14 @@ try {
   await expect(message).toHaveValue("Keep this follow-up.");
   await expect(button("Text model: Compact 0.5B")).toBeVisible();
   await expect(modelReadiness).toHaveCount(0);
-  await button("Text thread: First draft").click();
+  await button("Chat: First draft").click();
   await expect(message).toHaveValue(draft);
   await expect(button("Text model: Spruce 4B")).toBeVisible();
 
   const unavailableDefault = { id: "default-openvino", name: "OpenVINO default", installed: true };
   state.textStatus.models = [unavailableDefault, spruce];
   state.textStatus.defaultModelId = unavailableDefault.id;
-  await button("Text thread: Automatic model").click();
+  await button("Chat: Automatic model").click();
   await expect(page.getByRole("log").getByText("Pick a usable default.", { exact: true })).toHaveCount(0);
   await expect(message).toHaveValue("Pick a usable default.");
   await expect(button("Text model: Spruce 4B")).toBeVisible();

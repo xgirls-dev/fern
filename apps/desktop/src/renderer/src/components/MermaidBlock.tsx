@@ -17,6 +17,55 @@ function currentTheme(): "dark" | "light" {
   return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
 }
 
+let initializedTheme: "dark" | "light" | null = null;
+const BLOCKED_SVG_TAGS = new Set(["script", "iframe", "object", "embed", "link", "meta", "base", "form"]);
+const DANGEROUS_URI_RE = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)/i;
+
+function sanitizeMermaidSvg(rawSvg: string): string {
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawSvg, "image/svg+xml");
+    if (doc.querySelector("parsererror")) {
+      throw new Error("Invalid SVG markup");
+    }
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== "svg") {
+      throw new Error("Rendered output is not an SVG element");
+    }
+    const elements = Array.from(root.querySelectorAll("*"));
+    for (const el of elements) {
+      const tag = el.localName.toLowerCase();
+      if (BLOCKED_SVG_TAGS.has(tag)) {
+        el.remove();
+        continue;
+      }
+      if (tag === "style" && el.textContent) {
+        el.textContent = el.textContent
+          .replace(/@import\b[^;]*;?/gi, "")
+          .replace(/expression\s*\([^)]*\)/gi, "")
+          .replace(/url\s*\(\s*['"]?\s*(?:https?:|javascript:|data:text\/html)[^)]*\)/gi, "none");
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const value = attr.value;
+        if (name.startsWith("on")) {
+          el.removeAttribute(attr.name);
+        } else if (
+          (name === "href" || name === "xlink:href" || name === "src" || name === "action" || name === "formaction")
+          && DANGEROUS_URI_RE.test(value)
+        ) {
+          el.removeAttribute(attr.name);
+        } else if (name === "style" && /url\s*\(\s*['"]?\s*(?:https?:|javascript:)|expression\s*\(/i.test(value)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+    return new XMLSerializer().serializeToString(root);
+  } catch {
+    return "";
+  }
+}
+
 export const MermaidBlock = memo(function MermaidBlock({ source, streaming }: MermaidBlockProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string | null>(null);
@@ -40,51 +89,58 @@ export const MermaidBlock = memo(function MermaidBlock({ source, streaming }: Me
         const mod = await import("mermaid");
         const mermaid = mod.default;
         const dark = theme === "dark";
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: "base",
-          fontFamily: 'var(--font-sans, "Geist", sans-serif)',
-          themeVariables: dark
-            ? {
-                background: "#161616",
-                primaryColor: "#222222",
-                primaryTextColor: "#f4f4f4",
-                primaryBorderColor: "#3a3a3a",
-                lineColor: "#7d7d7d",
-                secondaryColor: "#1c1c1c",
-                tertiaryColor: "#191919",
-                noteBkgColor: "#222222",
-                noteTextColor: "#ededed",
-                noteBorderColor: "#3a3a3a",
-                actorBkg: "#222222",
-                actorBorder: "#3a3a3a",
-                actorTextColor: "#f4f4f4",
-                signalColor: "#a3a3a3",
-                signalTextColor: "#f4f4f4",
-              }
-            : {
-                background: "#ffffff",
-                primaryColor: "#f5f5f5",
-                primaryTextColor: "#171717",
-                primaryBorderColor: "#d4d4d4",
-                lineColor: "#737373",
-                secondaryColor: "#fafafa",
-                tertiaryColor: "#f0f0f0",
-                noteBkgColor: "#f5f5f5",
-                noteTextColor: "#171717",
-                noteBorderColor: "#d4d4d4",
-                actorBkg: "#f5f5f5",
-                actorBorder: "#d4d4d4",
-                actorTextColor: "#171717",
-                signalColor: "#525252",
-                signalTextColor: "#171717",
-              },
-        });
+        if (initializedTheme !== theme) {
+          mermaid.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: "base",
+            fontFamily: 'var(--font-sans, "Geist", sans-serif)',
+            themeVariables: dark
+              ? {
+                  background: "#161616",
+                  primaryColor: "#222222",
+                  primaryTextColor: "#f4f4f4",
+                  primaryBorderColor: "#3a3a3a",
+                  lineColor: "#7d7d7d",
+                  secondaryColor: "#1c1c1c",
+                  tertiaryColor: "#191919",
+                  noteBkgColor: "#222222",
+                  noteTextColor: "#ededed",
+                  noteBorderColor: "#3a3a3a",
+                  actorBkg: "#222222",
+                  actorBorder: "#3a3a3a",
+                  actorTextColor: "#f4f4f4",
+                  signalColor: "#a3a3a3",
+                  signalTextColor: "#f4f4f4",
+                }
+              : {
+                  background: "#ffffff",
+                  primaryColor: "#f5f5f5",
+                  primaryTextColor: "#171717",
+                  primaryBorderColor: "#d4d4d4",
+                  lineColor: "#737373",
+                  secondaryColor: "#fafafa",
+                  tertiaryColor: "#f0f0f0",
+                  noteBkgColor: "#f5f5f5",
+                  noteTextColor: "#171717",
+                  noteBorderColor: "#d4d4d4",
+                  actorBkg: "#f5f5f5",
+                  actorBorder: "#d4d4d4",
+                  actorTextColor: "#171717",
+                  signalColor: "#525252",
+                  signalTextColor: "#171717",
+                },
+          });
+          initializedTheme = theme;
+        }
         const renderId = `fern-mmd-${uid}-${Date.now()}`;
         const result = await mermaid.render(renderId, source.trim());
+        const cleanSvg = sanitizeMermaidSvg(result.svg);
+        if (!cleanSvg) {
+          throw new Error("Rendered Mermaid SVG failed sanitization.");
+        }
         if (!cancelled) {
-          setSvg(result.svg);
+          setSvg(cleanSvg);
           setError(null);
         }
       } catch (err) {
@@ -156,8 +212,8 @@ export const MermaidBlock = memo(function MermaidBlock({ source, streaming }: Me
       {streaming || showSource || !svg ? (
         <div className="text-mermaid-source-wrap">
           {error && !streaming && (
-            <div className="text-mermaid-error" role="status">
-              Diagram syntax preview unavailable — showing source.
+            <div className="text-mermaid-error" role="status" title={error}>
+              Diagram syntax preview unavailable — showing source ({error}).
             </div>
           )}
           <pre className="text-mermaid-source"><code>{source}</code></pre>

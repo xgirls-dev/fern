@@ -97,7 +97,7 @@ try {
   assert.equal(await page.evaluate((patterns) => performance.getEntriesByType("resource")
     .some(({ name }) => patterns.some((pattern) => new RegExp(pattern).test(name))), [parserUrl.source, workerUrl.source]),
     false, "Chat should open without loading search code");
-  await button("Text thread: Studio notebook").click();
+  await button("Chat: Studio notebook").click();
   await expect(row).toHaveCount(0);
   await button("Find in chat").click();
   await find.fill("golden cedar");
@@ -154,7 +154,7 @@ try {
   await expect(editor).toHaveValue("An unsent prompt edit");
   await editor.press("Escape");
 
-  await button("Text thread: Other chat").click();
+  await button("Chat: Other chat").click();
   await page.reload();
   await expect(composer).toHaveValue("Keep the other draft");
   await page.evaluate(() => {

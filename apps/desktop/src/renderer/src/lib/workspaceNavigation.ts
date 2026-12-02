@@ -29,10 +29,11 @@ export function saveLastWorkspace(value: string) {
 
 export const shortcuts = {
   commands: { key: "k", label: "Open commands", shift: false, alt: false },
-  image: { key: "n", label: "Create image", shift: false, alt: false },
-  speech: { key: "n", label: "Create speech", shift: true, alt: false },
+  image: { key: "n", label: "Image", shift: false, alt: false },
+  speech: { key: "n", label: "Speech", shift: true, alt: false },
   chat: { key: "n", label: "Chat", shift: false, alt: true },
-  images: { key: "l", label: "Open Images", shift: false, alt: false },
+  images: { key: "l", label: "Open Library", shift: false, alt: false },
+  video: { key: "v", label: "Video", shift: false, alt: true },
   sidebar: { key: "b", label: "Toggle sidebar", shift: false, alt: false },
 } as const;
 

@@ -8,7 +8,7 @@ const add = async (name) => {
   await page.getByRole("menuitem", { name, exact: true }).click();
 };
 try {
-  for (const name of ["Create image", "Chat", "Create speech"]) {
+  for (const name of ["Image", "Chat", "Speech"]) {
     for (let index = 0; index < 3; index++) await add(name);
   }
   await page.waitForFunction(() => {
@@ -92,7 +92,7 @@ try {
   await page.getByLabel("Archived only").check();
   assert.equal(await page.locator(".thread-browser-list article").count(), 1);
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Text thread: Named empty draft", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Chat: Named empty draft", exact: true }).waitFor();
   await expect.poll(async () => (await savedTextWorkspace(page)).activeId).toBe("text-thread-earlier");
   await page.reload();
   await composer.waitFor();
@@ -160,8 +160,8 @@ try {
   await page.keyboard.press("Escape");
   await threadSearch.waitFor({ state: "hidden" });
   assert(await earlierRow.isVisible(), "Dismissing the nested search must leave the drawer open");
-  await sidebar.getByRole("button", { name: "New thread", exact: true }).click();
-  const newThreadMenu = page.getByRole("menu", { name: "New thread type", exact: true });
+  await sidebar.getByRole("button", { name: "Create", exact: true }).click();
+  const newThreadMenu = page.getByRole("menu", { name: "Create type", exact: true });
   await newThreadMenu.waitFor();
   await page.keyboard.press("Escape");
   await newThreadMenu.waitFor({ state: "hidden" });
@@ -196,10 +196,10 @@ try {
   await page.locator(".sidebar-overlay-scrim").click({ position: { x: 430, y: 80 } });
   await expand.waitFor();
   assert(await expand.evaluate((element) => document.activeElement === element));
-  await sidebar.getByRole("button", { name: "New thread", exact: true }).press("ArrowDown");
-  const newImageAction = newThreadMenu.getByRole("menuitem", { name: "Create image", exact: true });
+  await sidebar.getByRole("button", { name: "Create", exact: true }).press("ArrowDown");
+  const newImageAction = newThreadMenu.getByRole("menuitem", { name: "Image", exact: true });
   await newImageAction.waitFor();
-  assert(await newImageAction.getByText("Create image", { exact: true }).isVisible(), "The compact New menu should show its action labels");
+  assert(await newImageAction.getByText("Image", { exact: true }).isVisible(), "The compact New menu should show its action labels");
   await page.keyboard.press("Escape");
   await newImageAction.waitFor({ state: "hidden" });
   assert(await collapse.isVisible());

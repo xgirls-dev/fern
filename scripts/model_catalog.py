@@ -4,9 +4,6 @@ import json
 from pathlib import Path
 
 CATALOG = json.loads(Path(__file__).with_name("model_catalog.json").read_text())
-FLUX3_CATALOG = json.loads(
-    Path(__file__).with_name("flux3_klein_model_catalog.json").read_text()
-)
 TAME_PONY_CATALOG = json.loads(
     Path(__file__).with_name("tame_pony_model_catalog.json").read_text()
 )
@@ -17,7 +14,7 @@ APPLE_IMAGE_SPEC = json.loads(
     Path(__file__).with_name("apple_image_catalog.json").read_text(encoding="utf-8")
 )
 APPLE_IMAGE_ID = APPLE_IMAGE_SPEC["id"]
-MODEL_CATALOG = {**CATALOG, **FLUX3_CATALOG, **TAME_PONY_CATALOG, **INTEL_MEDIA_CATALOG, APPLE_IMAGE_ID: APPLE_IMAGE_SPEC}
+MODEL_CATALOG = {**CATALOG, **TAME_PONY_CATALOG, **INTEL_MEDIA_CATALOG, APPLE_IMAGE_ID: APPLE_IMAGE_SPEC}
 
 
 def model_spec(model="9b"):
@@ -84,38 +81,6 @@ def installed(root, model):
                 "tokenizer_2/tokenizer_config.json",
                 "tokenizer_2/tokenizer.json",
             ])
-        return all(
-            (folder / name).is_file() and (folder / name).stat().st_size > 0
-            for name in required
-        )
-    if model == "flux3-klein":
-        required = [
-            "model_index.json",
-            "modular_model_index.json",
-            "openvino_config.json",
-            "quantization_config.json",
-            "scheduler/scheduler_config.json",
-            "text_encoder/config.json",
-            "text_encoder/openvino_model.bin",
-            "text_encoder/openvino_model.xml",
-            "tokenizer/tokenizer_config.json",
-            "tokenizer/tokenizer.json",
-            "tokenizer/openvino_tokenizer.bin",
-            "tokenizer/openvino_tokenizer.xml",
-            "tokenizer/openvino_detokenizer.bin",
-            "tokenizer/openvino_detokenizer.xml",
-            "transformer/config.json",
-            "transformer/openvino_model.bin",
-            "transformer/openvino_model.xml",
-            "vae/config.json",
-            "vae_bn_stats.npz",
-            "vae_encoder/openvino_model.bin",
-            "vae_encoder/openvino_model.xml",
-            "vae_decoder/openvino_model.bin",
-            "vae_decoder/openvino_model.xml",
-            "LICENSE.md",
-            "NOTICE.md",
-        ]
         return all(
             (folder / name).is_file() and (folder / name).stat().st_size > 0
             for name in required

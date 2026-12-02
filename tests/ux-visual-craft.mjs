@@ -11,7 +11,7 @@ const chat = page.getByRole("textbox", { name: "Message", exact: true });
 
 try {
   await chat.waitFor();
-  await button("Create speech").waitFor();
+  await button("Create").waitFor();
   await page.getByRole("link", { name: "Skip to workspace", exact: true }).focus();
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.activeElement?.id === "main-content");
@@ -19,7 +19,7 @@ try {
   assert.equal(await page.getByRole("region", { name: "Image threads", exact: true }).count(), 0);
   await page.keyboard.press("Control+k");
   const commands = page.getByRole("dialog", { name: "Commands", exact: true });
-  await expect(commands.getByRole("option", { selected: true })).toContainText("Create image");
+  await expect(commands.getByRole("option", { selected: true })).toContainText("Image");
   await expect(commands.getByRole("group", { name: "Recent threads" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await chat.fill("Keep this first conversation draft.");
@@ -52,7 +52,8 @@ try {
     await expect(chatComposer).toHaveCSS("background-color", resting);
   }
 
-  await button("Create image").click();
+  await page.locator(".sidebar-new-menu > button").click();
+  await page.getByRole("menuitem", { name: "Image", exact: true }).click();
   const imagePrompt = page.getByRole("textbox", { name: "Image prompt", exact: true });
   await imagePrompt.waitFor();
   await imagePrompt.fill("A short prompt");

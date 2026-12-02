@@ -28,6 +28,28 @@ IMAGE_TOOL = {
     },
 }
 
+INSPECT_IMAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "inspect_image",
+        "description": (
+            "View an image from this conversation using vision. Call this ONLY when the user "
+            "explicitly asks to look at, critique, describe, or answer questions about an image "
+            "generated or shared in this chat. Do not call this automatically after generating an image."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "image_name": {
+                    "type": "string",
+                    "description": "Optional filename of a specific image from the chat. Omit to inspect the most recent image.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def chat_image_overrides(settings: Any) -> dict[str, Any]:
     if settings is None:
@@ -78,3 +100,19 @@ def image_tool_prompt(calls: list[dict[str, Any]]) -> str:
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
         raise ValueError("The image description must contain between 1 and 2,000 characters.")
     return prompt.strip()
+
+
+def inspect_image_tool_name(calls: list[dict[str, Any]]) -> str | None:
+    for call in calls:
+        if call.get("type") != "function":
+            continue
+        function = call.get("function") or {}
+        if function.get("name") != INSPECT_IMAGE_TOOL["function"]["name"]:
+            continue
+        try:
+            args = json.loads(function.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            args = {}
+        name = args.get("image_name") if isinstance(args, dict) else None
+        return name.strip() if isinstance(name, str) and name.strip() else ""
+    return None

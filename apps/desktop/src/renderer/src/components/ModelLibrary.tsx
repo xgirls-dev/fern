@@ -3,9 +3,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
-import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, Select } from "./ui/controls";
+import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, ProgressBar, Select } from "./ui/controls";
 import { Disclosure } from "./ui/Disclosure";
 import { getApiBaseUrl } from "../lib/api";
+import { setExternalDownload } from "../lib/downloadActivity";
 import { isKleinLoraModel } from "../lib/imageModels";
 import type { DeviceId } from "../lib/types";
 import { useReturnFocus } from "../hooks/useReturnFocus";
@@ -89,6 +90,13 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
   const [busy, setBusy] = useState(false);
   const [remove, setRemove] = useState<string | null>(null);
   const [removeEncoder, setRemoveEncoder] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const toggleDetails = (id: string) => setExpandedIds((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const removalFocus = useReturnFocus();
   const [customFamily, setCustomFamily] = useState<string>("sdxl");
   const customGguf = CUSTOM_GGUF_FAMILIES.some(([family]) => family === customFamily);
@@ -185,6 +193,48 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
   const downloading = models.some((model) =>
     ["downloading", "verifying", "preparing", "removing", "installing"].includes(model.state),
   ) || models.some((model) => ["downloading", "verifying", "removing"].includes(model.uncensoredTextEncoder?.state ?? "")) || customDownloadActive;
+
+  useEffect(() => {
+    const activeStates = new Set(["downloading", "verifying", "preparing", "installing"]);
+    const activeImage = models.find((m) => (m.category ?? "image") === "image" && activeStates.has(m.state));
+    const activeEncoder = models.find((m) => ["downloading", "verifying"].includes(m.uncensoredTextEncoder?.state ?? ""));
+    if (activeImage) {
+      const pct = activeImage.bytes > 0 && activeImage.downloaded > 0
+        ? `${Math.min(100, Math.round((activeImage.downloaded / activeImage.bytes) * 100))}%`
+        : activeImage.phase?.replace("FERN_QWEN_PROGRESS:", "") || undefined;
+      setExternalDownload("image", { label: `Installing ${activeImage.label}`, detail: pct, category: "image" });
+    } else if (customDownloadActive) {
+      const pct = customDownload.bytes && customDownload.downloaded
+        ? `${Math.min(100, Math.round((customDownload.downloaded / customDownload.bytes) * 100))}%`
+        : customDownload.phase || undefined;
+      setExternalDownload("image", {
+        label: `Downloading ${customDownload.repoId || "custom image model"}`,
+        detail: pct,
+        category: "image",
+      });
+    } else if (activeEncoder?.uncensoredTextEncoder) {
+      const enc = activeEncoder.uncensoredTextEncoder;
+      const pct = enc.bytes > 0 && enc.downloaded > 0 ? `${Math.min(100, Math.round((enc.downloaded / enc.bytes) * 100))}%` : enc.phase || undefined;
+      setExternalDownload("image", { label: "Downloading text encoder", detail: pct, category: "image" });
+    } else {
+      setExternalDownload("image", null);
+    }
+
+    const activeVideo = models.find((m) => m.category === "video" && activeStates.has(m.state));
+    if (activeVideo) {
+      const pct = activeVideo.bytes > 0 && activeVideo.downloaded > 0
+        ? `${Math.min(100, Math.round((activeVideo.downloaded / activeVideo.bytes) * 100))}%`
+        : activeVideo.phase || undefined;
+      setExternalDownload("video", { label: `Installing ${activeVideo.label}`, detail: pct, category: "video" });
+    } else {
+      setExternalDownload("video", null);
+    }
+  }, [customDownload.bytes, customDownload.downloaded, customDownload.phase, customDownload.repoId, customDownloadActive, models]);
+
+  useEffect(() => () => {
+    setExternalDownload("image", null);
+    setExternalDownload("video", null);
+  }, []);
   const displayed = models.filter((model) => (model.category ?? "image") === category);
   const actionsUnavailable = busy || Boolean(error);
   const addCustomModel = async () => {
@@ -229,7 +279,10 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
       setStartingDownload(false);
     }
   };
+  const [cancellingCustom, setCancellingCustom] = useState(false);
   const cancelCustomDownload = async () => {
+    if (cancellingCustom) return;
+    setCancellingCustom(true);
     setActionError("");
     try {
       const response = await fetch(`${getApiBaseUrl()}/api/models/custom/cancel`, {
@@ -241,6 +294,8 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
       if (data.customImageDownload) setCustomDownload(data.customImageDownload);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not cancel the download.");
+    } finally {
+      setCancellingCustom(false);
     }
   };
   const textEncoderAction = async (operation: string, body?: Record<string, unknown>) => {
@@ -254,11 +309,11 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
         body: JSON.stringify(body ?? {}),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not update the Klein 4B text encoder.");
+      if (!response.ok) throw new Error(data.error || "Could not update the FLUX.2 Klein 4B text encoder.");
       if (!Array.isArray(data.models)) throw new Error("The model service returned an invalid status response.");
       setModels(data.models);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not update the Klein 4B text encoder.");
+      setActionError(error instanceof Error ? error.message : "Could not update the FLUX.2 Klein 4B text encoder.");
     } finally {
       setBusy(false);
     }
@@ -287,9 +342,9 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
           <div className="model-library-download-row">
             <Input id="custom-model-repository" name="repository" autoComplete="off" spellCheck={false} placeholder="owner/model or Hugging Face URL…" value={customRepo} disabled={startingDownload || downloading || busy} onChange={(event) => { setCustomRepo(event.target.value); setCustomAddError(""); setActionError(""); }} onKeyDown={(event) => { if (event.key === "Enter" && customRepo.trim() && !startingDownload && !downloading && !busy && !addingCustom && !error) void downloadCustomModel(); }} />
             {customDownloadActive ? (
-              <Button disabled={busy} onClick={() => void cancelCustomDownload()}>Cancel download</Button>
+              <Button loading={cancellingCustom} disabled={busy || cancellingCustom} onClick={() => void cancelCustomDownload()}>{cancellingCustom ? "Cancelling…" : "Cancel download"}</Button>
             ) : (
-              <Button variant="primary" disabled={!customRepo.trim() || startingDownload || addingCustom || downloading || busy || Boolean(error)} onClick={() => void downloadCustomModel()}>{startingDownload ? "Starting…" : "Download"}</Button>
+              <Button variant="primary" loading={startingDownload} disabled={!customRepo.trim() || startingDownload || addingCustom || downloading || busy || Boolean(error)} onClick={() => void downloadCustomModel()}>{startingDownload ? "Starting…" : "Download"}</Button>
             )}
           </div>
         </div> : null}
@@ -311,8 +366,8 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
             <span>{customDownload.phase || customDownload.status}{customDownload.repoId ? ` · ${customDownload.repoId}` : ""}</span>
             {["checking", "downloading", "validating"].includes(customDownload.status) ? (
               customDownload.status === "downloading" && (customDownload.bytes ?? 0) > 0 ? (
-                <><progress aria-label="Custom OpenVINO model download" value={customDownload.downloaded ?? 0} max={customDownload.bytes} /><small>{((customDownload.downloaded ?? 0) / 1e9).toFixed(2)} / {((customDownload.bytes ?? 0) / 1e9).toFixed(2)} GB</small></>
-              ) : <progress className="model-library-indeterminate" aria-label="Custom model setup is in progress" />
+                <><ProgressBar aria-label="Custom OpenVINO model download" value={customDownload.downloaded ?? 0} max={customDownload.bytes} /><small>{((customDownload.downloaded ?? 0) / 1e9).toFixed(2)} / {((customDownload.bytes ?? 0) / 1e9).toFixed(2)} GB</small></>
+              ) : <ProgressBar aria-label="Custom model setup is in progress" />
             ) : null}
             {customDownload.error ? <ErrorMessage>{customDownload.error}</ErrorMessage> : null}
           </div>
@@ -325,11 +380,21 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
       {error ? <ErrorMessage>{error}</ErrorMessage> : null}
       {actionError ? <ErrorMessage>{actionError}</ErrorMessage> : null}
       <div className="model-library-grid">
-        {(recommendedId ? [...displayed].sort((a, b) => Number(b.id === recommendedId) - Number(a.id === recommendedId)) : displayed).map((model) => (
+        {(recommendedId ? [...displayed].sort((a, b) => Number(b.id === recommendedId) - Number(a.id === recommendedId)) : displayed).map((model) => {
+          const isActiveJob = ["downloading", "verifying", "preparing", "installing", "checking-runtime"].includes(model.state);
+          const isExpanded = expandedIds.has(model.id) || isActiveJob || remove === model.id;
+          const hasExpandableDetails = showDownloadRequirements(model)
+            || Boolean(model.quantization && model.description)
+            || model.id.startsWith("custom-")
+            || model.id.startsWith("tame-pony-")
+            || isKleinLoraModel(model.id)
+            || model.id === "qwen21-turbo"
+            || (["4b", "4b-lora"].includes(model.id) && Boolean(model.uncensoredTextEncoder));
+          return (
           <ModelCard
-            className={model.id === "qwen21-turbo" ? "model-library-card-qwen" : model.id === "flux3-klein" ? "model-library-card-flux3" : model.id.startsWith("tame-pony-") || model.id.startsWith("custom-") ? "model-library-card-sdxl" : ""}
+            className={`model-card-compact ${model.id === "qwen21-turbo" ? "model-library-card-qwen" : model.id.startsWith("tame-pony-") || model.id.startsWith("custom-") ? "model-library-card-sdxl" : ""}`.trim()}
             key={model.id}
-            aria-busy={["downloading", "verifying", "preparing", "installing", "checking-runtime"].includes(model.state) || undefined}
+            aria-busy={isActiveJob || undefined}
           >
             <ModelCardHeading icon={category === "video" ? <Clapperboard size={16} /> : <ImageIcon size={16} />}>
               <div className="model-card-heading">
@@ -342,14 +407,12 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
               ? `${model.familyLabel ?? model.family ?? "Custom model"} · ${model.sourceType === "huggingface" ? "Hugging Face" : model.id.startsWith("custom-gguf-") ? "Local file" : "Local folder"}`
               : model.id === "qwen21-turbo"
               ? "8 steps · INT8"
-                : model.id === "flux3-klein"
-                  ? "16 steps · INT4/INT8"
-                  : model.id.startsWith("tame-pony-")
-                    ? `SDXL · ${model.id.endsWith("-int8") ? "INT8" : "FP16"}`
-                    : isKleinLoraModel(model.id) ? "LoRA-ready" : model.id === "4b" ? "Smaller download and lower memory use" : "Larger model"}
-              {!showDownloadRequirements(model) && model.bytes > 0 && !model.id.startsWith("custom-") ? ` · ${(model.bytes / 1e9).toFixed(2)} GB` : null}
+                : model.id.startsWith("tame-pony-")
+                  ? `SDXL · ${model.id.endsWith("-int8") ? "INT8" : "FP16"}`
+                  : isKleinLoraModel(model.id) ? "LoRA-ready" : model.id === "4b" ? "Smaller download and lower memory use" : "Larger model"}
+              {model.bytes > 0 && !model.id.startsWith("custom-") ? ` · ${(model.bytes / 1e9).toFixed(2)} GB` : null}
             </p>
-            {showDownloadRequirements(model) && (
+            {isExpanded && showDownloadRequirements(model) && (
               <dl className="model-download-requirements" id={`${cardPrefix}${model.id}-requirements`}>
                 <dt>{["paused", "failed"].includes(model.state) ? "Full download" : "Download"}</dt><dd>{(model.bytes / 1e9).toFixed(2)} GB</dd>
                 {!!model.generationDevices?.length && <><dt>Device</dt><dd>{model.generationDevices.map((device) => generationDeviceLabels[device]).join(", ")}</dd></>}
@@ -357,34 +420,27 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 {!!model.downloadIncludes?.length && <><dt>Includes</dt><dd>{model.downloadIncludes.join(", ")}</dd></>}
               </dl>
             )}
-            {model.quantization ? <p className="model-library-note">{model.description}{model.memoryGiB ? ` Recommended GPU memory budget: ${model.memoryGiB} GiB.` : ""}</p> : null}
-              {model.id.startsWith("custom-") ? (
+            {isExpanded && model.quantization ? <p className="model-library-note">{model.description}{model.memoryGiB ? ` Recommended GPU memory budget: ${model.memoryGiB} GiB.` : ""}</p> : null}
+            {isExpanded && model.id.startsWith("custom-") ? (
               <p className="model-library-note" title={model.repoId}>Text to image · {model.sourceType === "huggingface" ? model.repoId : "Linked in place; source files are kept on removal."}</p>
-            ) : model.id.startsWith("tame-pony-") ? (
-              <Disclosure className="model-library-details" label="Model details"><p>Text to image · 1024 × 1024 · 30 steps · guidance 7.0. Licensed under FAIPL-1.0-SD.</p></Disclosure>
+            ) : isExpanded && model.id.startsWith("tame-pony-") ? (
+              <p className="model-library-note">Text to image · 1024 × 1024 · 30 steps · guidance 7.0. Licensed under FAIPL-1.0-SD.</p>
             ) : null}
-            {isKleinLoraModel(model.id) ? <p className="model-library-note">Use LoRAs trained for this model size.{model.repo ? <> <a className="ui-link" href={`https://huggingface.co/${model.repo}`} target="_blank" rel="noreferrer">Model details</a></> : null}</p> : null}
-            {model.id === "qwen21-turbo" ? (
-              <Disclosure className="model-library-details" label="Model details">
-                <p className="model-library-note">
-                  Qwen Research License · non-commercial research/evaluation only.
-                </p>
-                <p className="model-library-note">
-                  Setup needs additional disk space. Fern uses an available GPU automatically; CPU can be enabled in Preferences. One image per request.
-                </p>
-              </Disclosure>
+            {isExpanded && isKleinLoraModel(model.id) ? <p className="model-library-note">Use LoRAs trained for this model size.{model.repo ? <> <a className="ui-link" href={`https://huggingface.co/${model.repo}`} target="_blank" rel="noreferrer">Model details</a></> : null}</p> : null}
+            {isExpanded && model.id === "qwen21-turbo" ? (
+              <div className="model-library-note">
+                <p>Qwen Research License · non-commercial research/evaluation only.</p>
+                <p>Setup needs additional disk space. Fern uses an available GPU automatically; CPU can be enabled in Preferences. One image per request.</p>
+              </div>
             ) : null}
-            {model.id === "flux3-klein" ? (
-              <Disclosure className="model-library-details" label="Model details">
-                <p className="model-library-note">FLUX Kommunity License · the model card includes the required license and attribution notice.</p>
-                <p className="model-library-note">Experimental · Text to image at 1024 × 1024. Output quality on Intel GPU is not yet verified.</p>
-              </Disclosure>
+            {isExpanded && model.id === "flux3-klein" ? (
+              <p className="model-library-note">FLUX Kommunity License · includes LICENSE.md and NOTICE.md.</p>
             ) : null}
-            {["4b", "4b-lora"].includes(model.id) && model.uncensoredTextEncoder ? (
+            {isExpanded && ["4b", "4b-lora"].includes(model.id) && model.uncensoredTextEncoder ? (
               <details className="model-library-encoder-option" ref={(element) => { if (element) encoderDetails.current.set(model.id, element); else encoderDetails.current.delete(model.id); }}>
                 <summary><span>Uncensored text encoder</span><span className="model-library-encoder-summary">{model.uncensoredTextEncoder.enabled ? "Enabled" : model.uncensoredTextEncoder.installed ? "Downloaded" : "+ 2.1 GB"}</span><ChevronDown className="model-library-encoder-chevron" size={16} aria-hidden="true" /></summary>
                 <div className="model-library-encoder-content">
-                <p className="model-library-note">Use one optional encoder with Klein 4B and Klein 4B LoRA. The standard encoders stay available. <a className="ui-link" href={`https://huggingface.co/${model.uncensoredTextEncoder.repoId}`} target="_blank" rel="noreferrer">Model details and license</a></p>
+                <p className="model-library-note">Use one optional encoder with FLUX.2 Klein 4B and FLUX.2 Klein 4B · LoRA. The standard encoders stay available. <a className="ui-link" href={`https://huggingface.co/${model.uncensoredTextEncoder.repoId}`} target="_blank" rel="noreferrer">Model details and license</a></p>
                 {!model.installed ? (
                   <p className="model-library-note">Install this model first.</p>
                 ) : model.uncensoredTextEncoder.installed ? (
@@ -407,7 +463,7 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 ) : ["downloading", "verifying"].includes(model.uncensoredTextEncoder.state) ? (
                   <>
                     <p className="model-library-status" role="status">{model.uncensoredTextEncoder.phase || "Downloading optional text encoder…"}</p>
-                    {model.uncensoredTextEncoder.bytes > 0 ? <><progress aria-label="Uncensored Klein text encoder download" value={model.uncensoredTextEncoder.downloaded} max={model.uncensoredTextEncoder.bytes} /><small>{(model.uncensoredTextEncoder.downloaded / 1e9).toFixed(2)} / {(model.uncensoredTextEncoder.bytes / 1e9).toFixed(2)} GB</small></> : <progress className="model-library-indeterminate" aria-label="Checking model download access" />}
+                    {model.uncensoredTextEncoder.bytes > 0 ? <><ProgressBar aria-label="Uncensored Klein text encoder download" value={model.uncensoredTextEncoder.downloaded} max={model.uncensoredTextEncoder.bytes} /><small>{(model.uncensoredTextEncoder.downloaded / 1e9).toFixed(2)} / {(model.uncensoredTextEncoder.bytes / 1e9).toFixed(2)} GB</small></> : <ProgressBar aria-label="Checking model download access" />}
                     <Button  type="button" disabled={actionsUnavailable} onClick={() => void textEncoderAction("pause")}>Cancel download</Button>
                   </>
                 ) : (
@@ -435,47 +491,24 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                       ? "Installed · OpenVINO SDXL files present"
                       : "Installed · OpenVINO runtime ready"
                   : model.state === "installing"
-                    ? model.id === "flux3-klein"
-                      ? model.phase || "Preparing FLUX.3 runtime…"
-                      : model.phase?.replace("FERN_QWEN_PROGRESS:", "") || "Setting up official Qwen Turbo…"
+                    ? model.phase?.replace("FERN_QWEN_PROGRESS:", "") || "Setting up official Qwen Turbo…"
                     : model.state === "checking-runtime"
                       ? "Checking OpenVINO runtime and available devices…"
                     : model.state === "repair-needed"
                       ? model.id.startsWith("custom-") ? "Model folder unavailable. Add the export folder again." : "Incomplete model files. Remove them, then install again."
                       : model.state === "runtime-unavailable"
-                        ? model.id === "flux3-klein"
-                          ? "Model files are present, but the FLUX.3 Diffusers runtime is unavailable."
-                          : model.id.startsWith("custom-")
+                        ? model.id.startsWith("custom-")
                             ? "Model files are present, but OpenVINO GenAI is unavailable."
                             : model.id.startsWith("tame-pony-")
                             ? "Model files are present, but this Fern runtime cannot load OpenVINO SDXL."
                             : "Model files are present, but this Fern runtime cannot load OpenVINO Qwen."
                     : model.state}
             </ModelStatus>
-            {model.state === "preparing" ? <progress aria-label={`${model.label} setup`} /> : null}
-            {model.id === "flux3-klein" && model.state === "installing" ? (
-              model.downloaded > 0 && model.downloaded < model.bytes ? (
-                <>
-                  <progress
-                    aria-label="FLUX.3 Klein model download"
-                    value={model.downloaded}
-                    max={model.bytes}
-                  />
-                  <p>
-                    {(model.downloaded / 1e9).toFixed(2)} / {(model.bytes / 1e9).toFixed(2)} GB
-                  </p>
-                </>
-              ) : (
-                <progress
-                  className="model-library-indeterminate"
-                  aria-label={model.phase?.startsWith("Downloading") ? "Downloading FLUX.3 Klein model" : "Preparing FLUX.3 runtime"}
-                />
-              )
-            ) : null}
+            {model.state === "preparing" ? <ProgressBar aria-label={`${model.label} setup`} /> : null}
             {model.id === "qwen21-turbo" && model.state === "installing" ? (
               model.downloaded > 0 && model.downloaded < model.bytes ? (
                 <>
-                  <progress
+                  <ProgressBar
                     aria-label="Qwen Turbo model download"
                     value={model.downloaded}
                     max={model.bytes}
@@ -485,7 +518,7 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                   </p>
                 </>
               ) : (
-                <progress className="model-library-indeterminate" aria-label="Qwen Turbo setup is in progress" />
+                <ProgressBar aria-label="Qwen Turbo setup is in progress" />
               )
             ) : null}
             {model.id === "qwen21-turbo" && model.installed ? (
@@ -495,7 +528,7 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
             ) : null}
             {["downloading", "verifying", "paused"].includes(model.state) ? (
               <>
-                <progress
+                <ProgressBar
                   aria-label={`${model.label} download`}
                   value={model.downloaded}
                   max={model.bytes}
@@ -516,11 +549,6 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 <ul>{model.logs.slice(-8).map((line, index) => <li key={`${index}-${line}`}>{line.replace("FERN_QWEN_PROGRESS:", "")}</li>)}</ul>
               </Disclosure>
             ) : null}
-            {model.id === "flux3-klein" && model.logs?.length ? (
-              <Disclosure className="model-library-details" label="Setup details">
-                <ul>{model.logs.slice(-12).map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
-              </Disclosure>
-            ) : null}
             {!model.installed && model.setupUnavailableReason ? <p>{model.setupUnavailableReason}</p> : null}
             <ModelCardActions>
               {model.id.startsWith("custom-") ? (
@@ -529,14 +557,6 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                     {model.sourceType === "huggingface" ? "Remove the downloaded model files from Fern?" : "Remove this model from Fern? Its files stay untouched."}
                   </InlineConfirmation>
                 ) : <Button ref={removalFocus.register(model.id)} disabled={actionsUnavailable || downloading} onClick={() => setRemove(model.id)}>Remove</Button>
-              ) : model.state === "installing" && model.id === "flux3-klein" ? (
-                <Button
-
-                  disabled={actionsUnavailable}
-                  onClick={() => void action(model.id, "pause")}
-                >
-                  Cancel setup
-                </Button>
               ) : model.state === "installing" && model.id === "qwen21-turbo" ? (
                 <Button
 
@@ -544,13 +564,6 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                   onClick={() => void action(model.id, "pause")}
                 >
                   Cancel setup
-                </Button>
-              ) : model.id === "flux3-klein" && model.state === "runtime-unavailable" ? (
-                <Button
-                  disabled={actionsUnavailable || downloading}
-                  onClick={() => void action(model.id, "install")}
-                >
-                  Repair runtime
                 </Button>
               ) : ["downloading", "verifying", "preparing"].includes(model.state) ? (
                 <Button
@@ -563,11 +576,11 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
               ) : !model.installed && !model.setupUnavailableReason && !["repair-needed", "checking-runtime"].includes(model.state) ? (
                 <Button
                   variant={model.id === recommendedId ? "primary" : "secondary"}
-                  aria-describedby={showDownloadRequirements(model) ? `${cardPrefix}${model.id}-name ${cardPrefix}${model.id}-requirements` : undefined}
+                  aria-describedby={isExpanded && showDownloadRequirements(model) ? `${cardPrefix}${model.id}-name ${cardPrefix}${model.id}-requirements` : undefined}
                   disabled={actionsUnavailable || downloading}
                   onClick={() => void action(model.id, "install")}
                 >
-                  {model.id === "qwen21-turbo" || model.id === "flux3-klein"
+                  {model.id === "qwen21-turbo"
                     ? model.state === "paused"
                       ? "Resume setup"
                       : model.state === "failed"
@@ -597,9 +610,15 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                   </Button>
                 )
               ) : null}
+              {hasExpandableDetails ? (
+                <Button variant="ghost" className="ui-button--sm model-card-details-toggle" aria-expanded={isExpanded} onClick={() => toggleDetails(model.id)}>
+                  <span>{isExpanded ? "Hide details" : "Details"}</span>
+                  <ChevronDown size={13} className="ui-caret-flip" data-open={isExpanded || undefined} aria-hidden="true" />
+                </Button>
+              ) : null}
             </ModelCardActions>
           </ModelCard>
-        ))}
+        ); })}
       </div>
     </section>
   );

@@ -43,7 +43,15 @@ export function BeforeAfterSlider({
       }}
       onPointerUp={(event) => {
         dragging.current = false;
-        event.currentTarget.releasePointerCapture(event.pointerId);
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      }}
+      onPointerCancel={(event) => {
+        dragging.current = false;
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
       }}
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft") {

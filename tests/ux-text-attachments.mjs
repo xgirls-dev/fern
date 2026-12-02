@@ -25,7 +25,7 @@ const requests = [];
 const imageId = (index) => `chat-image-${(index + 1).toString(16).padStart(32, "0")}.png`;
 const file = (name) => ({ name, mimeType: "image/png", buffer: Buffer.from(png, "base64") });
 const attach = (name) => page.getByLabel("Chat image file", { exact: true }).setInputFiles(file(name));
-const open = (title) => button(`Text thread: ${title}`).click();
+const open = (title) => button(`Chat: ${title}`).click();
 
 try {
   await page.route("**/references/chat-image-*.png", (route) => route.fulfill({ contentType: "image/png", body: Buffer.from(png, "base64") }));
@@ -90,9 +90,10 @@ try {
   const visionCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Vision model", exact: true }) });
   const download = visionCard.getByRole("button", { name: "Download", exact: true });
   await expect(visionCard).toContainText("Recommended");
-  await expect(visionCard).toContainText("GGUF · Chat and vision");
+  await expect(visionCard).toContainText("GGUF · Chat & vision");
   await expect(page.getByRole("article").filter({ has: page.getByRole("heading", { name: smallerDownload.name, exact: true }) }))
     .toContainText("GGUF · Text only");
+  await visionCard.getByRole("button", { name: "Details", exact: true }).click();
   await expect(download).toHaveAccessibleDescription(/Download\s+3\.00 GB\s+Device\s+Intel GPU/);
   await expect(download).toHaveAccessibleDescription(/Free space\s+3\.54 GB for a fresh install/);
   await expect(download).toHaveAccessibleDescription(/Vision projector\s+·\s+256 MB/);

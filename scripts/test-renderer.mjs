@@ -6,7 +6,7 @@ const chrome = process.env.FERN_CHROME_PATH || [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
 ].find(existsSync);
-const tests = process.argv.length > 2 ? process.argv.slice(2) : readdirSync("tests").filter((name) => name.startsWith("ux-") && name.endsWith(".mjs") && !name.includes("live")).sort();
+const tests = process.argv.length > 2 ? process.argv.slice(2) : readdirSync("tests").filter((name) => name.startsWith("ux-") && name.endsWith(".mjs")).sort();
 const results = [];
 for (const test of tests) {
   console.log(`\nRunning ${test}`);

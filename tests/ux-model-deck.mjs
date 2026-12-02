@@ -183,8 +183,7 @@ try {
     return route.continue();
   });
 
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await expect(page.getByRole("heading", { name: "GPU Memory & Active Slots", exact: true })).toBeVisible();
   await expect(page.getByText("Intel Arc B390")).toBeVisible();
   await expect(page.getByText("Active Slots (1 / 2)")).toBeVisible();
@@ -210,9 +209,8 @@ try {
   await openSplit.click();
   await expect(page.locator(".chat-split-layout.is-split")).toBeVisible();
 
-  // Return to Settings -> Models and eject Slot B.
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  // Return to Models and eject Slot B.
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("article", { name: "Slot B · Secondary" }).getByRole("button", { name: "Eject", exact: true }).click();
   await expect(page.getByText("Active Slots (1 / 2)")).toBeVisible();
 

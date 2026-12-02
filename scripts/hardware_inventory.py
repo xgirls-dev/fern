@@ -15,6 +15,17 @@ from typing import Any
 _CACHE_LOCK = threading.Lock()
 _CACHED_SNAPSHOT: dict[bool, tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SECONDS = 12.0
+_DISCRETE_INTEL_ARC_RE = re.compile(r"\barc\b.*\b(?:a\d{3}|b(?:[12456789]\d{2})|pro\s+[ab]\d{2})\b", re.IGNORECASE)
+_INTEGRATED_INTEL_GPU_RE = re.compile(r"\b(?:iris|uhd|140v|130v|b3\d0)\b", re.IGNORECASE)
+
+
+def _is_integrated_intel_gpu(name: str) -> bool:
+    """Classify Intel GPUs accurately: discrete Arc cards include 'Graphics' in their name."""
+    if _INTEGRATED_INTEL_GPU_RE.search(name):
+        return True
+    if _DISCRETE_INTEL_ARC_RE.search(name):
+        return False
+    return True
 
 
 def system_memory() -> dict[str, int | None]:
@@ -435,9 +446,7 @@ def _probe_windows_intel_gpus(total_ram: int | None) -> list[dict[str, Any]]:
         adapter_ram = item.get("AdapterRAM")
         dedicated = int(adapter_ram) if isinstance(adapter_ram, (int, float)) and adapter_ram > 0 else None
         shared = int(total_ram * 0.5) if total_ram else None
-        integrated = not bool(re.search(r"\bArc\s+[AB]\d{3}\b", name, re.IGNORECASE)) or bool(
-            re.search(r"\b(Iris|UHD|Graphics|B3\d0|140V|130V)\b", name, re.IGNORECASE)
-        )
+        integrated = _is_integrated_intel_gpu(name)
         usable = shared if (integrated and shared) else max(dedicated or 0, shared or 0) or None
         gpus.append({
             "id": f"INTEL_GPU:{index}",
@@ -476,18 +485,19 @@ def _probe_openvino_devices(total_ram: int | None) -> tuple[list[dict[str, Any]]
                 except Exception:
                     mem = int(total_ram * 0.5) if total_ram else None
                 vendor = "nvidia" if "nvidia" in full_name.lower() else "intel"
+                integrated = False if vendor == "nvidia" else _is_integrated_intel_gpu(full_name)
                 gpus.append({
                     "id": f"OPENVINO:{device}",
                     "vendor": vendor,
                     "deviceType": "NVIDIA_GPU" if vendor == "nvidia" else "INTEL_GPU",
                     "name": full_name,
                     "dedicatedBytes": mem,
-                    "sharedBytes": int(total_ram * 0.5) if (vendor == "intel" and total_ram) else None,
+                    "sharedBytes": int(total_ram * 0.5) if (vendor == "intel" and integrated and total_ram) else None,
                     "totalMemoryBytes": mem,
                     "availableMemoryBytes": int(mem * 0.85) if mem else None,
                     "usedMemoryBytes": None,
                     "backends": ["openvino", "vulkan"],
-                    "integrated": "iris" in full_name.lower() or "uhd" in full_name.lower() or "graphics" in full_name.lower(),
+                    "integrated": integrated,
                 })
             elif device == "NPU":
                 try:
@@ -554,7 +564,7 @@ def _probe_linux_vulkan_gpus() -> list[dict[str, Any]]:
             integrated = "apu" in dev_name or "integrated" in dev_name or heap_bytes <= 1024 * 1024 * 1024
         elif "intel" in dev_name:
             vendor, dev_type, backends = "intel", "INTEL_GPU", ["openvino", "vulkan"]
-            integrated = "arc" not in dev_name or "graphics" in dev_name
+            integrated = _is_integrated_intel_gpu(dev_name)
         else:
             vendor, dev_type, backends, integrated = "other", "GPU", ["vulkan"], False
         gpus.append({

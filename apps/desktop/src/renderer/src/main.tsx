@@ -1,9 +1,10 @@
+import "./styles/layers.css";
 import { StrictMode, lazy, Suspense, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { IconContext } from "@phosphor-icons/react/dist/lib/context";
-import { App } from "./App";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Button } from "./components/ui/controls";
+const App = lazy(() => import("./App").then((m) => ({ default: m.App })));
 const QuickChatOverlay = lazy(() =>
   import("./components/QuickChatOverlay").then((m) => ({ default: m.QuickChatOverlay })),
 );
@@ -23,7 +24,9 @@ if (document.documentElement.dataset.theme !== "dark" && document.documentElemen
   let initialTheme: "dark" | "light" =
     window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   try {
-    const saved = localStorage.getItem("fern-settings:v1");
+    const saved =
+      localStorage.getItem("fern-studio-settings:v3") ??
+      localStorage.getItem("fern-settings:v1");
     if (saved) {
       const parsed = JSON.parse(saved) as { theme?: string };
       if (parsed?.theme === "dark" || parsed?.theme === "light") initialTheme = parsed.theme;
@@ -64,7 +67,9 @@ const openApp = () => root.render(
             <QuickChatOverlay />
           </Suspense>
         ) : (
-          <App />
+          <Suspense fallback={<div className="dashboard-loading" role="status">Starting Fern…</div>}>
+            <App />
+          </Suspense>
         )}
       </ErrorBoundary>
     </IconContext.Provider>

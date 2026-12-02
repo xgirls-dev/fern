@@ -92,15 +92,18 @@ try {
       return "export.webm";
     };
   });
-  await page.getByRole("button", { name: "Video", exact: true }).click();
+  const openVideo = async () => {
+    await page.locator(".sidebar-new-menu > button").click();
+    await page.getByRole("menuitem", { name: "Video", exact: true }).click();
+  };
+  await openVideo();
   const heading = page.getByRole("heading", { name: "Video", exact: true });
   await heading.waitFor();
   assert(await heading.evaluate((element) => element === document.activeElement));
   await page.getByRole("button", { name: "Open video models" }).click();
   await page.getByRole("heading", { name: "Video models" }).waitFor();
   installed = true;
-  const navigation = page.getByRole("navigation", { name: "Studio" });
-  await navigation.getByRole("button", { name: "Video", exact: true }).click();
+  await openVideo();
   const begin = page.getByRole("button", { name: "Generate video" });
   const actions = page.locator(".video-actions");
   const terminal = page.getByRole("region", { name: "Activity terminal" });
@@ -108,7 +111,7 @@ try {
   const scrollback = terminal.getByRole("region", { name: "Video activity scrollback" });
   await begin.waitFor();
   assert(await begin.isDisabled());
-  await page.locator('input[type="file"]').setInputFiles({ name: "reference.png", mimeType: "image/png", buffer: frame });
+  await page.locator('input[type="file"][aria-label="Choose first frame"]').setInputFiles({ name: "reference.png", mimeType: "image/png", buffer: frame });
   await page.getByRole("textbox", { name: "Motion prompt" }).fill(clip.prompt);
   await begin.click();
   await actions.getByText("Generating frames on Intel GPU…").waitFor();
@@ -117,11 +120,10 @@ try {
   assert(generated.referenceImage.startsWith("data:image/png;base64,"));
   await toggleActivity.click();
   await expect(scrollback).toContainText("Loading Wan 2.2 on Intel GPU…");
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   job = { ...job, phase: "Decoding the clip…", logs: [...job.logs, "Decoding the clip…"] };
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toContain("Decoding the clip…");
-  await navigation.getByRole("button", { name: "Video", exact: true }).click();
+  await openVideo();
   await expect(scrollback).toContainText("Decoding the clip…");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(actions.getByText("Generation stopped.")).toBeVisible();
@@ -224,7 +226,7 @@ try {
   await page.getByRole("button", { name: "Clear Local Data", exact: true }).click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toBeNull();
-  await navigation.getByRole("button", { name: "Video", exact: true }).click();
+  await openVideo();
   await expect(toggleActivity).toHaveAttribute("aria-expanded", "false");
   await toggleActivity.click();
   await expect(scrollback).toContainText("No generation activity yet.");

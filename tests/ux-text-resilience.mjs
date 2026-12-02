@@ -130,7 +130,7 @@ try {
   await expect(composer).toHaveValue("Keep my conversation organized");
   await expect(composer).toBeFocused();
   await expect(conversation.getByRole("article")).toHaveCount(0);
-  await button("Text thread: Keep my conversation organized").click();
+  await button("Chat: Keep my conversation organized").click();
   await expect(conversation.getByText("The searchable alternative answer.")).toBeVisible();
 
   const responseToRemove = conversation.getByRole("article", { name: "Model response" }).last();
@@ -193,7 +193,7 @@ try {
   await expect(conversation.getByRole("article")).toHaveCount(1);
   await page.reload();
   await expect(conversation.getByRole("article")).toHaveCount(1);
-  await button("Text thread: Keep my conversation organized").click();
+  await button("Chat: Keep my conversation organized").click();
   await expect(conversation.getByRole("article")).toHaveCount(3);
 
   await composer.fill("A long reply for the scroll test");
@@ -209,7 +209,7 @@ try {
   generate(`${paragraphs}\n\nThe next part appears while reading above.`);
   await expect(stream).toContainText("The next part appears while reading above.");
   assert.equal(await conversation.evaluate((element) => element.scrollTop), 30);
-  await button("Text thread: Keep my conversation organized (copy)").click();
+  await button("Chat: Keep my conversation organized (copy)").click();
   await button("Open running chat").click();
   assert.equal(await conversation.evaluate((element) => element.scrollTop), 30);
   await button("Jump to latest message").click();

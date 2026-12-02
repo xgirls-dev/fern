@@ -36,12 +36,18 @@ WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PLATFORM_NOTE = "This model requires Fern on Windows x64 and an Intel GPU."
 VULKAN_NOTE = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry."
 GPU_RESIDENCY = re.compile(r"total params memory size = .*?\(VRAM ([\d.]+)MB, RAM ([\d.]+)MB\)")
+MODEL_MANAGER_RESIDENCY = re.compile(
+    r"model manager prepared params backend buffers \(\s*([\d.]+)\s*MB,.*?,\s*(VRAM|RAM)\)\s+on\s+(\S+)",
+    re.IGNORECASE,
+)
 FLAGS = {
     "diffusion": "--diffusion-model", "llm": "--llm", "t5": "--t5xxl",
     "vae": "--vae", "tae": "--tae", "tokenizer": "--tokenizer",
     "checkpoint": "--model", "clip_l": "--clip_l", "clip_g": "--clip_g",
+    "audio_vae": "--audio-vae", "embeddings_connectors": "--embeddings-connectors",
 }
 VIDEO_ID = "wan22-turbo"
+VIDEO_IDS = ("wan22-turbo", "ltx23-distilled")
 Z_IMAGE_ID = "z-image-turbo"
 SANA_RUNTIME_RESERVE_BYTES = 4 * 1024**3
 
@@ -96,7 +102,22 @@ def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=
     return result
 
 
+_VULKAN_DEVICE_CACHE_LOCK = threading.Lock()
+_VULKAN_DEVICE_CACHE: dict[tuple[str, int, int], tuple[str, str]] = {}
+
+
 def intel_vulkan_device(executable):
+    exe_path = Path(executable)
+    cache_key: tuple[str, int, int] | None = None
+    try:
+        st = exe_path.stat()
+        cache_key = (str(exe_path.resolve()), st.st_mtime_ns, st.st_size)
+        with _VULKAN_DEVICE_CACHE_LOCK:
+            cached = _VULKAN_DEVICE_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
+    except OSError:
+        pass
     try:
         result = subprocess.run(
             [str(executable), "--list-devices"], cwd=executable.parent, capture_output=True,
@@ -109,13 +130,77 @@ def intel_vulkan_device(executable):
         match = re.search(r"^\s*(Vulkan\d+)[\s:]+(Intel\b[^\r\n]*)", result.stderr, re.I | re.M)
     if not match or result.returncode:
         raise RuntimeError(VULKAN_NOTE)
-    return match.group(1).lower(), match.group(2)
+    found = (match.group(1).lower(), match.group(2))
+    if cache_key is not None:
+        with _VULKAN_DEVICE_CACHE_LOCK:
+            _VULKAN_DEVICE_CACHE[cache_key] = found
+    return found
+
+
+def _ffmpeg_executable() -> str | None:
+    try:
+        import imageio_ffmpeg  # type: ignore[import-not-found]
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and Path(exe).is_file():
+            return str(exe)
+    except Exception:
+        pass
+    return shutil.which("ffmpeg")
+
+
+def _transcode_webm_to_mp4(source: Path, target: Path, event) -> bool:
+    ffmpeg = _ffmpeg_executable()
+    if not ffmpeg:
+        return False
+    cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(source),
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(target),
+    ]
+    log_file = target.with_suffix(".ffmpeg.log")
+    try:
+        run_process(cmd, event, log_file, cwd=source.parent, timeout=300)
+    except InterruptedError:
+        target.unlink(missing_ok=True)
+        raise
+    except Exception:
+        target.unlink(missing_ok=True)
+        return False
+    finally:
+        log_file.unlink(missing_ok=True)
+    if not target.is_file() or target.stat().st_size < 16:
+        target.unlink(missing_ok=True)
+        return False
+    with target.open("rb") as stream:
+        header = stream.read(12)
+    if len(header) < 8 or header[4:8] != b"ftyp":
+        target.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def verify_vulkan_residency(log):
     match = GPU_RESIDENCY.search(log)
-    if not match or float(match.group(1)) <= 0 or float(match.group(2)) != 0:
-        raise RuntimeError("Vulkan could not keep all model weights on the Intel GPU. Free GPU memory and retry.")
+    if match:
+        if float(match.group(1)) <= 0 or float(match.group(2)) != 0:
+            raise RuntimeError("Vulkan could not keep all model weights on the Intel GPU. Free GPU memory and retry.")
+        return
+    entries = MODEL_MANAGER_RESIDENCY.findall(log)
+    if entries:
+        vram_mb = 0.0
+        ram_mb = 0.0
+        for mb_text, location, backend in entries:
+            mb = float(mb_text)
+            if location.upper() == "VRAM" and "vulkan" in backend.lower():
+                vram_mb += mb
+            else:
+                ram_mb += mb
+        if vram_mb > 0 and ram_mb == 0:
+            return
+    raise RuntimeError("Vulkan could not keep all model weights on the Intel GPU. Free GPU memory and retry.")
 
 
 def sana_env(overlay):
@@ -141,7 +226,9 @@ class IntelMedia:
         self.server_workspace = ExitStack()
         self.server_log = None
         self.server_timer = None
+        self._residency_verified = True
         self.lock = threading.RLock()
+        self._proc_lock = threading.Lock()
 
     def folder(self, model):
         return self.models / INTEL_MEDIA_CATALOG[model]["folder"]
@@ -205,8 +292,14 @@ class IntelMedia:
                     "algorithm": "sha256", "digest": RUNTIME["sha256"],
                 }, progress)
                 check_cancel(event)
+                extract_root = (stage / "package").resolve()
+                extract_root.mkdir(parents=True, exist_ok=True)
                 with zipfile.ZipFile(archive) as package:
-                    package.extractall(stage / "package")
+                    for member in package.infolist():
+                        target_member = (extract_root / member.filename).resolve()
+                        if target_member != extract_root and not target_member.is_relative_to(extract_root):
+                            raise RuntimeError("The runtime archive contains an unsafe path.")
+                    package.extractall(extract_root)
                 cli = list((stage / "package").rglob("sd-cli.exe"))
                 if len(cli) != 1:
                     raise RuntimeError("The verified Vulkan package is missing its executable.")
@@ -273,37 +366,51 @@ class IntelMedia:
             f"Install {spec['label']} in Models before generating." if not present else
             f"{spec['runtimeBackend']} · Intel GPU"
         )
+        is_video = spec.get("category") == "video"
+        supports_ref = bool(spec.get("supportsReferenceImage", is_video))
         status = {
-            "selectedModel": model, "modelId": spec["repo"], "modelDir": str(self.folder(model)),
+            "selectedModel": model, "modelId": spec["repo"], "label": spec["label"], "installed": present,
+            "modelDir": str(self.folder(model)),
             "runtimeReady": ready, "runtimeNote": note, "platformSupported": available, "requestedDevice": device,
             "selectedDevice": "INTEL_GPU" if ready else None, "modelRevision": spec["revision"],
-            "runtimeBackend": spec["runtimeBackend"], "supportsReferenceImage": model == VIDEO_ID,
+            "runtimeBackend": spec["runtimeBackend"], "supportsReferenceImage": supports_ref,
             "adapters": [{"id": "INTEL_GPU", "label": "Intel GPU", "available": available,
-                          "runtimeReady": ready, "note": note, "supportsReferenceImage": model == VIDEO_ID}],
+                          "runtimeReady": ready, "note": note, "supportsReferenceImage": supports_ref}],
         }
 
-        if model == VIDEO_ID:
+        if is_video:
             status["videoFormat"] = {
                 "width": spec["defaultWidth"], "height": spec["defaultHeight"], "fps": spec["fps"],
                 "defaultFrames": spec["frames"], "frameOptions": spec["frameOptions"],
+                "defaultSteps": spec["defaultSteps"],
+                "requiresReferenceImage": spec.get("requiresReferenceImage", True),
+                "supportsAudio": bool(spec.get("supportsAudio", False)),
+                "dimensionStep": int(spec.get("dimensionStep", 16)),
+                "qualityPresets": spec.get("qualityPresets", []),
             }
         return status
 
-    def arguments(self, model, event, log):
+    def arguments(self, model, event, log, *, enable_audio=True):
         self.ensure_runtime(event, log)
         spec = self.image_spec(model)
         preset = spec["preset"]
         device, gpu = intel_vulkan_device(self.runtime / "sd-cli.exe")
         log(f"Vulkan device · {gpu}")
-        backend = f"te={device},vae={device},diffusion={device}"
-        args = [
-            "--backend", backend, "--params-backend", backend, "--auto-fit", "off", "-v",
-        ]
+        te_dev = preset.get("te_backend", device)
+        backend = f"te={te_dev},vae={device},diffusion={device}"
+        if preset.get("offload_to_cpu"):
+            args = ["--backend", backend, "--offload-to-cpu", "-v"]
+        else:
+            args = [
+                "--backend", backend, "--params-backend", backend, "--auto-fit", "off", "-v",
+            ]
         if "flow_shift" in preset:
             args.extend(("--flash-attn", "off,diffusion=on", "--flow-shift", str(preset["flow_shift"]),
                          "--max-vram", f"{device}={preset['gpu_budget_gib']}"))
         folder = Path(spec["path"]) if is_gguf_id(model) else self.folder(model)
         for role, asset in spec["assets"].items():
+            if role == "audio_vae" and not enable_audio:
+                continue
             args.extend((FLAGS[role], str(folder / asset)))
         if adapter := preset.get("lora"):
             directory = (self.folder(model) / adapter["path"]).parent
@@ -314,7 +421,9 @@ class IntelMedia:
 
     def interrupt(self):
         self.sana.interrupt()
-        stop_process(self.server)
+        with self._proc_lock:
+            proc = self.server
+        stop_process(proc)
 
     def close(self):
         self.sana.close()
@@ -325,8 +434,11 @@ class IntelMedia:
         if self.server_timer:
             self.server_timer.cancel()
             self.server_timer = None
-        stop_process(self.server)
-        self.server = self.server_model = self.server_origin = self.server_adapter = None
+        with self._proc_lock:
+            proc = self.server
+            self.server = None
+        stop_process(proc)
+        self.server_model = self.server_origin = self.server_adapter = None
         self.server_lora_files = ()
         self.server_model_files = ()
         self.server_log = None
@@ -349,7 +461,7 @@ class IntelMedia:
 
     def start_server(self, model, event, log, lora_files):
         self.close_server()
-        args = self.arguments(model, event, log)
+        args = list(self.arguments(model, event, log))
         with socket.socket() as port:
             port.bind(("127.0.0.1", 0))
             number = port.getsockname()[1]
@@ -362,7 +474,7 @@ class IntelMedia:
             log("Preparing LoRAs for Intel Vulkan…")
             directory = workspace / "loras"
             directory.mkdir()
-            for index, (source, _size, _modified) in enumerate(lora_files, start=1):
+            for index, (source, _size, _modified, *_rest) in enumerate(lora_files, start=1):
                 check_cancel(event)
                 target = directory / f"adapter-{index}.safetensors"
                 try:
@@ -372,20 +484,33 @@ class IntelMedia:
             args.extend(("--lora-model-dir", str(directory), "--lora-apply-mode", "at_runtime"))
         self.server_log = workspace / "server.log"
         with self.server_log.open("wb") as output:
-            self.server = subprocess.Popen(
+            proc = subprocess.Popen(
                 [str(executable), *args, "--listen-ip", "127.0.0.1", "--listen-port", str(number)],
                 cwd=self.runtime, stdout=output, stderr=subprocess.STDOUT, creationflags=WINDOW_FLAG,
             )
+            with self._proc_lock:
+                self.server = proc
         spec = self.image_spec(model)
         log(f"Loading {spec['label']} on Intel GPU…")
+        startup_deadline = time.monotonic() + 180.0
         while self.server.poll() is None:
             check_cancel(event)
+            if time.monotonic() >= startup_deadline:
+                self.close_server()
+                raise RuntimeError("Intel Vulkan server timed out while loading the image model.")
             try:
                 self.request("/sdcpp/v1/capabilities", timeout=1)
             except (OSError, urllib.error.URLError):
                 event.wait(0.2)
                 continue
-            verify_vulkan_residency(self.server_log.read_text(encoding="utf-8", errors="replace"))
+            startup_log = self.server_log.read_text(encoding="utf-8", errors="replace")
+            if GPU_RESIDENCY.search(startup_log) or MODEL_MANAGER_RESIDENCY.search(startup_log):
+                verify_vulkan_residency(startup_log)
+                self._residency_verified = True
+            else:
+                # Newer sd-server builds (model_manager.cpp) bind HTTP first and load
+                # component weights lazily on the first render request; verify after load.
+                self._residency_verified = False
             if lora_files:
                 found = {item["path"] for item in self.request("/sdapi/v1/loras")}
                 expected = {f"adapter-{index}.safetensors" for index in range(1, len(lora_files) + 1)}
@@ -442,7 +567,7 @@ class IntelMedia:
             for index, item in enumerate(active_loras, start=1):
                 path = Path(item["path"])
                 stat = path.stat()
-                local_files.append((path, stat.st_size, stat.st_mtime_ns))
+                local_files.append((path, stat.st_size, stat.st_mtime_ns, float(item["strength"])))
                 local_adapters.append({"path": f"adapter-{index}.safetensors", "multiplier": item["strength"]})
             lora_files = tuple(local_files)
             with self.lock:
@@ -465,9 +590,9 @@ class IntelMedia:
                     }
                     adapter = self.server_adapter
                     adapters = [adapter] if adapter else local_adapters
+                    log_offset = self.server_log.stat().st_size if self.server_log.exists() else 0
                     if adapters:
                         settings["lora"] = adapters
-                        log_offset = self.server_log.stat().st_size
                     # Stop terminates the local server and releases the socket read.
                     route = "/sdapi/v1/txt2img"
                     if custom and (reference := request.get("reference_image")) is not None:
@@ -476,7 +601,55 @@ class IntelMedia:
                         settings.update(init_images=[base64.b64encode(buffer.getvalue()).decode("ascii")],
                                         denoising_strength=0.7)
                         route = "/sdapi/v1/img2img"
-                    result = self.request(route, settings, timeout=None)
+                    elif spec.get("supportsReferenceImage"):
+                        refs = request.get("reference_images") or (
+                            [request["reference_image"]] if request.get("reference_image") is not None else []
+                        )
+                        if refs:
+                            encoded_refs = []
+                            for ref in refs:
+                                buffer = io.BytesIO()
+                                ref.save(buffer, format="PNG")
+                                encoded_refs.append(base64.b64encode(buffer.getvalue()).decode("ascii"))
+                            settings["extra_images"] = encoded_refs
+                    stop_tail = threading.Event()
+                    expected_steps = int(request.get("steps") or 0)
+                    log_file = self.server_log
+
+                    def tail_server_steps() -> None:
+                        pos = log_offset
+                        last_step = 0
+                        step_re = re.compile(r"(?:\||\bstep\s+)(\d+)\s*/\s*(\d+)", re.IGNORECASE)
+                        while not stop_tail.is_set() and not event.is_set():
+                            try:
+                                if log_file is not None and log_file.exists():
+                                    size = log_file.stat().st_size
+                                    if size > pos:
+                                        with log_file.open("rb") as stream:
+                                            stream.seek(pos)
+                                            chunk = stream.read(size - pos).decode("utf-8", errors="replace")
+                                        pos = size
+                                        for match in step_re.finditer(chunk):
+                                            cur, tot = int(match.group(1)), int(match.group(2))
+                                            if tot > 0 and (expected_steps <= 0 or tot == expected_steps) and cur > last_step and cur <= tot:
+                                                last_step = cur
+                                                log(f"Step {cur}/{tot}")
+                            except OSError:
+                                pass
+                            stop_tail.wait(0.15)
+
+                    tail_thread = threading.Thread(target=tail_server_steps, daemon=True)
+                    tail_thread.start()
+                    try:
+                        # Local Intel GPU renders can legitimately run for many minutes;
+                        # user cancellation terminates sd-server via interrupt().
+                        result = self.request(route, settings, timeout=None)
+                    finally:
+                        stop_tail.set()
+                        tail_thread.join(timeout=1.0)
+                    if not self._residency_verified and self.server_log and self.server_log.exists():
+                        verify_vulkan_residency(self.server_log.read_text(encoding="utf-8", errors="replace"))
+                        self._residency_verified = True
                     if adapters:
                         with self.server_log.open("rb") as stream:
                             stream.seek(log_offset)
@@ -509,53 +682,105 @@ class IntelMedia:
 
     def generate_video(self, request, stage, event, log):
         self.close()
-        args = self.arguments(VIDEO_ID, event, log)
-        spec = INTEL_MEDIA_CATALOG[VIDEO_ID]
+        model_id = request.get("model") or VIDEO_ID
+        spec = INTEL_MEDIA_CATALOG[model_id]
+        enable_audio = bool(request.get("enableAudio", spec.get("supportsAudio", False)))
+        args = self.arguments(model_id, event, log, enable_audio=enable_audio)
+        label = spec.get("label") or model_id
         frames = request["frames"]
-        reference = stage / "reference.png"
-        width, height = spec["defaultWidth"], spec["defaultHeight"]
-        request["reference"].save(reference, format="PNG")
+        reference = None
+        if request.get("reference") is not None:
+            reference = stage / "reference.png"
+            request["reference"].save(reference, format="PNG")
+        width = int(request.get("width") or spec["defaultWidth"])
+        height = int(request.get("height") or spec["defaultHeight"])
         output = stage / "video.webm"
-        log("Loading Wan 2.2 on Intel GPU…")
+        log(f"Loading {label} on Intel GPU…")
         started = time.perf_counter()
-        phases = ("Loading Wan 2.2 on Intel GPU…", "Generating frames on Intel GPU…", "Decoding the clip…", "Writing WebM…")
+        phases = (f"Loading {label} on Intel GPU…", "Generating frames on Intel GPU…", "Decoding the clip…", "Writing WebM…")
         phase = 0
         step = 0
-        steps = spec["defaultSteps"]
+        steps = int(request.get("steps") or spec["defaultSteps"])
+        guidance = str(spec.get("defaultGuidance", 1))
         sampling_progress = re.compile(rf"\|\s+(\d+)/{steps}\s+-")
 
+        last_offset = 0
+        tail_carry = ""
+        seen_sampling_start = False
+        seen_sampling_done = False
+
         def progress(path):
-            nonlocal phase, step
-            content = path.read_text(encoding="utf-8", errors="replace")
-            next_phase = 0
-            if "generate_video completed" in content:
-                next_phase = 3
-            elif "decode_video_outputs latent" in content or "vae decode graph" in content:
-                next_phase = 2
-            elif "total params memory size" in content:
-                next_phase = 1
+            nonlocal phase, step, last_offset, tail_carry, seen_sampling_start, seen_sampling_done
+            try:
+                size = path.stat().st_size
+            except OSError:
+                return
+            if size <= last_offset:
+                return
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(last_offset)
+                    chunk = stream.read(size - last_offset).decode("utf-8", errors="replace")
+            except OSError:
+                return
+            last_offset = size
+            window = tail_carry + chunk
+            tail_carry = window[-256:]
+
+            next_phase = phase
+            if "generate_video completed" in window:
+                next_phase = max(next_phase, 3)
+            if "decode_video_outputs latent" in window or "vae decode graph" in window or "sampling completed" in window:
+                next_phase = max(next_phase, 2)
+                if "sampling completed" in window:
+                    seen_sampling_done = True
+            if "total params memory size" in window or "sampling started" in window:
+                next_phase = max(next_phase, 1)
+            if "] sample " in window or "sampling started" in window:
+                seen_sampling_start = True
+
+            if phase == 0 and next_phase >= 1:
+                phase = 1
+                log(phases[1])
+            if phase >= 1 and step < steps and seen_sampling_start:
+                sample = window
+                if "] sample " in window:
+                    sample = window.rpartition("] sample ")[2]
+                elif "sampling started" in window:
+                    sample = window.rpartition("sampling started")[2]
+                completed = max((int(value) for value in sampling_progress.findall(sample)), default=0)
+                if next_phase >= 2 and completed < steps and seen_sampling_done:
+                    completed = steps
+                if step < completed <= steps:
+                    for next_step in range(step + 1, completed + 1):
+                        log(f"Generating frames on Intel GPU… Step {next_step} of {steps} complete")
+                    step = completed
             if next_phase > phase:
                 phase = next_phase
                 log(phases[phase])
-            if phase == 1 and (sample := content.rpartition("] sample ")[2]) != content:
-                completed = max((int(value) for value in sampling_progress.findall(sample)), default=0)
-                if step < completed <= steps:
-                    step = completed
-                    log(f"Generating frames on Intel GPU… Step {step} of {steps} complete")
 
-        details = run_process([
-            str(self.runtime / "sd-cli.exe"), "-M", "vid_gen", *args, "--init-img", str(reference),
-            "--seed", str(request["seed"]), "--steps", str(steps), "--cfg-scale", "1",
+        cache_mode = spec.get("preset", {}).get("cache_mode")
+        cmd = [
+            str(self.runtime / "sd-cli.exe"), "-M", "vid_gen", *args,
+            *(["--init-img", str(reference)] if reference is not None else []),
+            *(["--cache-mode", str(cache_mode)] if cache_mode and steps >= 6 else []),
+            "--seed", str(request["seed"]), "--steps", str(steps), "--cfg-scale", guidance,
             "--sampling-method", "euler", "--scheduler", spec["preset"]["scheduler"],
             "-W", str(width), "-H", str(height), "--video-frames", str(frames),
             "--fps", str(spec["fps"]), "-p", request["prompt"], "-o", str(output),
-        ], event, stage / "runtime.log", cwd=self.runtime, timeout=None, update=progress)
-        verify_vulkan_residency(details)
-        if f"decoded {width}x{height}x{frames}x3" not in details:
-            raise RuntimeError(f"Wan did not return the requested {frames} frames.")
+        ]
+        details = run_process(cmd, event, stage / "runtime.log", cwd=self.runtime, timeout=None, update=progress)
+        if not spec.get("preset", {}).get("offload_to_cpu"):
+            verify_vulkan_residency(details)
         if not output.is_file():
-            raise RuntimeError("Wan did not create a video.")
+            raise RuntimeError(f"{label} did not create a video.")
         with output.open("rb") as stream:
             if stream.read(4) != b"\x1a\x45\xdf\xa3":
-                raise RuntimeError("Wan did not return a playable WebM file.")
+                raise RuntimeError(f"{label} did not return a playable WebM file.")
+        mp4_output = stage / "video.mp4"
+        if _ffmpeg_executable():
+            log("Encoding MP4…")
+            if _transcode_webm_to_mp4(output, mp4_output, event):
+                output.unlink(missing_ok=True)
+                return mp4_output, time.perf_counter() - started
         return output, time.perf_counter() - started

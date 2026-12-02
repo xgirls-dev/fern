@@ -5,9 +5,10 @@ interface ActivityJob {
   lines: string[];
 }
 
-const MAX_JOBS = 12;
-const MAX_LINES = 120;
-const MAX_LINE_LENGTH = 512;
+const MAX_JOBS = 6;
+const MAX_LINES = 80;
+const MAX_LINE_LENGTH = 256;
+const WRITE_DEBOUNCE_MS = 800;
 
 function recentLines(lines: readonly string[]) {
   return lines.slice(-MAX_LINES).map((line) => line.slice(0, MAX_LINE_LENGTH));
@@ -50,14 +51,47 @@ export function useGenerationActivity(workspace: "image" | "video" | "speech", j
     });
   }, [job, resetRevision]);
 
-  useEffect(() => {
+  const latestHistory = useRef(history);
+  latestHistory.current = history;
+  const dirty = useRef(false);
+  const storageKeyRef = useRef(storageKey);
+  storageKeyRef.current = storageKey;
+  const flushRef = useRef<() => void>(() => {});
+  flushRef.current = () => {
+    if (!dirty.current) return;
+    dirty.current = false;
     try {
-      if (history.length) localStorage.setItem(storageKey, JSON.stringify(history));
-      else localStorage.removeItem(storageKey);
+      if (latestHistory.current.length) {
+        localStorage.setItem(storageKeyRef.current, JSON.stringify(latestHistory.current));
+      } else {
+        localStorage.removeItem(storageKeyRef.current);
+      }
     } catch {
       // The terminal keeps its in-memory scrollback.
     }
+  };
+
+  useEffect(() => {
+    dirty.current = true;
+    const timer = window.setTimeout(() => flushRef.current(), WRITE_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [history, storageKey]);
+
+  useEffect(() => {
+    const flush = () => flushRef.current();
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onHidden);
+      flush();
+    };
+  }, [storageKey]);
 
   return history;
 }

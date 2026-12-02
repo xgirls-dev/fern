@@ -7,7 +7,7 @@ export function isKleinLoraModel(model?: string): model is KleinLoraModel {
 }
 
 export function kleinLoraLabel(model: KleinLoraModel): string {
-  return `Klein ${model === "9b-lora" ? "9B" : "4B"} · LoRA`;
+  return `FLUX.2 Klein ${model === "9b-lora" ? "9B" : "4B"} · LoRA`;
 }
 
 export function supportsImageLoras(model?: string): model is LoraImageModel {
@@ -21,12 +21,12 @@ export function selectedImageLoras(settings: StudioSettings) {
 }
 
 export function maxReferenceImages(model = "9b"): number {
-  if (model === "4b" || model === "9b" || isKleinLoraModel(model)) return 4;
+  if (model === "4b" || model === "9b" || isKleinLoraModel(model) || model === "flux3-klein") return 4;
   return model === "qwen21-turbo" || model.startsWith("custom-gguf-") ? 1 : 0;
 }
 
 export function maxImageBatch(model?: string): number {
-  return fixedImagePreset(model) || model === "flux3-klein" || model === "qwen21-turbo" ? 1 : 4;
+  return fixedImagePreset(model) || model === "qwen21-turbo" ? 1 : 4;
 }
 
 const fixedImagePresets: Record<string, { sizes?: number[]; steps: number; guidance: number; maximumSteps?: number }> = {
@@ -34,6 +34,7 @@ const fixedImagePresets: Record<string, { sizes?: number[]; steps: number; guida
   "sana-sprint": { sizes: [512, 1024], steps: 2, guidance: 4.5 },
   "moss-hades": { sizes: [384, 512], steps: 4, guidance: 1 },
   "kromoss-opd-dmd2": { steps: 8, guidance: 1, maximumSteps: 2_147_483_646 },
+  "flux3-klein": { steps: 16, guidance: 1, maximumSteps: 2_147_483_646 },
   "z-image-turbo": { sizes: [512], steps: 8, guidance: 1 },
 };
 

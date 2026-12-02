@@ -65,7 +65,7 @@ try {
   await expect.poll(async () => (await database(first.threadId))?.messages.at(-1)?.content).toBe(firstAnswer);
   assert(stale);
 
-  await button("Text thread: Saved notebook").click();
+  await button("Chat: Saved notebook").click();
   await failWrites();
   const laterPrompt = "Add the second decision to the notebook.";
   const later = await send(laterPrompt, 2);
@@ -89,11 +89,11 @@ try {
 
   await button(`Actions for text thread ${firstPrompt}`).click();
   await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
-  await button("Delete thread").click();
+  await button("Delete chat").click();
   await expect.poll(() => database(first.threadId)).toBeUndefined();
   await page.evaluate(({ id, stale }) => localStorage.setItem(id, stale), { id, stale });
   await page.reload();
-  await expect(button(`Text thread: ${firstPrompt}`)).toHaveCount(0);
+  await expect(button(`Chat: ${firstPrompt}`)).toHaveCount(0);
   await expect(page.getByText(final, { exact: true })).toHaveCount(1);
   assert.equal(await page.evaluate((key) => localStorage.getItem(key), id), null);
 

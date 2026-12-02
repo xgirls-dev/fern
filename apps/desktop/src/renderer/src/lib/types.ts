@@ -176,6 +176,10 @@ export interface StorageStatus {
 
 export interface StorageMutationResponse {
   storage: StorageStatus;
+  cleanup?: {
+    removedBytes?: number;
+    removedFiles?: number;
+  };
   removed?: {
     cacheBytes: number;
     outputBytes: number;

@@ -5,7 +5,7 @@ import { fixture } from './ui-fixture.mjs';
 const { page, errors, close } = await fixture({ imageCount: 12, threadCount: 100 });
 try {
   await page.setViewportSize({ width: 900, height: 320 });
-  await page.getByRole('button', { name: 'Images', exact: true }).click();
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
   const trigger = page.locator('.thumb-wrap').first().getByRole('button', { name: /^Image actions for / });
   await trigger.click();
   const popup = page.getByRole('menu', { name: 'Image actions', exact: true });
@@ -15,11 +15,11 @@ try {
   await popup.evaluate(element => { element.scrollTop = element.scrollHeight; });
   await page.waitForFunction(element => element.scrollTop > 0, await popup.elementHandle());
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true', 'scrolling inside the menu keeps it open');
-  const gallery = page.locator('.gallery-panel-body');
+  const gallery = page.locator('.library-body');
   await gallery.evaluate(element => { element.scrollTop = 300; });
   await popup.waitFor({ state: 'detached' });
   assert.equal(await gallery.evaluate(element => element.scrollTop), 300, 'closing the menu keeps the gallery at its new scroll position');
-  const filter = page.getByRole('searchbox', { name: 'Filter images', exact: true });
+  const filter = page.getByRole('searchbox', { name: 'Filter library', exact: true });
   await filter.fill('Original image prompt');
   assert.equal(await page.locator('.thumb').count(), 12, 'the filter keeps all matching cards');
   assert.equal(await gallery.evaluate(element => element.scrollTop), 0, 'a new search starts at its first result');
@@ -31,7 +31,7 @@ try {
   }));
   await page.getByRole('button', { name: 'Stable title', exact: true }).click();
   await gallery.waitFor({ state: 'detached' });
-  await page.getByRole('button', { name: 'Images', exact: true }).click();
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
   await gallery.waitFor();
   assert.equal(await gallery.evaluate(element => element.scrollTop), 120, 'reopening Images restores the last position');
   await page.setViewportSize({ width: 1440, height: 900 });

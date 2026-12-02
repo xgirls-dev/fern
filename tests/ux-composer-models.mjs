@@ -77,7 +77,7 @@ try {
  state.installedModels=[{id:'9b',label:'Klein 9B'}];await refreshed();
  await expect(choose()).toHaveCount(1);
  await expect(menu).toBeVisible();
- await expect(menu.getByRole('menuitemradio',{name:/^Klein 4B(?! · LoRA)/})).toBeDisabled();
+ await expect(menu.getByRole('menuitemradio',{name:/^FLUX\.2 Klein 4B(?! · LoRA)/})).toBeDisabled();
  await page.keyboard.press('Escape');
  state.installedModels=[];await refreshed();assert.equal(await choose().count(),1);assert((await choose().innerText()).includes('No models'));await oneRow();await choose().click();await menu.waitFor();assert.equal(await menu.locator('[role="menuitemradio"]:not([aria-disabled="true"])').count(),0);await page.keyboard.press('Escape');
  state.modelReady=false;state.runtime={status:'idle',message:'',logs:[]};await refreshed();

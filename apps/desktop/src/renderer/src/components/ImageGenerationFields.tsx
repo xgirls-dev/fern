@@ -9,7 +9,7 @@ import type { StudioSettings } from "../lib/types";
 import { Select } from "./ui/controls";
 import { NumberInput } from "./ui/NumberField";
 import { Slider } from "./ui/Slider";
-import { TooltipIconButton } from "./ui/Tooltip";
+import { Tooltip, TooltipIconButton } from "./ui/Tooltip";
 
 type Canvas = Pick<StudioSettings, "width" | "height">;
 type Sampling = Pick<StudioSettings, "steps" | "guidance" | "seed" | "seedLocked">;
@@ -38,7 +38,6 @@ export function ImageCanvasFields({
   const widthInput = useRef<HTMLInputElement>(null);
   const focusWidth = useRef(false);
   const fixedSizes = fixedImagePreset(model)?.sizes;
-  const fixedCanvas = model === "flux3-klein";
   const { minimum, maximum, multiple } = imageDimensionLimits(model, modelStatus);
   const validSize = (value: number) => value >= minimum && value <= maximum && value % multiple === 0;
   const presets = fixedSizes
@@ -47,7 +46,7 @@ export function ImageCanvasFields({
       value: `${width}x${height}`, label: `${width} × ${height} · ${ratio}`,
     }));
   const currentSize = `${settings.width}x${settings.height}`;
-  const size = fixedCanvas ? "1024x1024" : (!custom || fixedSizes) && presets.some(({ value }) => value === currentSize) ? currentSize : "custom";
+  const size = (!custom || fixedSizes) && presets.some(({ value }) => value === currentSize) ? currentSize : "custom";
   const resolutionId = `${idPrefix}size-preset`;
   const widthId = `${idPrefix}width`;
   const heightId = `${idPrefix}height`;
@@ -55,7 +54,7 @@ export function ImageCanvasFields({
     <div className="field">
       <label htmlFor={resolutionId}>Resolution</label>
       <Select id={resolutionId} name={resolutionId} value={size} disabled={disabled}
-        options={!fixedSizes && !fixedCanvas ? [...presets, { value: "custom", label: "Custom" }] : presets}
+        options={!fixedSizes ? [...presets, { value: "custom", label: "Custom" }] : presets}
         finalFocus={() => {
           const target = focusWidth.current ? widthInput.current : null;
           focusWidth.current = false;
@@ -74,16 +73,16 @@ export function ImageCanvasFields({
     <div className="dims-row" hidden={Boolean(fixedSizes)}>
       <div className="field">
         <label htmlFor={widthId}>Width</label>
-        <NumberInput ref={widthInput} error={errors?.width} id={widthId} name={widthId} disabled={disabled || fixedCanvas}
+        <NumberInput ref={widthInput} error={errors?.width} id={widthId} name={widthId} disabled={disabled}
           min={minimum} max={maximum} step={multiple} value={settings.width} onChange={(width) => onChange({ width })} />
       </div>
-      <TooltipIconButton disabled={disabled || fixedCanvas} onClick={() => onChange({ width: settings.height, height: settings.width })}
+      <TooltipIconButton disabled={disabled} onClick={() => onChange({ width: settings.height, height: settings.width })}
         tooltip="Swap width and height" aria-label="Swap width and height">
         <Shuffle size={16} aria-hidden="true" />
       </TooltipIconButton>
       <div className="field">
         <label htmlFor={heightId}>Height</label>
-        <NumberInput error={errors?.height} id={heightId} name={heightId} disabled={disabled || fixedCanvas}
+        <NumberInput error={errors?.height} id={heightId} name={heightId} disabled={disabled}
           min={minimum} max={maximum} step={multiple} value={settings.height} onChange={(height) => onChange({ height })} />
       </div>
     </div>
@@ -93,7 +92,7 @@ export function ImageCanvasFields({
 export function ImageSamplingFields({ model, settings, errors, disabled, idPrefix = "", onChange }: Fields<Sampling>) {
   const preset = fixedImagePreset(model);
   const adjustableSteps = Boolean(preset?.maximumSteps);
-  const fixedSampling = Boolean(preset) || model === "flux3-klein" || model === "qwen21-turbo";
+  const fixedSampling = Boolean(preset) || model === "qwen21-turbo";
   const fixedGuidance = fixedSampling || isKleinLoraModel(model);
   const seedId = `${idPrefix}seed`;
   const stepsId = `${idPrefix}steps`;
@@ -127,7 +126,7 @@ export function ImageSamplingFields({ model, settings, errors, disabled, idPrefi
           id={adjustableSteps ? stepsId : undefined} aria-label="Step count" name={`${idPrefix}step-count`} disabled={disabled}
           min={1} max={preset?.maximumSteps ?? 50} value={settings.steps} onChange={(steps) => onChange({ steps })} />
       </div>
-      {adjustableSteps && <small className="field-note">{preset?.steps} steps recommended for the bundled DMD2 adapter.</small>}
+      {adjustableSteps && <small className="field-note">{model === "kromoss-opd-dmd2" ? `${preset?.steps} steps recommended for the bundled DMD2 adapter.` : `${preset?.steps} steps recommended.`}</small>}
     </div>
     <div className="field" hidden={fixedGuidance}>
       <label htmlFor={guidanceId}>Guidance</label>
@@ -151,12 +150,18 @@ export function ImageBatchField({ model, value, disabled, id = "batch-size", onC
   onChange: (value: number) => void;
 }) {
   const maximum = maxImageBatch(model);
-  return <div className="field">
-    <label htmlFor={id}>Images per render</label>
+  const selectControl = (
     <Select id={id} name={id} value={maximum === 1 ? 1 : value} disabled={disabled || maximum === 1}
       onChange={onChange} options={Array.from({ length: maximum }, (_, index) => ({
         value: index + 1, label: index === 0 ? "1 image" : `${index + 1} images`,
       }))} />
-    {maximum === 1 && <small className="field-note">This model generates one image per request.</small>}
+  );
+  return <div className="field">
+    <label htmlFor={id}>Images per render</label>
+    {maximum === 1 ? (
+      <Tooltip content="This model generates one image per request." side="top">
+        <span style={{ display: "block" }}>{selectControl}</span>
+      </Tooltip>
+    ) : selectControl}
   </div>;
 }

@@ -1,6 +1,6 @@
 {
   "name": "@fern/desktop",
-  "version": "0.1.50",
+  "version": "0.1.51",
   "private": true,
   "description": "Fern local-first desktop studio for OpenVINO image, text, and audio models",
   "author": "Fern",
@@ -11,6 +11,7 @@
     "build:browser-test": "vite build --config vite.browser-test.config.mjs --configLoader native",
     "preview:browser-test": "vite preview --config vite.browser-test.config.mjs --configLoader native --host 127.0.0.1 --port 5173 --strictPort",
     "start": "node scripts/start.mjs",
+    "test:unit": "vitest run",
     "test:electron": "npm run build && node e2e/smoke.mjs",
     "test:model": "node e2e/real-model-smoke.mjs",
     "build": "electron-vite build",
@@ -56,12 +57,14 @@
     "electron-builder": "^26.0.12",
     "electron-vite": "^3.1.0",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "vitest": "^3.2.7"
   },
   "build": {
     "appId": "ai.intel-iris.studio",
     "productName": "Fern",
     "compression": "normal",
+    "electronLanguages": ["en-US"],
     "copyright": "Copyright (c) 2026",
     "asar": true,
     "publish": [

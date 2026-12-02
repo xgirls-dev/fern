@@ -33,7 +33,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   webGrounding, onToggleWebGrounding,
   voiceMode, onToggleVoiceMode,
   voiceRecording, voiceTranscribing, onToggleVoice,
-  mode, model, models, responding, sendTooltip, stopping,
+  mode, model, models, responding, searchingWeb, sendTooltip, stopping,
   onAttachDocuments, onAttachImage, onChangeMode, onChangeModel, onClearDraft, onManageModels, onOpenModelPicker, onStop, stopRef,
 }: {
   busy: boolean;
@@ -60,6 +60,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   model: string;
   models: readonly ModelMenuOption[];
   responding: boolean;
+  searchingWeb?: boolean;
   sendTooltip: string;
   stopping: boolean;
   onAttachDocuments: (files: File[]) => void;
@@ -107,11 +108,24 @@ export const TextComposerControls = memo(function TextComposerControls({
             <TooltipIconButton
               aria-label={voiceRecording ? "Stop voice dictation" : "Voice dictation"}
               aria-pressed={Boolean(voiceRecording)}
-              tooltip={voiceTranscribing ? "Transcribing locally…" : voiceRecording ? "Click to stop recording · Ctrl+Shift+M" : "Push-to-talk local voice dictation · Ctrl+Shift+M"}
+              tooltip={voiceTranscribing ? "Transcribing locally…" : voiceRecording ? `Click to stop recording · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M` : `Push-to-talk local voice dictation · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M`}
+              loading={Boolean(voiceTranscribing)}
               disabled={busy || voiceTranscribing}
               onClick={onToggleVoice}
             >
               {voiceRecording ? <StopCircle size={16} weight="fill" aria-hidden="true" /> : <Microphone size={16} aria-hidden="true" />}
+            </TooltipIconButton>
+          ) : null}
+          {onToggleVoiceMode ? (
+            <TooltipIconButton
+              className={voiceMode ? "is-voice-mode-active" : undefined}
+              aria-label={voiceMode ? "Disable read replies aloud" : "Enable read replies aloud"}
+              aria-pressed={Boolean(voiceMode)}
+              tooltip={voiceMode ? "Read replies aloud on · use mic for push-to-talk" : "Voice mode · push-to-talk + read replies aloud"}
+              disabled={busy}
+              onClick={onToggleVoiceMode}
+            >
+              <SpeakerHigh size={16} weight={voiceMode ? "fill" : "regular"} aria-hidden="true" />
             </TooltipIconButton>
           ) : null}
           {(onToggleMcpServer || onToggleWebGrounding) ? (
@@ -150,18 +164,6 @@ export const TextComposerControls = memo(function TextComposerControls({
                       {webGrounding ? <Check size={12} weight="bold" aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
                       <span>Web search</span>
                     </button>
-                    {onToggleVoiceMode ? (
-                      <button
-                        type="button"
-                        className="ui-composer-quick-chip"
-                        aria-pressed={Boolean(voiceMode)}
-                        data-applied={voiceMode || undefined}
-                        onClick={onToggleVoiceMode}
-                      >
-                        {voiceMode ? <Check size={12} weight="bold" aria-hidden="true" /> : <SpeakerHigh size={12} aria-hidden="true" />}
-                        <span>Voice mode</span>
-                      </button>
-                    ) : null}
                   </div>
                 </div>
               ) : null}
@@ -225,7 +227,7 @@ export const TextComposerControls = memo(function TextComposerControls({
           <ComposerActionButton
             buttonRef={responding ? stopRef : undefined}
             mode={responding ? "stop" : "submit"}
-            loading={responding && stopping}
+            loading={responding ? stopping : Boolean(searchingWeb)}
             disabled={responding ? stopping : !canSend}
             onStop={onStop}
             ariaKeyShortcuts={responding ? "Escape" : undefined}

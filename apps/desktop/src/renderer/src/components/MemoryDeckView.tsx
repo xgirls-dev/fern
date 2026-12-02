@@ -41,6 +41,7 @@ const TTL_OPTIONS = [
   { value: 300, label: "5 min" },
   { value: 900, label: "15 min" },
   { value: 1800, label: "30 min" },
+  { value: 3600, label: "60 min" },
 ] as const;
 
 function formatGb(bytes: number | null | undefined): string {
@@ -126,7 +127,7 @@ export function MemoryDeckView({
     }
   };
 
-  const handleEject = async (slotId: DeckSlotId | "all") => {
+  const handleEject = async (slotId: DeckSlotId | "image" | "all") => {
     setBusyAction(`eject:${slotId}`);
     try {
       const snap = await ejectDeckSlot(slotId);
@@ -135,7 +136,9 @@ export function MemoryDeckView({
       notify(
         slotId === "all"
           ? "Ejected all resident models."
-          : `Ejected ${slotId === "slot-a" ? "Slot A" : "Slot B"}.`,
+          : slotId === "image"
+            ? "Unloaded resident image model."
+            : `Ejected ${slotId === "slot-a" ? "Slot A" : "Slot B"}.`,
       );
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), "error");
@@ -158,12 +161,16 @@ export function MemoryDeckView({
   };
 
   const handleTtlChange = async (seconds: number) => {
+    if (busyAction !== null) return;
+    setBusyAction("ttl");
     try {
       const res = await setModelIdleTtl(seconds);
       setDeck((prev) => (prev ? { ...prev, idleTtlSeconds: res.idleTtlSeconds } : prev));
       notify(seconds > 0 ? `Idle auto-unload set to ${Math.round(seconds / 60)} min.` : "Idle auto-unload disabled.");
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -207,9 +214,11 @@ export function MemoryDeckView({
     const total = Math.max(budget?.gpuAvailableBytes || 1, 1);
     const aBytes = budget?.slotABytes || 0;
     const bBytes = budget?.slotBBytes || 0;
+    const imgBytes = deck?.residentImageModel?.estimatedTotalBytes || 0;
     const aPct = Math.min(100, (aBytes / total) * 100);
     const bPct = Math.min(Math.max(0, 100 - aPct), (bBytes / total) * 100);
-    const usedPct = aPct + bPct;
+    const imgPct = Math.min(Math.max(0, 100 - aPct - bPct), (imgBytes / total) * 100);
+    const usedPct = aPct + bPct + imgPct;
 
     let previewBytes = 0;
     let previewPct = 0;
@@ -239,10 +248,10 @@ export function MemoryDeckView({
       previewPct = Math.min(Math.max(0, 100 - usedPct), (previewBytes / total) * 100);
     }
 
-    return { aPct, bPct, previewPct, previewFit, previewLabel };
-  }, [budget, hoveredModel, targetContext, targetDevice]);
+    return { aPct, bPct, imgPct, imgBytes, previewPct, previewFit, previewLabel };
+  }, [budget, deck?.residentImageModel?.estimatedTotalBytes, hoveredModel, targetContext, targetDevice]);
 
-  const anyLoadedOrLoading = Boolean(slots?.some((s) => s.status === "loaded" || s.status === "loading"));
+  const anyLoadedOrLoading = Boolean(slots?.some((s) => s.status === "loaded" || s.status === "loading") || deck?.residentImageModel);
   const canSwap = Boolean(slots && (slotA?.status === "loaded" || slotB?.status === "loaded") && !anySlotLoading);
   const canOpenSplit = Boolean(slotA?.status === "loaded" && slotB?.status === "loaded");
 
@@ -345,9 +354,11 @@ export function MemoryDeckView({
               <Button
                 variant="ghost"
                 className="ui-button--sm"
+                loading={busyAction === `eject:${slotId}`}
+                disabled={busyAction !== null}
                 onClick={() => void handleEject(slotId)}
               >
-                Cancel
+                {busyAction === `eject:${slotId}` ? "Cancelling…" : "Cancel"}
               </Button>
             </div>
           </>
@@ -359,8 +370,14 @@ export function MemoryDeckView({
             </div>
             <div className="deck-slot-controls">
               <span />
-              <Button variant="secondary" className="ui-button--sm" onClick={() => void handleEject(slotId)}>
-                Clear slot
+              <Button
+                variant="secondary"
+                className="ui-button--sm"
+                loading={busyAction === `eject:${slotId}`}
+                disabled={busyAction !== null}
+                onClick={() => void handleEject(slotId)}
+              >
+                {busyAction === `eject:${slotId}` ? "Clearing…" : "Clear slot"}
               </Button>
             </div>
           </>
@@ -396,23 +413,25 @@ export function MemoryDeckView({
       {anyLoadedOrLoading ? (
         <Button
           variant="secondary"
+          loading={busyAction === "eject:all"}
           disabled={busyAction !== null}
           onClick={() => void handleEject("all")}
         >
-          <Eject size={14} weight="fill" aria-hidden="true" />
-          Eject all
+          {busyAction !== "eject:all" ? <Eject size={14} weight="fill" aria-hidden="true" /> : null}
+          {busyAction === "eject:all" ? "Ejecting…" : "Eject all"}
         </Button>
       ) : null}
       <Button
         variant="ghost"
         disabled={loading}
+        aria-busy={loading || undefined}
         aria-label="Refresh GPU telemetry"
         onClick={() => {
           setLoading(true);
           void refresh(true).finally(() => setLoading(false));
         }}
       >
-        <RefreshCw size={14} aria-hidden="true" />
+        <RefreshCw size={14} className={loading ? "spin" : undefined} aria-hidden="true" />
         Refresh
       </Button>
     </div>
@@ -446,8 +465,16 @@ export function MemoryDeckView({
         {loadError && !deck ? (
           <div className="deck-error-banner" role="alert">
             <span>{loadError}</span>
-            <Button variant="secondary" className="ui-button--sm" onClick={() => void refresh(true)}>
-              Retry
+            <Button
+              variant="secondary"
+              className="ui-button--sm"
+              loading={loading}
+              onClick={() => {
+                setLoading(true);
+                void refresh(true).finally(() => setLoading(false));
+              }}
+            >
+              {loading ? "Retrying…" : "Retry"}
             </Button>
           </div>
         ) : null}
@@ -515,6 +542,13 @@ export function MemoryDeckView({
                 title={`Slot B: ${formatGb(budget?.slotBBytes)}`}
               />
             ) : null}
+            {gaugeMetrics.imgPct > 0 ? (
+              <div
+                className="deck-bar-seg deck-bar-seg--img"
+                style={{ width: `${gaugeMetrics.imgPct}%` }}
+                title={`Image GPU: ${formatGb(gaugeMetrics.imgBytes)}`}
+              />
+            ) : null}
             {gaugeMetrics.previewPct > 0 && gaugeMetrics.previewFit ? (
               <div
                 className="deck-bar-seg deck-bar-seg--preview"
@@ -534,6 +568,12 @@ export function MemoryDeckView({
                 <span className="deck-swatch deck-swatch--b" aria-hidden="true" />
                 Slot B: {formatGb(budget?.slotBBytes)}
               </span>
+              {gaugeMetrics.imgBytes > 0 ? (
+                <span className="deck-legend-item">
+                  <span className="deck-swatch deck-swatch--img" aria-hidden="true" />
+                  Image: {formatGb(gaugeMetrics.imgBytes)}
+                </span>
+              ) : null}
               <span className="deck-legend-item">
                 <span className="deck-swatch deck-swatch--free" aria-hidden="true" />
                 Free: {formatGb(budget?.remainingGpuBytes)}
@@ -564,7 +604,10 @@ export function MemoryDeckView({
         {/* Dual-Slot Hardware Rack */}
         <section className="deck-slots-section" aria-label="Active model slots">
           <div className="deck-slots-header">
-            <h3 className="deck-section-title">Active Slots ({budget?.loadedCount ?? 0} / 2)</h3>
+            <h3 className="deck-section-title">
+              Active Slots ({(slotA?.status === "loaded" ? 1 : 0) + (slotB?.status === "loaded" ? 1 : 0)} / 2
+              {deck?.residentImageModel ? " · +1 Image" : ""})
+            </h3>
             <Button
               variant="ghost"
               className="ui-button--sm"
@@ -578,6 +621,40 @@ export function MemoryDeckView({
           <div className="deck-slots-grid">
             {renderSlotCard(slotA, "slot-a")}
             {renderSlotCard(slotB, "slot-b")}
+            {deck?.residentImageModel ? (
+              <article className="deck-slot-card is-loaded" aria-label="Resident Image Model">
+                <div className="deck-slot-top">
+                  <span className="deck-slot-tag">
+                    <span className="deck-status-dot deck-status-dot--live" aria-hidden="true" />
+                    Image GPU Slot
+                  </span>
+                  <span className="ui-mono-badge ui-mono-badge--brand">Loaded</span>
+                </div>
+                <div className="deck-slot-model">
+                  <h4 className="deck-slot-model-name">{deck.residentImageModel.modelName}</h4>
+                  <div className="deck-slot-specs">
+                    <span>{deck.residentImageModel.backend}</span>
+                    <span>·</span>
+                    <span>{deck.residentImageModel.device}</span>
+                    <span>·</span>
+                    <span>{formatGb(deck.residentImageModel.estimatedTotalBytes)}</span>
+                  </div>
+                </div>
+                <div className="deck-slot-controls">
+                  <span className="ui-mono-badge">Image</span>
+                  <Button
+                    variant="secondary"
+                    className="ui-button--sm"
+                    loading={busyAction === "eject:image"}
+                    disabled={busyAction !== null}
+                    onClick={() => void handleEject("image")}
+                  >
+                    {busyAction !== "eject:image" ? <Eject size={14} weight="fill" aria-hidden="true" /> : null}
+                    {busyAction === "eject:image" ? "Ejecting…" : "Eject"}
+                  </Button>
+                </div>
+              </article>
+            ) : null}
           </div>
         </section>
 

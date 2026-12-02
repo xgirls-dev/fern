@@ -27,9 +27,10 @@ try {
     return route.fulfill({ json: { ok: true } });
   });
 
-  await page.getByRole("button", { name: "Video", exact: true }).click();
+  await page.locator(".sidebar-new-menu > button").click();
+  await page.getByRole("menuitem", { name: "Video", exact: true }).click();
   const duration = page.getByRole("combobox", { name: "Duration" });
-  await expect(duration).toHaveText("1.31 s");
+  await expect(duration).toHaveText("1 s");
   await chooseSelectOption(duration, "10 s");
   await expect(duration).toHaveText("10 s");
   await expect(page.getByText(/Longer clips take more time/)).toBeVisible();

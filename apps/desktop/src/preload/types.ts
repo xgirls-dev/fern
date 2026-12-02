@@ -26,6 +26,14 @@ export interface AppUpdateState {
   message?: string;
 }
 
+export interface QuickChatHandoff {
+  draft?: string;
+  prompt?: string;
+  reply?: string;
+  modelId?: string;
+  openModels?: boolean;
+}
+
 export interface StudioApi {
   hasWorkspaceSeed?: boolean;
   platform: NodeJS.Platform;
@@ -73,8 +81,8 @@ export interface StudioApi {
   clearWebCache: () => Promise<void>;
   toggleQuickChat?: () => Promise<void>;
   hideQuickChat?: () => Promise<void>;
-  openQuickChatInMain?: (draft?: string) => Promise<void>;
-  onQuickChatHandoff?: (listener: (draft?: string) => void) => () => void;
+  openQuickChatInMain?: (payload?: string | QuickChatHandoff) => Promise<void>;
+  onQuickChatHandoff?: (listener: (payload?: string | QuickChatHandoff) => void) => () => void;
   getTrayPreference?: () => Promise<boolean>;
   setTrayPreference?: (enabled: boolean) => Promise<boolean>;
   checkForUpdates?: () => Promise<AppUpdateState>;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getApiBaseUrl, resolveAssetUrl } from "../lib/api";
+import { clearTtsReferences, readTtsReference, writeTtsReference } from "../lib/ttsReferenceStorage";
 import { createAudioThread, loadAudioThreads, saveAudioThreads, type AudioOutput, type AudioThread, type AudioThreadWorkspace, type QwenTtsModel } from "../lib/ttsThreads";
 
 export interface TtsModelStatus {
@@ -12,7 +13,7 @@ export interface TtsModelStatus {
   minimumFreeBytes?: number;
   downloadIncludes?: string[];
 }
-interface TtsStatus { startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null }
+interface TtsStatus { startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null; outputs?: string[] }
 interface TtsStatus { id: string | null; threadId: string | null; model: QwenTtsModel | null; status: "idle" | "setting_up" | "running" | "stopping" | "stopped" | "complete" | "failed"; operation: "setup" | "generate" | null; logs: string[]; output: (Omit<AudioOutput, "prompt" | "createdAt"> & { createdAt?: number }) | null; error: string | null; models: TtsModelStatus[]; environmentReady: boolean }
 
 function validateStatus(value: TtsStatus): TtsStatus {
@@ -70,7 +71,22 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [recoveredTake, setRecoveredTake] = useState<{ jobId: string; threadId: string; name: string } | null>(null);
   const [referenceFiles, setReferenceFiles] = useState<Record<string, File>>({});
+  const hydratedRefThreads = useRef<Set<string>>(new Set());
   const activeThread = workspace.threads.find((thread) => thread.id === workspace.activeId) ?? workspace.threads[0];
+
+  useEffect(() => {
+    const id = activeThread?.id;
+    if (!id || hydratedRefThreads.current.has(id)) return;
+    hydratedRefThreads.current.add(id);
+    let cancelled = false;
+    void readTtsReference(id).then((file) => {
+      if (cancelled || !file) return;
+      setReferenceFiles((current) => (current[id] ? current : { ...current, [id]: file }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThread?.id]);
 
   const flushWorkspace = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -161,6 +177,22 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       const pending = pendingJob.current;
       const next = validateStatus(await request<TtsStatus>("/api/tts/status"));
       await reconcileJob(next, pending);
+      if (Array.isArray(next.outputs)) {
+        const existing = new Set(next.outputs);
+        if (next.output?.name) existing.add(next.output.name);
+        const hasMissing = workspaceRef.current.threads.some((t) =>
+          t.outputs.some((o) => !existing.has(o.name)),
+        );
+        if (hasMissing) {
+          commit((current) => ({
+            ...current,
+            threads: current.threads.map((t) => ({
+              ...t,
+              outputs: t.outputs.filter((o) => existing.has(o.name)),
+            })),
+          }));
+        }
+      }
       setStatus(next);
       setStatusLoaded(true);
       setStatusError(null);
@@ -171,9 +203,11 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     }
   }, [reconcileJob]);
 
+  const statusLoadedRef = useRef(statusLoaded);
+  statusLoadedRef.current = statusLoaded;
   useEffect(() => {
     if (!apiReady) return;
-    if (!active && !pendingJob.current && !statusLoaded) return;
+    if (!active && !pendingJob.current && !statusLoadedRef.current) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = Date.now() + 90_000;
@@ -184,12 +218,15 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     };
     void connect();
     return () => { disposed = true; if (timer) clearTimeout(timer); };
-  }, [active, apiReady, refresh, statusLoaded]);
+  }, [active, apiReady, refresh]);
 
   const jobRunning = status.status === "running" || status.status === "setting_up" || status.status === "stopping";
   useEffect(() => {
     if (!jobRunning || busy) return; // waitForJob already polls jobs started in this window.
-    const timer = window.setInterval(() => { void refresh(); }, 1500);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void refresh();
+    }, 1500);
     return () => window.clearInterval(timer);
   }, [busy, jobRunning, refresh]);
 
@@ -251,6 +288,8 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
         : item) }));
     }
     setReferenceFiles((current) => { const next = { ...current }; delete next[id]; return next; });
+    hydratedRefThreads.current.delete(id);
+    void writeTtsReference(id, null);
     commit((current) => {
       let threads = current.threads.filter((thread) => thread.id !== id);
       if (!threads.length) threads = [createAudioThread()];
@@ -266,6 +305,8 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     setRecoveredTake(null);
     try { localStorage.removeItem(PENDING_JOB_KEY); } catch { /* The active workspace is still reset. */ }
     setReferenceFiles({});
+    hydratedRefThreads.current.clear();
+    void clearTtsReferences();
     setError(null);
     const thread = createAudioThread();
     const next = { activeId: thread.id, threads: [thread] };
@@ -275,12 +316,14 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, []);
 
   const setReferenceFile = useCallback((id: string, file: File | null) => {
+    hydratedRefThreads.current.add(id);
     setReferenceFiles((current) => {
       const next = { ...current };
       if (file) next[id] = file;
       else delete next[id];
       return next;
     });
+    void writeTtsReference(id, file);
   }, []);
 
   const waitForJob = useCallback(async (jobId: string, operation: "setup" | "generate") => {

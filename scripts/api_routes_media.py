@@ -34,9 +34,16 @@ def handle_media_get(
         return True
 
     if path == "/api/video/status":
+        from intel_media import VIDEO_IDS
+        models = [
+            {**intel_media.status(mid, "AUTO"), "id": mid}
+            for mid in VIDEO_IDS
+        ]
+        primary = next((m for m in models if m.get("runtimeReady")), models[0])
         handler.send_json(200, {
             "job": video_jobs.snapshot(),
-            "model": intel_media.status(video_id, "AUTO"),
+            "model": primary,
+            "models": models,
             "clips": video_jobs.history() if "job=1" not in parsed.query.split("&") else None,
         })
         return True

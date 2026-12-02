@@ -1,14 +1,18 @@
 import { ComposerModelMenu, type ComposerModel } from "./ComposerModelMenu";
+import { CircleNotchIcon as LoaderCircle } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { DiceFiveIcon as Dices } from "@phosphor-icons/react/dist/csr/DiceFive";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
+import { MagicWandIcon as MagicWand } from "@phosphor-icons/react/dist/csr/MagicWand";
 import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { ArrowLeftIcon as ArrowLeft } from "@phosphor-icons/react/dist/csr/ArrowLeft";
 import { ArrowRightIcon as ArrowRight } from "@phosphor-icons/react/dist/csr/ArrowRight";
 import { useEffect, useRef, useState } from "react";
+import { enhanceImagePrompt } from "../lib/api";
 import { normalizeQwenDimension } from "../lib/imageDimensions";
 import { fixedImagePreset, isKleinLoraModel, maxReferenceImages } from "../lib/imageModels";
 import { isComposingKey } from "../lib/keyboard";
+import { notify } from "../lib/notifications";
 import { readReference, type ReferenceAttachment } from "../lib/reference";
 import type { StudioSettings } from "../lib/types";
 import {
@@ -62,6 +66,7 @@ interface PromptComposerProps {
   onReferenceBusy: (busy: boolean) => void;
   settings: StudioSettings;
   installedModels?: ComposerModel[];
+  hasTextModel?: boolean;
   referenceImages: ReferenceAttachment[];
   running: boolean;
   busyElsewhere: boolean;
@@ -79,6 +84,7 @@ export function PromptComposer({
   onReferenceBusy,
   settings,
   installedModels,
+  hasTextModel = false,
   referenceImages,
   running,
   busyElsewhere,
@@ -106,8 +112,31 @@ export function PromptComposer({
   const referencesInvalid = referenceImages.length > maxReferences;
   useEffect(() => setSeedDraft(String(settings.seed)), [settings.seed]);
   const [loadingReference, setLoadingReference] = useState(false);
+  const [enhancing, setEnhancing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [referenceError, setReferenceError] = useState("");
+
+  const handleEnhancePrompt = async () => {
+    const trimmed = settings.prompt.trim();
+    if (!trimmed || enhancing || running || submitting) return;
+    if (!hasTextModel) {
+      notify("Download a text model in Models to use Enhance prompt.", "error");
+      return;
+    }
+    setEnhancing(true);
+    try {
+      const result = await enhanceImagePrompt(trimmed);
+      if (result.prompt && result.prompt !== trimmed) {
+        onSettingsChange({ prompt: result.prompt });
+        notify(result.source === "llm" ? "Prompt enhanced with local model." : "Prompt enhanced.");
+        promptInput.current?.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not enhance prompt.", "error");
+    } finally {
+      setEnhancing(false);
+    }
+  };
 
   const canSubmit =
     ready &&
@@ -330,6 +359,25 @@ export function PromptComposer({
                 </Popover>
                 {settings.seedLocked ? <span className="ui-composer-tool-dot" aria-hidden="true" /> : null}
               </div>
+              <TooltipIconButton
+                className="composer-tool"
+                tooltip={
+                  !hasTextModel
+                    ? "Download a text model in Models to enhance prompts"
+                    : enhancing
+                      ? "Enhancing prompt…"
+                      : "Enhance prompt"
+                }
+                aria-label="Enhance prompt"
+                disabled={!hasTextModel || enhancing || running || submitting || !settings.prompt.trim()}
+                onClick={() => void handleEnhancePrompt()}
+              >
+                {enhancing ? (
+                  <LoaderCircle className="spinner" size={16} aria-hidden="true" />
+                ) : (
+                  <MagicWand size={16} aria-hidden="true" />
+                )}
+              </TooltipIconButton>
               <ComposerQuickMenu
                 label="Prompt modifiers"
                 title="Prompt craft"
@@ -378,8 +426,8 @@ export function PromptComposer({
                     return;
                   }
                   const isCustom = model.startsWith("custom-");
-                  const isSpecial = model === "qwen21-turbo" || model === "flux3-klein" || model === "tame-pony-v25-sdxl" || model === "tame-pony-v25-sdxl-int8" || isCustom || Boolean(fixedImagePreset(model));
-                  const currentIsSpecial = settings.model === "qwen21-turbo" || settings.model === "flux3-klein" || settings.model === "tame-pony-v25-sdxl" || settings.model === "tame-pony-v25-sdxl-int8" || settings.model?.startsWith("custom-") || Boolean(fixedImagePreset(settings.model));
+                  const isSpecial = model === "qwen21-turbo" || model === "tame-pony-v25-sdxl" || model === "tame-pony-v25-sdxl-int8" || isCustom || Boolean(fixedImagePreset(model));
+                  const currentIsSpecial = settings.model === "qwen21-turbo" || settings.model === "tame-pony-v25-sdxl" || settings.model === "tame-pony-v25-sdxl-int8" || settings.model?.startsWith("custom-") || Boolean(fixedImagePreset(settings.model));
                   if (isSpecial) {
                     if (!currentIsSpecial && preSpecialSettings.current === null) {
                       preSpecialSettings.current = {
@@ -398,16 +446,6 @@ export function PromptComposer({
                         height: normalizeQwenDimension(settings.height),
                         steps: 8,
                         guidance: 1,
-                        batchSize: 1,
-                        device: "AUTO",
-                      });
-                    } else if (model === "flux3-klein") {
-                      onSettingsChange({
-                        model,
-                        width: 1024,
-                        height: 1024,
-                        steps: 16,
-                        guidance: 0,
                         batchSize: 1,
                         device: "AUTO",
                       });

@@ -24,7 +24,7 @@ async function newChat(previousId) {
   await page.locator(".sidebar-new-button").click();
   await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
   const selected = page.locator(`button[aria-current="page"][data-thread-id]:not([data-thread-id=${JSON.stringify(previousId)}])`);
-  await expect(selected).toHaveAccessibleName("Text thread: New text thread");
+  await expect(selected).toHaveAccessibleName("Chat: New text thread");
   await expect(composer).toHaveValue("");
   return selected.getAttribute("data-thread-id");
 }
@@ -51,10 +51,8 @@ try {
   await composer.fill(editedDraft);
   await expect.poll(async () => (await savedChat(secondId))?.draft).toBe(editedDraft);
   await button("Chat settings").click();
-  await expect(output).toHaveValue("512");
-  await output.click();
-  await expect(output).toBeFocused();
-  await output.press("ArrowUp");
+  await expect(output).toHaveValue("");
+  await output.fill("513");
   await expect(output).toHaveValue("513");
   await expect.poll(async () => (await savedChat(secondId))?.maxNewTokens).toBe(513);
   const beforeReload = catalogRequests;

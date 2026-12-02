@@ -32,7 +32,7 @@ const setPosition = async (field, start, end, top) => {
   return capture(field);
 };
 const height = (field) => field.evaluate((element) => element.getBoundingClientRect().height);
-const open = (name) => button(`Text thread: ${name}`).click();
+const open = (name) => button(`Chat: ${name}`).click();
 
 try {
   await expect(composer).toHaveValue(multiline);
@@ -45,7 +45,7 @@ try {
   assert(first.top > 0);
 
   await composer.evaluate((element) => {
-    const target = document.querySelector('button[aria-label="Text thread: Scratch chat"]');
+    const target = document.querySelector('button[aria-label="Chat: Scratch chat"]');
     const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
     window.leavingDraftReads = 0;
     target.addEventListener("click", () => {
@@ -73,6 +73,7 @@ try {
   await button("Settings").click();
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await expect(composer).toHaveCount(0);
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
   await open("Notebook");
   await expect(composer).toHaveValue(notebookText);
   await expect.poll(() => capture(composer)).toEqual(first);

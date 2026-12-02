@@ -46,8 +46,7 @@ try {
       recommendedModels: state.textStatus.recommendedModels,
     } });
   });
-  await button("Settings").click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Text", exact: true }).click();
   await expect(library.getByText("Downloaded by Fern", { exact: false })).toBeVisible();
   await expect(library.getByText("Linked files", { exact: false })).toBeVisible();
@@ -85,7 +84,7 @@ try {
   ]);
 
   await button("Expand sidebar").click();
-  await button("Text thread: Reading group").click();
+  await button("Chat: Reading group").click();
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(draft);
   await expect(page.getByText("Here is the saved reply.", { exact: true })).toBeVisible();
   await expect(page.locator(".text-model-readiness")).toContainText("This chat’s model is unavailable.");

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import type { TextJob } from "./textThreads";
 
 export interface LiveStreamingSlice {
@@ -10,6 +10,7 @@ export interface LiveStreamingSlice {
   updatedAt: number;
 }
 
+const MAX_CACHED_SNAPSHOTS = 32;
 const snapshots = new Map<string, LiveStreamingSlice>();
 const listeners = new Map<string, Set<() => void>>();
 const pendingNotify = new Set<string>();
@@ -30,6 +31,16 @@ function scheduleNotify(jobId: string) {
   pendingNotify.add(jobId);
   if (scheduledFrame === null && typeof window !== "undefined") {
     scheduledFrame = window.requestAnimationFrame(flushNotifications);
+  }
+}
+
+function pruneSnapshots() {
+  if (snapshots.size <= MAX_CACHED_SNAPSHOTS) return;
+  for (const id of snapshots.keys()) {
+    if (snapshots.size <= MAX_CACHED_SNAPSHOTS) break;
+    if (!listeners.has(id)) {
+      snapshots.delete(id);
+    }
   }
 }
 
@@ -63,6 +74,7 @@ export function publishStreamingJob(job: TextJob): void {
     tokensPerSecond,
     updatedAt: now,
   });
+  pruneSnapshots();
   scheduleNotify(job.id);
 }
 
@@ -88,11 +100,17 @@ function subscribe(jobId: string | undefined, callback: () => void): () => void 
   };
 }
 
+const getServerSnapshot = (): LiveStreamingSlice | undefined => undefined;
+
 export function useStreamingJob(jobId: string | undefined, enabled: boolean): LiveStreamingSlice | undefined {
   const activeId = enabled ? jobId : undefined;
-  return useSyncExternalStore(
-    (onStoreChange) => subscribe(activeId, onStoreChange),
-    () => (activeId ? snapshots.get(activeId) : undefined),
-    () => undefined,
+  const subscribeToJob = useCallback(
+    (onStoreChange: () => void) => subscribe(activeId, onStoreChange),
+    [activeId],
   );
+  const getSnapshot = useCallback(
+    () => (activeId ? snapshots.get(activeId) : undefined),
+    [activeId],
+  );
+  return useSyncExternalStore(subscribeToJob, getSnapshot, getServerSnapshot);
 }

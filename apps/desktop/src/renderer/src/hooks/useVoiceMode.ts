@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 function stripMarkdownForSpeech(raw: string): string {
   return raw
@@ -74,5 +74,8 @@ export function useVoiceMode() {
     [enabled],
   );
 
-  return { enabled, speaking, toggle, setEnabled, markSpoken, stopSpeaking, speakReply };
+  return useMemo(
+    () => ({ enabled, speaking, toggle, setEnabled, markSpoken, stopSpeaking, speakReply }),
+    [enabled, markSpoken, speakReply, speaking, stopSpeaking, toggle],
+  );
 }

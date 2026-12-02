@@ -1,3 +1,4 @@
+@layer workspaces {
 .developer-body {
   display: flex;
   flex-direction: column;
@@ -455,11 +456,4 @@
     grid-template-columns: 1fr;
   }
 }
-
-.sidebar-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--brand);
-  margin-left: auto;
 }

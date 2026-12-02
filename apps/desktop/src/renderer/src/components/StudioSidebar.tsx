@@ -1,4 +1,5 @@
 import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
+import { CubeIcon as Cube } from "@phosphor-icons/react/dist/csr/Cube";
 import { trashName } from "../lib/trash";
 import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
 import { ImagesIcon as Images } from "@phosphor-icons/react/dist/csr/Images";
@@ -124,9 +125,9 @@ interface StudioSidebarProps {
   submitting: boolean;
   collapsed: boolean;
   onOpenVideo: () => void;
-  activeSection: "create" | "tts" | "text" | "video" | "library" | "settings";
+  onOpenModels: () => void;
+  activeSection: "create" | "tts" | "text" | "video" | "library" | "models" | "settings";
   onOpenLibrary: () => void;
-  openingImages: boolean;
   onOpenSettings: () => void;
   developerServerRunning?: boolean;
 }
@@ -168,7 +169,7 @@ export const StudioSidebar = memo(function StudioSidebar({
   collapsed,
   activeSection,
   onOpenLibrary,
-  openingImages,
+  onOpenModels,
   onOpenSettings,
   developerServerRunning,
   onOpenVideo,
@@ -289,7 +290,7 @@ export const StudioSidebar = memo(function StudioSidebar({
         </svg>
         <div className="sidebar-brand-copy">
           <strong translate="no">Fern</strong>
-            <span>Your local AI studio</span>
+          <span>Your local AI studio</span>
         </div>
         <TooltipIconButton
           className="sidebar-search-button"
@@ -302,7 +303,7 @@ export const StudioSidebar = memo(function StudioSidebar({
       </div>
 
       <div className="sidebar-new-menu">
-        <Dropdown label="New thread type" className="sidebar-new-options" triggerTooltip="New thread"
+        <Dropdown label="Create type" className="sidebar-new-options" triggerTooltip="Create"
           onOpenChange={(open) => { if (open) onExpandForNew?.(); }}
           onOpenChangeComplete={(open) => {
             if (open || !pendingCreation.current) return;
@@ -311,14 +312,15 @@ export const StudioSidebar = memo(function StudioSidebar({
             // Let the menu return focus before the new workspace focuses its composer.
             requestAnimationFrame(() => navigate(create));
           }}
-          trigger={<Button ref={newThreadButton} variant="ghost" className="sidebar-new-button" aria-label="New thread">
-            <Plus size={16} aria-hidden="true" /><span>New thread</span>
+          trigger={<Button ref={newThreadButton} variant="ghost" className="sidebar-new-button" aria-label="Create">
+            <Plus size={16} aria-hidden="true" /><span>Create</span>
             <ChevronDown size={14} className="sidebar-new-chevron" aria-hidden="true" />
           </Button>}
         >
           {[
-            { label: shortcuts.image.label, Icon: Images, create: onNewThread },
             { label: shortcuts.chat.label, Icon: MessageSquare, create: onNewTextThread },
+            { label: shortcuts.image.label, Icon: Images, create: onNewThread },
+            { label: shortcuts.video.label, Icon: Clapperboard, create: onOpenVideo },
             { label: shortcuts.speech.label, Icon: AudioLines, create: onNewAudioThread },
           ].map(({ label, Icon, create }) => <DropdownItem key={label} onClick={() => { pendingCreation.current = create; }}>
             <Icon size={16} aria-hidden="true" /><span>{label}</span>
@@ -332,308 +334,315 @@ export const StudioSidebar = memo(function StudioSidebar({
 
       <div className="sidebar-new-divider" />
       <nav className="sidebar-nav" aria-label="Studio">
-        <Tooltip content={`Images · ${shortcutLabel(shortcuts.images)}`} side="right"><NavigationButton
+        <Tooltip content="Models · G then M" side="right"><NavigationButton
+          className="sidebar-nav-button"
+          selected={activeSection === "models"}
+          onPointerEnter={() => prefetchRoute("models")}
+          onFocus={() => prefetchRoute("models")}
+          onClick={() => navigate(onOpenModels)}
+          aria-label="Models"
+        >
+          <Cube size={16} weight={activeSection === "models" ? "fill" : "regular"} aria-hidden="true" />
+          <span>Models</span>
+        </NavigationButton></Tooltip>
+        <Tooltip content={`Library · ${shortcutLabel(shortcuts.images)}`} side="right"><NavigationButton
           className="sidebar-nav-button"
           selected={activeSection === "library"}
           onClick={() => navigate(onOpenLibrary)}
-          aria-label="Images"
-          aria-busy={openingImages || undefined}
+          aria-label="Library"
         >
-      <Images size={16} weight={activeSection === "library" ? "fill" : "regular"} aria-hidden="true" /><span>Images</span>
+          <Images size={16} weight={activeSection === "library" ? "fill" : "regular"} aria-hidden="true" />
+          <span>Library</span>
         </NavigationButton></Tooltip>
-        <Tooltip content="Create and play videos" side="right"><NavigationButton className="sidebar-nav-button" selected={activeSection === "video"}
-          onPointerEnter={() => prefetchRoute("video")}
-          onFocus={() => prefetchRoute("video")}
-          onClick={() => navigate(onOpenVideo)} aria-label="Video">
-          <Clapperboard size={16} weight={activeSection === "video" ? "fill" : "regular"} aria-hidden="true" /><span>Video</span>
-        </NavigationButton></Tooltip>
+
       </nav>
 
       {!collapsed && <div className="sidebar-scroll-area" role="group" aria-label="Threads">
-      {filtered.length > 0 && <section className="sidebar-threads" aria-label="Image threads">
-        <div className="sidebar-threads-heading">Image threads</div>
-        {filtered.slice(0, limit).map((thread) => (
-          <div
-            className={`sidebar-thread-row${activeSection === "create" && thread.id === activeThreadId ? " is-active" : ""}`}
-            key={thread.id}
-          >
-            {renamingId === thread.id ? (
-              <Input
-                className="thread-name-input"
-                aria-label="Thread name"
-                autoFocus
-                maxLength={80}
-                value={threadName}
-                onChange={(event) => setThreadName(event.target.value)}
-                onFocus={(event) => event.target.select()}
-                onBlur={() => {
-                  if (!cancelRename.current)
-                    onRenameThread(thread.id, threadName);
-                  setRenamingId(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    cancelRename.current = true;
-                    onRenameThread(thread.id, threadName);
-                    setRenamingId(null);
-                    focusThread(thread.id);
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    cancelRename.current = true;
-                    setRenamingId(null);
-                    focusThread(thread.id);
-                  }
-                }}
-              />
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="sidebar-thread-button"
-                  data-thread-id={thread.id}
-                  aria-label={thread.title}
-                  aria-description={
-                    runningThreadId === thread.id ? "Rendering" : undefined
-                  }
-                  onClick={() => {
-                    setDeletingId(null);
-                    navigate(() => onSelectThread(thread.id));
+        {(visibleTextThreads.length > 0 || chatFolders.length > 0) && <section className="sidebar-threads sidebar-text-threads" aria-label="Chats">
+          <div className="sidebar-threads-heading sidebar-chat-heading" {...dropHandlers()}>
+            <span>Chats</span>
+            <TooltipIconButton className="sidebar-chat-add-folder" aria-label="New chat folder" tooltip="New chat folder"
+              onClick={() => setFolderDialog({ type: "create" })}><FolderPlus size={14} aria-hidden="true" /></TooltipIconButton>
+          </div>
+          {displayedChatRows.map((row) => {
+            const style = row.depth > 0 ? { marginInlineStart: Math.min(row.depth, 7) * 12 } : undefined;
+            if (row.kind === "folder") {
+              const folder = row.item;
+              const FolderIcon = folder.collapsed ? Folder : FolderOpen;
+              const movable = folder.parentId || chatFolders.some((target) =>
+                target.id !== folder.id && canMoveChatFolder(folderIndex, folder.id, target.id));
+              return <div className="sidebar-thread-row sidebar-chat-folder" key={folder.id} style={style} {...dropHandlers(folder.id)}>
+                <button type="button" className="sidebar-thread-button" title={chatFolderPath(folderIndex, folder.id)}
+                  aria-expanded={!folder.collapsed}
+                  draggable onDragStart={(event) => startDrag(event, { type: "move-folder", id: folder.id, parentId: folder.parentId })}
+                  onDragEnd={stopDrag} onClick={() => onOrganizeChats({ type: "toggle", id: folder.id })}>
+                  <ChevronRight size={14} className="ui-caret" data-open={!folder.collapsed || undefined} aria-hidden="true" /><FolderIcon size={14} aria-hidden="true" /><span>{folder.name}</span>
+                </button>
+                <ThreadActions kind="folder" title={folder.name}
+                  onNewChat={() => navigate(() => onNewTextThread(folder.id))}
+                  onNewFolder={() => setFolderDialog({ type: "create", parentId: folder.id })}
+                  onProjectSettings={() => {
+                    const win = window as unknown as { __fernPendingProjectSettingsFolderId?: string | null };
+                    win.__fernPendingProjectSettingsFolderId = folder.id;
+                    if (activeSection !== "text") {
+                      navigate(() => onSelectTextThread(activeTextThreadId));
+                    }
+                    window.dispatchEvent(
+                      new CustomEvent("fern-open-project-settings", { detail: { folderId: folder.id } }),
+                    );
                   }}
-                  aria-current={
-                    activeSection === "create" && thread.id === activeThreadId
-                      ? "page"
-                      : undefined
-                  }
-                  title={thread.title}
-                >
-                  <Images size={14} aria-hidden="true" />
-                  <span>{thread.title}</span>
-                  {runningThreadId === thread.id ? (
-                    <span
-                      className="thread-running-dot"
-                      aria-label="Rendering"
-                    />
-                  ) : null}
+                  onRename={() => setFolderDialog({ type: "rename", id: folder.id, name: folder.name })}
+                  onMove={movable ? () => setFolderDialog({ type: "move-folder", id: folder.id, name: folder.name, parentId: folder.parentId }) : undefined}
+                  onDelete={() => setFolderDialog({ type: "delete", id: folder.id, name: folder.name })} />
+              </div>;
+            }
+            const thread = row.item;
+            return <div className={`sidebar-thread-row${row.depth ? " sidebar-chat-nested" : ""}${activeSection === "text" && thread.id === activeTextThreadId ? " is-active" : ""}`} key={thread.id} style={style}>
+              {renamingId === thread.id ? <Input className="thread-name-input" aria-label="Chat name" autoFocus maxLength={80} value={threadName} onChange={(event) => setThreadName(event.target.value)} onFocus={(event) => event.target.select()} onBlur={() => { if (!cancelRename.current) onRenameTextThread(thread.id, threadName); setRenamingId(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); cancelRename.current = true; onRenameTextThread(thread.id, threadName); setRenamingId(null); focusThread(thread.id); } if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename.current = true; setRenamingId(null); focusThread(thread.id); } }} /> : <>
+                <button type="button" className="sidebar-thread-button" data-thread-id={thread.id} title={thread.title} aria-label={`Chat: ${thread.title}${thread.archived ? " (archived)" : ""}`} aria-current={activeSection === "text" && thread.id === activeTextThreadId ? "page" : undefined} aria-description={runningTextThreadId === thread.id ? "Chat response running" : undefined}
+                  draggable
+                  onDragStart={(event) => startDrag(event, { type: "move-chat", id: thread.id, parentId: thread.folderId })}
+                  onDragEnd={stopDrag} onClick={() => navigate(() => onSelectTextThread(thread.id))}>
+                  <MessageSquare size={14} aria-hidden="true" /><span>{thread.title}</span>{runningTextThreadId === thread.id ? <span className="thread-running-dot" aria-label="Chat response running" /> : null}
                 </button>
                 <ThreadActions
-                  kind="image"
+                  kind="text"
                   title={thread.title}
                   archived={thread.archived === true}
-                  archiveDisabled={
-                    deletingBusy || submitting || runningThreadId === thread.id
-                  }
                   deleteDisabled={
-                    deletingBusy || submitting || runningThreadId === thread.id
+                    textDeletingBusy || runningTextThreadId === thread.id
                   }
                   onRename={() => {
                     cancelRename.current = false;
-                    setDeletingId(null);
                     setThreadName(thread.title);
                     setRenamingId(thread.id);
                   }}
-                  onArchive={() => onArchiveThread(thread.id)}
-                  onDelete={() =>
-                    setDeletingId(deletingId === thread.id ? null : thread.id)
-                  }
+                  onArchive={() => onArchiveTextThread(thread.id)}
+                  onMove={chatFolders.length ? () => setFolderDialog({ type: "move-chat", id: thread.id, name: thread.title, parentId: thread.folderId }) : undefined}
+                  onDuplicate={() => navigate(() => onDuplicateTextThread(thread.id))}
+                  onExport={thread.hasTranscript ? (destination) => onExportTextThread(thread.id, destination) : undefined}
+                  onDelete={() => {
+                    setTextDeleteError(null);
+                    setTextDeleteId(textDeleteId === thread.id ? null : thread.id);
+                  }}
                 />
-                {deletingId === thread.id ? (
-                  <div
-                    className="thread-delete-confirm"
-                    role="group"
-                    aria-label={`Confirm deletion of ${thread.title}`}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setDeletingId(null);
-                        focusThread(thread.id);
-                      }
+                {textDeleteId === thread.id ? <div className="thread-delete-confirm" role="group" aria-label={`Confirm deletion of chat ${thread.title}`} onKeyDown={(event) => { if (event.key === "Escape" && !textDeletingBusy) { event.preventDefault(); event.stopPropagation(); setTextDeleteId(null); setTextDeleteError(null); focusThread(thread.id); } }}><p>Delete this chat?</p><small>The conversation and its settings will be removed.</small>{textDeleteError && <small role="alert">{textDeleteError}</small>}<div><Button variant="secondary" autoFocus disabled={textDeletingBusy} onClick={() => { setTextDeleteId(null); setTextDeleteError(null); focusThread(thread.id); }}>Cancel</Button><Button variant="danger" loading={textDeletingBusy} disabled={textDeletingBusy || runningTextThreadId === thread.id} onClick={async () => { setTextDeletingBusy(true); setTextDeleteError(null); try { await onDeleteTextThread(thread.id); setTextDeleteId(null); focusThread(); } catch (cause) { setTextDeleteError(cause instanceof Error ? cause.message : "Could not delete this chat."); } finally { setTextDeletingBusy(false); } }}>{textDeletingBusy ? "Deleting…" : "Delete chat"}</Button></div></div> : null}
+              </>}
+            </div>;
+          })}
+          {showMoreChats ? <Button variant="ghost" className="text-action" onClick={() => setTextLimit((value) => value + 60)}>Show more chats</Button> : null}
+        </section>}
+
+        {filtered.length > 0 && <section className="sidebar-threads" aria-label="Image threads">
+          <div className="sidebar-threads-heading">Image threads</div>
+          {filtered.slice(0, limit).map((thread) => (
+            <div
+              className={`sidebar-thread-row${activeSection === "create" && thread.id === activeThreadId ? " is-active" : ""}`}
+              key={thread.id}
+            >
+              {renamingId === thread.id ? (
+                <Input
+                  className="thread-name-input"
+                  aria-label="Thread name"
+                  autoFocus
+                  maxLength={80}
+                  value={threadName}
+                  onChange={(event) => setThreadName(event.target.value)}
+                  onFocus={(event) => event.target.select()}
+                  onBlur={() => {
+                    if (!cancelRename.current)
+                      onRenameThread(thread.id, threadName);
+                    setRenamingId(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      cancelRename.current = true;
+                      onRenameThread(thread.id, threadName);
+                      setRenamingId(null);
+                      focusThread(thread.id);
+                    }
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelRename.current = true;
+                      setRenamingId(null);
+                      focusThread(thread.id);
+                    }
+                  }}
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="sidebar-thread-button"
+                    data-thread-id={thread.id}
+                    aria-label={thread.title}
+                    aria-description={
+                      runningThreadId === thread.id ? "Rendering" : undefined
+                    }
+                    onClick={() => {
+                      setDeletingId(null);
+                      navigate(() => onSelectThread(thread.id));
                     }}
+                    aria-current={
+                      activeSection === "create" && thread.id === activeThreadId
+                        ? "page"
+                        : undefined
+                    }
+                    title={thread.title}
                   >
-                    <p>Delete this thread?</p>
-                    <small>
-                      Its generated images, prompts, settings, and references
-                      will be permanently deleted. Images owned by other threads
-                      stay in Library.
-                    </small>
-                    <div>
-                      <Button
-                        variant="secondary"
-                        autoFocus
-                        onClick={() => {
+                    <Images size={14} aria-hidden="true" />
+                    <span>{thread.title}</span>
+                    {runningThreadId === thread.id ? (
+                      <span
+                        className="thread-running-dot"
+                        aria-label="Rendering"
+                      />
+                    ) : null}
+                  </button>
+                  <ThreadActions
+                    kind="image"
+                    title={thread.title}
+                    archived={thread.archived === true}
+                    archiveDisabled={
+                      deletingBusy || submitting || runningThreadId === thread.id
+                    }
+                    deleteDisabled={
+                      deletingBusy || submitting || runningThreadId === thread.id
+                    }
+                    onRename={() => {
+                      cancelRename.current = false;
+                      setDeletingId(null);
+                      setThreadName(thread.title);
+                      setRenamingId(thread.id);
+                    }}
+                    onArchive={() => onArchiveThread(thread.id)}
+                    onDelete={() =>
+                      setDeletingId(deletingId === thread.id ? null : thread.id)
+                    }
+                  />
+                  {deletingId === thread.id ? (
+                    <div
+                      className="thread-delete-confirm"
+                      role="group"
+                      aria-label={`Confirm deletion of ${thread.title}`}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
                           setDeletingId(null);
                           focusThread(thread.id);
-                        }}
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        variant="danger"
-                        disabled={
-                          deletingBusy ||
-                          submitting ||
-                          runningThreadId === thread.id
                         }
-                        onClick={async () => {
-                          if (deletingBusy) return;
-                          setDeletingBusy(true);
-                          try {
-                            if (await onDeleteThread(thread.id)) {
-                              setDeletingId(null);
-                              focusThread();
-                            }
-                          } finally {
-                            setDeletingBusy(false);
+                      }}
+                    >
+                      <p>Delete this thread?</p>
+                      <small>
+                        Its generated images, prompts, settings, and references
+                        will be permanently deleted. Images owned by other threads
+                        stay in Library.
+                      </small>
+                      <div>
+                        <Button
+                          variant="secondary"
+                          autoFocus
+                          onClick={() => {
+                            setDeletingId(null);
+                            focusThread(thread.id);
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          variant="danger"
+                          loading={deletingBusy}
+                          disabled={
+                            deletingBusy ||
+                            submitting ||
+                            runningThreadId === thread.id
                           }
-                        }}
-                      >
-                        {deletingBusy ? "Deleting…" : "Delete thread"}
-                      </Button>
+                          onClick={async () => {
+                            if (deletingBusy) return;
+                            setDeletingBusy(true);
+                            try {
+                              if (await onDeleteThread(thread.id)) {
+                                setDeletingId(null);
+                                focusThread();
+                              }
+                            } finally {
+                              setDeletingBusy(false);
+                            }
+                          }}
+                        >
+                          {deletingBusy ? "Deleting…" : "Delete thread"}
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </div>
-        ))}
-        {filtered.length > limit ? (
-          <Button
-            variant="ghost"
-            className="text-action"
-            onClick={() => setLimit((value) => value + 60)}
-          >
-            Show more threads
-          </Button>
-        ) : null}
-      </section>}
+                  ) : null}
+                </>
+              )}
+            </div>
+          ))}
+          {filtered.length > limit ? (
+            <Button
+              variant="ghost"
+              className="text-action"
+              onClick={() => setLimit((value) => value + 60)}
+            >
+              Show more threads
+            </Button>
+          ) : null}
+        </section>}
 
-      {(visibleTextThreads.length > 0 || chatFolders.length > 0) && <section className="sidebar-threads sidebar-text-threads" aria-label="Text threads">
-        <div className="sidebar-threads-heading sidebar-chat-heading" {...dropHandlers()}>
-          <span>Chats</span>
-          <TooltipIconButton className="sidebar-chat-add-folder" aria-label="New chat folder" tooltip="New chat folder"
-            onClick={() => setFolderDialog({ type: "create" })}><FolderPlus size={14} aria-hidden="true" /></TooltipIconButton>
-        </div>
-        {displayedChatRows.map((row) => {
-          const style = row.depth > 0 ? { marginInlineStart: Math.min(row.depth, 7) * 12 } : undefined;
-          if (row.kind === "folder") {
-            const folder = row.item;
-            const FolderIcon = folder.collapsed ? Folder : FolderOpen;
-            const movable = folder.parentId || chatFolders.some((target) =>
-              target.id !== folder.id && canMoveChatFolder(folderIndex, folder.id, target.id));
-            return <div className="sidebar-thread-row sidebar-chat-folder" key={folder.id} style={style} {...dropHandlers(folder.id)}>
-              <button type="button" className="sidebar-thread-button" title={chatFolderPath(folderIndex, folder.id)}
-                aria-expanded={!folder.collapsed}
-                draggable onDragStart={(event) => startDrag(event, { type: "move-folder", id: folder.id, parentId: folder.parentId })}
-                onDragEnd={stopDrag} onClick={() => onOrganizeChats({ type: "toggle", id: folder.id })}>
-                <ChevronRight size={14} className="ui-caret" data-open={!folder.collapsed || undefined} aria-hidden="true" /><FolderIcon size={14} aria-hidden="true" /><span>{folder.name}</span>
-              </button>
-              <ThreadActions kind="folder" title={folder.name}
-                onNewChat={() => navigate(() => onNewTextThread(folder.id))}
-                onNewFolder={() => setFolderDialog({ type: "create", parentId: folder.id })}
-                onProjectSettings={() => {
-                  const win = window as unknown as { __fernPendingProjectSettingsFolderId?: string | null };
-                  win.__fernPendingProjectSettingsFolderId = folder.id;
-                  if (activeSection !== "text") {
-                    navigate(() => onSelectTextThread(activeTextThreadId));
-                  }
-                  window.dispatchEvent(
-                    new CustomEvent("fern-open-project-settings", { detail: { folderId: folder.id } }),
-                  );
-                }}
-                onRename={() => setFolderDialog({ type: "rename", id: folder.id, name: folder.name })}
-                onMove={movable ? () => setFolderDialog({ type: "move-folder", id: folder.id, name: folder.name, parentId: folder.parentId }) : undefined}
-                onDelete={() => setFolderDialog({ type: "delete", id: folder.id, name: folder.name })} />
-            </div>;
-          }
-          const thread = row.item;
-          return <div className={`sidebar-thread-row${row.depth ? " sidebar-chat-nested" : ""}${activeSection === "text" && thread.id === activeTextThreadId ? " is-active" : ""}`} key={thread.id} style={style}>
-            {renamingId === thread.id ? <Input className="thread-name-input" aria-label="Text thread name" autoFocus maxLength={80} value={threadName} onChange={(event) => setThreadName(event.target.value)} onFocus={(event) => event.target.select()} onBlur={() => { if (!cancelRename.current) onRenameTextThread(thread.id, threadName); setRenamingId(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); cancelRename.current = true; onRenameTextThread(thread.id, threadName); setRenamingId(null); focusThread(thread.id); } if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename.current = true; setRenamingId(null); focusThread(thread.id); } }} /> : <>
-              <button type="button" className="sidebar-thread-button" data-thread-id={thread.id} title={thread.title} aria-label={`Text thread: ${thread.title}${thread.archived ? " (archived)" : ""}`} aria-current={activeSection === "text" && thread.id === activeTextThreadId ? "page" : undefined} aria-description={runningTextThreadId === thread.id ? "Text response running" : undefined}
-                draggable
-                onDragStart={(event) => startDrag(event, { type: "move-chat", id: thread.id, parentId: thread.folderId })}
-                onDragEnd={stopDrag} onClick={() => navigate(() => onSelectTextThread(thread.id))}>
-                <MessageSquare size={14} aria-hidden="true" /><span>{thread.title}</span>{runningTextThreadId === thread.id ? <span className="thread-running-dot" aria-label="Text response running" /> : null}
-              </button>
-              <ThreadActions
-                kind="text"
-                title={thread.title}
-                archived={thread.archived === true}
-                deleteDisabled={
-                  textDeletingBusy || runningTextThreadId === thread.id
-                }
-                onRename={() => {
-                  cancelRename.current = false;
-                  setThreadName(thread.title);
-                  setRenamingId(thread.id);
-                }}
-                onArchive={() => onArchiveTextThread(thread.id)}
-                onMove={chatFolders.length ? () => setFolderDialog({ type: "move-chat", id: thread.id, name: thread.title, parentId: thread.folderId }) : undefined}
-                onDuplicate={() => navigate(() => onDuplicateTextThread(thread.id))}
-                onExport={thread.hasTranscript ? (destination) => onExportTextThread(thread.id, destination) : undefined}
-                onDelete={() => {
-                  setTextDeleteError(null);
-                  setTextDeleteId(textDeleteId === thread.id ? null : thread.id);
-                }}
-              />
-              {textDeleteId === thread.id ? <div className="thread-delete-confirm" role="group" aria-label={`Confirm deletion of text thread ${thread.title}`} onKeyDown={(event) => { if (event.key === "Escape" && !textDeletingBusy) { event.preventDefault(); event.stopPropagation(); setTextDeleteId(null); setTextDeleteError(null); focusThread(thread.id); } }}><p>Delete this text thread?</p><small>The conversation and its settings will be removed.</small>{textDeleteError && <small role="alert">{textDeleteError}</small>}<div><Button variant="secondary" autoFocus disabled={textDeletingBusy} onClick={() => { setTextDeleteId(null); setTextDeleteError(null); focusThread(thread.id); }}>Cancel</Button><Button variant="danger" disabled={textDeletingBusy || runningTextThreadId === thread.id} onClick={async () => { setTextDeletingBusy(true); setTextDeleteError(null); try { await onDeleteTextThread(thread.id); setTextDeleteId(null); focusThread(); } catch (cause) { setTextDeleteError(cause instanceof Error ? cause.message : "Could not delete this text thread."); } finally { setTextDeletingBusy(false); } }}>{textDeletingBusy ? "Deleting…" : "Delete thread"}</Button></div></div> : null}
-            </>}
-          </div>;
-        })}
-        {showMoreChats ? <Button variant="ghost" className="text-action" onClick={() => setTextLimit((value) => value + 60)}>Show more text threads</Button> : null}
-      </section>}
-      {folderDialog && <ChatFolderDialog request={folderDialog} folders={chatFolders}
-        onSubmit={onOrganizeChats} onClose={() => setFolderDialog(null)} />}
-
-      {visibleAudioThreads.length > 0 && <section className="sidebar-threads sidebar-audio-threads" aria-label="Audio threads">
-        <div className="sidebar-threads-heading">Speech threads</div>
-        {visibleAudioThreads.slice(0, audioLimit).map((thread) => (
-          <div className={`sidebar-thread-row${activeSection === "tts" && thread.id === activeAudioThreadId ? " is-active" : ""}`} key={thread.id}>
-            {renamingId === thread.id ? <Input className="thread-name-input" aria-label="Audio thread name" autoFocus maxLength={80} value={threadName} onChange={(event) => setThreadName(event.target.value)} onFocus={(event) => event.target.select()} onBlur={() => { if (!cancelRename.current) onRenameAudioThread(thread.id, threadName); setRenamingId(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); cancelRename.current = true; onRenameAudioThread(thread.id, threadName); setRenamingId(null); focusThread(thread.id); } if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename.current = true; setRenamingId(null); focusThread(thread.id); } }} /> : <>
-              <button type="button" className="sidebar-thread-button" data-thread-id={thread.id} title={thread.title} aria-label={`Audio thread: ${thread.title}${thread.archived ? " (archived)" : ""}`} aria-description={runningAudioThreadId === thread.id ? "Qwen3-TTS job running" : undefined} aria-current={activeSection === "tts" && thread.id === activeAudioThreadId ? "page" : undefined} onClick={() => navigate(() => onSelectAudioThread(thread.id))}>
-                <AudioLines size={14} aria-hidden="true" /><span>{thread.title}</span>{runningAudioThreadId === thread.id ? <span className="thread-running-dot" aria-label="Qwen3-TTS job running" /> : null}
-              </button>
-              <ThreadActions
-                kind="audio"
-                title={thread.title}
-                archived={thread.archived === true}
-                deleteDisabled={deletingBusy || runningAudioThreadId === thread.id}
-                onRename={() => {
-                  cancelRename.current = false;
-                  setThreadName(thread.title);
-                  setRenamingId(thread.id);
-                }}
-                onArchive={() => onArchiveAudioThread(thread.id)}
-                onDelete={() => {
-                  setAudioDeleteError(null);
-                  setAudioDeletingId(audioDeletingId === thread.id ? null : thread.id);
-                }}
-              />
-              {audioDeletingId === thread.id ? <div className="thread-delete-confirm" role="group" aria-label={`Confirm deletion of audio thread ${thread.title}`} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setAudioDeletingId(null); focusThread(thread.id); } }}>
-                <p>Delete this audio thread?</p><small>{thread.outputs.length ? `Up to ${thread.outputs.length} WAV ${thread.outputs.length === 1 ? "take" : "takes"} will move to ${trashName}. ` : "No WAV files are attached. "}The thread and its settings will be removed.{thread.outputs.length ? " Restoring WAV files later will not restore their cards." : ""}</small>
-                {audioDeleteError ? <small role="alert">{audioDeleteError}</small> : null}
-                <div><Button variant="secondary" autoFocus disabled={deletingBusy} onClick={() => { setAudioDeletingId(null); focusThread(thread.id); }}>Cancel</Button><Button variant="danger" disabled={deletingBusy || runningAudioThreadId === thread.id} onClick={async () => { setDeletingBusy(true); setAudioDeleteError(null); try { await onDeleteAudioThread(thread.id); setAudioDeletingId(null); focusThread(); } catch (cause) { setAudioDeleteError(cause instanceof Error ? cause.message : "Could not delete this thread."); } finally { setDeletingBusy(false); } }}>{deletingBusy ? "Deleting…" : "Delete thread"}</Button></div>
-              </div> : null}
-            </>}
-          </div>
-        ))}
-        {visibleAudioThreads.length > audioLimit ? <Button variant="ghost" className="text-action" onClick={() => setAudioLimit((value) => value + 60)}>Show more audio threads</Button> : null}
-      </section>}
+        {visibleAudioThreads.length > 0 && <section className="sidebar-threads sidebar-audio-threads" aria-label="Speech threads">
+          <div className="sidebar-threads-heading">Speech threads</div>
+          {visibleAudioThreads.slice(0, audioLimit).map((thread) => (
+            <div className={`sidebar-thread-row${activeSection === "tts" && thread.id === activeAudioThreadId ? " is-active" : ""}`} key={thread.id}>
+              {renamingId === thread.id ? <Input className="thread-name-input" aria-label="Speech thread name" autoFocus maxLength={80} value={threadName} onChange={(event) => setThreadName(event.target.value)} onFocus={(event) => event.target.select()} onBlur={() => { if (!cancelRename.current) onRenameAudioThread(thread.id, threadName); setRenamingId(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); cancelRename.current = true; onRenameAudioThread(thread.id, threadName); setRenamingId(null); focusThread(thread.id); } if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename.current = true; setRenamingId(null); focusThread(thread.id); } }} /> : <>
+                <button type="button" className="sidebar-thread-button" data-thread-id={thread.id} title={thread.title} aria-label={`Speech thread: ${thread.title}${thread.archived ? " (archived)" : ""}`} aria-description={runningAudioThreadId === thread.id ? "Speech job running" : undefined} aria-current={activeSection === "tts" && thread.id === activeAudioThreadId ? "page" : undefined} onClick={() => navigate(() => onSelectAudioThread(thread.id))}>
+                  <AudioLines size={14} aria-hidden="true" /><span>{thread.title}</span>{runningAudioThreadId === thread.id ? <span className="thread-running-dot" aria-label="Speech job running" /> : null}
+                </button>
+                <ThreadActions
+                  kind="audio"
+                  title={thread.title}
+                  archived={thread.archived === true}
+                  deleteDisabled={deletingBusy || runningAudioThreadId === thread.id}
+                  onRename={() => {
+                    cancelRename.current = false;
+                    setThreadName(thread.title);
+                    setRenamingId(thread.id);
+                  }}
+                  onArchive={() => onArchiveAudioThread(thread.id)}
+                  onDelete={() => {
+                    setAudioDeleteError(null);
+                    setAudioDeletingId(audioDeletingId === thread.id ? null : thread.id);
+                  }}
+                />
+                {audioDeletingId === thread.id ? <div className="thread-delete-confirm" role="group" aria-label={`Confirm deletion of speech thread ${thread.title}`} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setAudioDeletingId(null); focusThread(thread.id); } }}>
+                  <p>Delete this speech thread?</p><small>{thread.outputs.length ? `Up to ${thread.outputs.length} WAV ${thread.outputs.length === 1 ? "take" : "takes"} will move to ${trashName}. ` : "No WAV files are attached. "}The thread and its settings will be removed.{thread.outputs.length ? " Restoring WAV files later will not restore their cards." : ""}</small>
+                  {audioDeleteError ? <small role="alert">{audioDeleteError}</small> : null}
+                  <div><Button variant="secondary" autoFocus disabled={deletingBusy} onClick={() => { setAudioDeletingId(null); focusThread(thread.id); }}>Cancel</Button><Button variant="danger" loading={deletingBusy} disabled={deletingBusy || runningAudioThreadId === thread.id} onClick={async () => { setDeletingBusy(true); setAudioDeleteError(null); try { await onDeleteAudioThread(thread.id); setAudioDeletingId(null); focusThread(); } catch (cause) { setAudioDeleteError(cause instanceof Error ? cause.message : "Could not delete this thread."); } finally { setDeletingBusy(false); } }}>{deletingBusy ? "Deleting…" : "Delete thread"}</Button></div>
+                </div> : null}
+              </>}
+            </div>
+          ))}
+          {visibleAudioThreads.length > audioLimit ? <Button variant="ghost" className="text-action" onClick={() => setAudioLimit((value) => value + 60)}>Show more speech threads</Button> : null}
+        </section>}
 
       </div>}
+      {folderDialog && <ChatFolderDialog request={folderDialog} folders={chatFolders}
+        onSubmit={onOrganizeChats} onClose={() => setFolderDialog(null)} />}
       <div className="sidebar-spacer" />
 
       <nav
         className="sidebar-nav sidebar-nav--secondary"
         aria-label="Application"
       >
-        <Tooltip content={developerServerRunning ? "Settings · Local API server running" : "Settings · Models, Developer, Local data & General"} side="right"><NavigationButton
+        <Tooltip content={developerServerRunning ? `Settings · ${window.studio.platform === "darwin" ? "Cmd ," : "Ctrl ,"} · Local API running` : `Settings · ${window.studio.platform === "darwin" ? "Cmd ," : "Ctrl ,"}`} side="right"><NavigationButton
           className="sidebar-nav-button"
           selected={activeSection === "settings"}
-          onPointerEnter={() => { prefetchRoute("preferences"); prefetchRoute("models"); }}
-          onFocus={() => { prefetchRoute("preferences"); prefetchRoute("models"); }}
+          onPointerEnter={() => { prefetchRoute("preferences"); prefetchRoute("developer"); }}
+          onFocus={() => { prefetchRoute("preferences"); prefetchRoute("developer"); }}
           onClick={() => navigate(onOpenSettings)}
           aria-label="Settings"
         >

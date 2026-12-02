@@ -33,8 +33,8 @@ try {
   const wav = silentWav(24_000, 1);
   await page.route("**/outputs/qwen3-tts-*.wav*", (route) => route.fulfill({ contentType: "audio/wav", body: wav }));
 
-  await button("New thread").click();
-  await page.getByRole("menuitem", { name: "Create speech", exact: true }).click();
+  await button("Create").click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   const original = "Recover this take even though the service lost its receipt.";
   await script.fill(original);
   await generate.click();

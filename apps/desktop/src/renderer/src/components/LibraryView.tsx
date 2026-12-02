@@ -1,0 +1,888 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
+import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
+import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
+import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
+import { ImagesIcon as Images } from "@phosphor-icons/react/dist/csr/Images";
+import { PauseIcon as Pause } from "@phosphor-icons/react/dist/csr/Pause";
+import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
+import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
+import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
+import { resolveAssetUrl, type VideoClip } from "../lib/api";
+import { notify } from "../lib/notifications";
+import { trashName } from "../lib/trash";
+import type { AudioOutput } from "../lib/ttsThreads";
+import type { ImageRecord } from "../lib/types";
+import { AudioWaveform } from "./AudioWaveform";
+import { GalleryImageActions, GalleryImageActionTrigger } from "./ImageActions";
+import { Button, IconButton, InlineConfirmation, Input, PageHeader, SegmentedControl, Select } from "./ui/controls";
+import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
+import "./LibraryView.css";
+
+export type LibraryFilter = "all" | "images" | "videos" | "audio";
+export type LibraryAudioTake = AudioOutput & { threadId: string; threadTitle: string };
+
+type LibrarySort = "newest" | "oldest";
+
+type LibraryItem =
+  | { kind: "image"; key: string; timestamp: number; searchText: string; image: ImageRecord }
+  | { kind: "video"; key: string; timestamp: number; searchText: string; clip: VideoClip }
+  | { kind: "audio"; key: string; timestamp: number; searchText: string; take: LibraryAudioTake };
+
+interface LibraryViewProps {
+  filter: LibraryFilter;
+  onFilterChange: (filter: LibraryFilter) => void;
+  images: ImageRecord[];
+  videos: VideoClip[];
+  audioTakes: LibraryAudioTake[];
+  onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
+  onRemixImage: (image: ImageRecord) => void;
+  onRemixImageInNewThread: (image: ImageRecord) => void;
+  onDeleteImage: (image: ImageRecord) => Promise<void>;
+  onDeleteVideo: (id: string) => Promise<void>;
+  onDeleteAudio: (threadId: string, name: string) => Promise<void>;
+  onCreateImage: () => void;
+  onCreateVideo: () => void;
+  onCreateAudio: () => void;
+}
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function normalizeTimestamp(raw: number | undefined, fallbackName?: string): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    // Convert seconds-based mtimes to milliseconds so images, videos, and audio sort on one timeline.
+    return raw < 1e11 ? raw * 1000 : raw;
+  }
+  const match = fallbackName?.match(/(\d{13})/);
+  return match ? Number(match[1]) : 0;
+}
+
+function LibraryImageTile({
+  image,
+  ordinal,
+  selecting,
+  selected,
+  onToggleSelect,
+  onOpen,
+}: {
+  image: ImageRecord;
+  ordinal: number;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onOpen: () => void;
+}) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const [failedThumbnail, setFailedThumbnail] = useState<string>();
+  const [retry, setRetry] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const thumbnail = image.thumbnailUrl !== failedThumbnail ? image.thumbnailUrl : undefined;
+  const original = resolveAssetUrl(image.url, `${image.mtime}-${retry}`);
+  const source = thumbnail ? resolveAssetUrl(thumbnail) : original;
+  const failed = !thumbnail && failedUrl === original;
+  const subject = image.prompt?.trim().replace(/\s+/g, " ").slice(0, 140);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copyTimer.current !== null) window.clearTimeout(copyTimer.current); }, []);
+
+  return (
+    <article className="library-card library-card--image thumb-wrap">
+      <button
+        type="button"
+        className="library-card-media thumb"
+        onClick={selecting ? onToggleSelect : onOpen}
+        aria-label={`${selecting ? "Select" : "Review"} image ${ordinal}: ${subject ? `${subject} · ` : ""}${image.name}`}
+        aria-pressed={selecting ? selected : undefined}
+      >
+        {selecting ? (
+          <span className={`gallery-select-indicator${selected ? " is-selected" : ""}`} aria-hidden="true">
+            {selected ? <Check size={14} /> : null}
+          </span>
+        ) : null}
+        {failed ? (
+          <span className="library-card-fallback">Image unavailable</span>
+        ) : (
+          <img
+            key={source}
+            src={source}
+            alt={image.prompt ?? image.name}
+            width={image.width ?? 256}
+            height={image.height ?? 256}
+            loading="lazy"
+            decoding="async"
+            onError={() => {
+              if (thumbnail) setFailedThumbnail(thumbnail);
+              else setFailedUrl(original);
+            }}
+          />
+        )}
+      </button>
+      <div className="library-card-footer">
+        <div className="library-card-copy">
+          <span className="library-card-title" title={image.prompt || image.name}>
+            {image.prompt || image.name}
+          </span>
+          <span className="library-card-sub">
+            Image
+            {image.modelLabel ? ` · ${image.modelLabel}` : ""}
+            {image.width && image.height ? ` · ${image.width} × ${image.height}` : ""}
+          </span>
+        </div>
+        <div className="library-card-actions">
+          <IconButton
+            className={`prompt-copy${copied ? " is-copied" : ""}`}
+            onClick={async (event) => {
+              event.stopPropagation();
+              try {
+                await window.studio.copyText(image.prompt ?? image.name);
+                setCopied(true);
+                if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+                copyTimer.current = window.setTimeout(() => setCopied(false), 1600);
+              } catch {
+                notify("Could not copy the prompt. Select the text and copy it manually.", "error");
+              }
+            }}
+            aria-label={copied ? "Prompt copied" : "Copy prompt to clipboard"}
+          >
+            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          </IconButton>
+          {!selecting ? <GalleryImageActionTrigger image={image} /> : null}
+        </div>
+      </div>
+      {failed ? (
+        <Button
+          variant="secondary"
+          className="ui-button--sm"
+          onClick={() => {
+            setFailedUrl(undefined);
+            setFailedThumbnail(undefined);
+            setRetry((v) => v + 1);
+          }}
+        >
+          Retry image
+        </Button>
+      ) : null}
+    </article>
+  );
+}
+
+function LibraryVideoTile({
+  clip,
+  selecting,
+  selected,
+  onToggleSelect,
+  onDelete,
+}: {
+  clip: VideoClip;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onDelete: () => Promise<void>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  return (
+    <article className="library-card library-card--video">
+      <div className="library-card-media library-card-media--video">
+        {selecting ? (
+          <button
+            type="button"
+            className="library-card-select-overlay"
+            aria-label={`Select video: ${clip.prompt || clip.name}`}
+            aria-pressed={selected}
+            onClick={onToggleSelect}
+          >
+            <span className={`gallery-select-indicator${selected ? " is-selected" : ""}`} aria-hidden="true">
+              {selected ? <Check size={14} /> : null}
+            </span>
+          </button>
+        ) : null}
+        <video
+          controls={!selecting}
+          playsInline
+          preload="metadata"
+          src={resolveAssetUrl(clip.url)}
+          poster={resolveAssetUrl(clip.posterUrl)}
+          aria-label={clip.prompt || clip.name}
+        />
+        <span className="library-card-badge" aria-hidden="true">
+          <Clapperboard size={12} /> {clip.duration.toFixed(1)}s
+        </span>
+      </div>
+      <div className="library-card-footer">
+        <div className="library-card-copy">
+          <span className="library-card-title" title={clip.prompt || clip.name}>
+            {clip.prompt || clip.name}
+          </span>
+          <span className="library-card-sub">
+            {clip.width} × {clip.height} · Video
+          </span>
+        </div>
+        {!selecting && !confirming ? (
+          <div className="library-card-actions">
+            <IconButton
+              aria-label={`Save video ${clip.prompt || clip.name}`}
+              title="Save video"
+              loading={saving}
+              onClick={() => {
+                if (saving) return;
+                setSaving(true);
+                void window.studio
+                  .saveOutputVideo(clip.name)
+                  .then((p) => { if (p) notify("Saved video."); })
+                  .catch((err) => notify(String(err), "error"))
+                  .finally(() => setSaving(false));
+              }}
+            >
+              <Download size={14} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              aria-label={`Delete video ${clip.prompt || clip.name}`}
+              title="Delete video"
+              onClick={() => setConfirming(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+            </IconButton>
+          </div>
+        ) : null}
+      </div>
+      {confirming ? (
+        <InlineConfirmation
+          confirmLabel="Delete video"
+          disabled={busy}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setBusy(true);
+            try {
+              await onDelete();
+              setConfirming(false);
+              notify("Video deleted.");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : "Could not delete video.", "error");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Permanently delete this video?
+        </InlineConfirmation>
+      ) : null}
+    </article>
+  );
+}
+
+function LibraryAudioTile({
+  take,
+  active,
+  selecting,
+  selected,
+  onToggleSelect,
+  onActivate,
+  onDeactivate,
+  onDelete,
+}: {
+  take: LibraryAudioTake;
+  active: boolean;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
+  onActivate: () => void;
+  onDeactivate: () => void;
+  onDelete: () => Promise<void>;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(take.duration ?? 0);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const src = resolveAssetUrl(take.url);
+  const label = take.title || take.prompt || take.name;
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (!active && !el.paused) el.pause();
+  }, [active]);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      onActivate();
+      void el.play().catch(() => {
+        onDeactivate();
+        notify("Could not play this audio file.", "error");
+      });
+    } else {
+      el.pause();
+      onDeactivate();
+    }
+  };
+
+  const seekRatio = (ratio: number) => {
+    const el = audioRef.current;
+    const total = Number.isFinite(el?.duration) && (el?.duration ?? 0) > 0 ? el!.duration : duration;
+    if (!el || total <= 0) return;
+    el.currentTime = Math.max(0, Math.min(total, ratio * total));
+    setCurrentTime(el.currentTime);
+  };
+
+  return (
+    <article className="library-card library-card--audio">
+      <div className="library-card-media library-card-media--audio">
+        {selecting ? (
+          <button
+            type="button"
+            className="library-card-select-overlay"
+            aria-label={`Select audio: ${label}`}
+            aria-pressed={selected}
+            onClick={onToggleSelect}
+          >
+            <span className={`gallery-select-indicator${selected ? " is-selected" : ""}`} aria-hidden="true">
+              {selected ? <Check size={14} /> : null}
+            </span>
+          </button>
+        ) : null}
+        <audio
+          ref={audioRef}
+          preload="none"
+          src={src}
+          aria-label={label}
+          onLoadedMetadata={(event) => {
+            if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
+              setDuration(event.currentTarget.duration);
+            }
+          }}
+          onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          onEnded={() => {
+            setCurrentTime(0);
+            onDeactivate();
+          }}
+          onPause={() => {
+            if (active) onDeactivate();
+          }}
+          onError={() => {
+            if (active) onDeactivate();
+          }}
+        />
+        <span className="library-card-badge" aria-hidden="true">
+          <AudioLines size={12} /> {duration ? `${duration.toFixed(1)}s` : "WAV"}
+        </span>
+        <div className="library-audio-stage">
+          <IconButton
+            variant="primary"
+            shape="circle"
+            className="library-audio-play"
+            aria-label={active ? `Pause ${label}` : `Play ${label}`}
+            onClick={togglePlay}
+          >
+            {active ? <Pause size={14} weight="fill" aria-hidden="true" /> : <Play size={14} weight="fill" aria-hidden="true" />}
+          </IconButton>
+          <div className="library-audio-wave">
+            <AudioWaveform src={src} label={label} progress={duration > 0 ? currentTime / duration : 0} onSeekRatio={seekRatio} />
+          </div>
+          <span className="library-audio-time">
+            {formatClock(currentTime)} / {formatClock(duration)}
+          </span>
+        </div>
+      </div>
+      <div className="library-card-footer">
+        <div className="library-card-copy">
+          <span className="library-card-title" title={label}>{label}</span>
+          <span className="library-card-sub">
+            Audio{take.speaker ? ` · ${take.speaker}` : ""}{take.threadTitle ? ` · ${take.threadTitle}` : ""}
+          </span>
+        </div>
+        {!selecting && !confirming ? (
+          <div className="library-card-actions">
+            <IconButton
+              aria-label={`Save audio ${label}`}
+              title="Save audio"
+              loading={saving}
+              onClick={() => {
+                if (saving) return;
+                setSaving(true);
+                void window.studio
+                  .saveOutputAudio(take.name)
+                  .then((p) => { if (p) notify("Saved audio."); })
+                  .catch((err) => notify(String(err), "error"))
+                  .finally(() => setSaving(false));
+              }}
+            >
+              <Download size={14} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              aria-label={`Delete audio ${label}`}
+              title="Delete audio"
+              onClick={() => setConfirming(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+            </IconButton>
+          </div>
+        ) : null}
+      </div>
+      {confirming ? (
+        <InlineConfirmation
+          confirmLabel="Delete audio"
+          disabled={busy}
+          onCancel={() => setConfirming(false)}
+          onConfirm={async () => {
+            setBusy(true);
+            try {
+              await onDelete();
+              setConfirming(false);
+              notify("Audio file deleted.");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : "Could not delete audio.", "error");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Move this audio file to {trashName}?
+        </InlineConfirmation>
+      ) : null}
+    </article>
+  );
+}
+
+let savedLibraryQuery = "";
+let savedLibrarySort: LibrarySort = "newest";
+let savedLibraryScrollTop = 0;
+
+export function LibraryView({
+  filter,
+  onFilterChange,
+  images,
+  videos,
+  audioTakes,
+  onOpenImage,
+  onRemixImage,
+  onRemixImageInNewThread,
+  onDeleteImage,
+  onDeleteVideo,
+  onDeleteAudio,
+  onCreateImage,
+  onCreateVideo,
+  onCreateAudio,
+}: LibraryViewProps) {
+  const [query, setQuery] = useState(() => savedLibraryQuery);
+  const [sort, setSort] = useState<LibrarySort>(() => savedLibrarySort);
+  const [limit, setLimit] = useState(48);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [playingAudioKey, setPlayingAudioKey] = useState<string | null>(null);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const libraryFocus = useRef<HTMLElement>(null);
+  const selectTrigger = useRef<HTMLButtonElement>(null);
+  const emptyActionRef = useRef<HTMLButtonElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement>(null);
+  const cancelDelete = useRef<HTMLButtonElement>(null);
+  const completedBulkDelete = useRef(false);
+
+  useEffect(() => {
+    savedLibraryQuery = query;
+  }, [query]);
+
+  useEffect(() => {
+    savedLibrarySort = sort;
+  }, [sort]);
+
+  useLayoutEffect(() => {
+    if (scrollRef.current && savedLibraryScrollTop > 0) {
+      scrollRef.current.scrollTop = savedLibraryScrollTop;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (selecting || !completedBulkDelete.current) return;
+    completedBulkDelete.current = false;
+    const target = selectTrigger.current && !selectTrigger.current.disabled
+      ? selectTrigger.current
+      : emptyActionRef.current ?? libraryFocus.current;
+    target?.focus({ preventScroll: true });
+  }, [selecting]);
+
+  const allItems = useMemo<LibraryItem[]>(() => {
+    const list: LibraryItem[] = [];
+    for (const image of images) {
+      list.push({
+        kind: "image",
+        key: `image:${image.name}`,
+        timestamp: normalizeTimestamp(image.mtime),
+        searchText: `${image.name} ${image.prompt ?? ""} image`.toLowerCase(),
+        image,
+      });
+    }
+    for (const clip of videos) {
+      list.push({
+        kind: "video",
+        key: `video:${clip.id}`,
+        timestamp: normalizeTimestamp(clip.createdAt ?? clip.mtime, clip.name),
+        searchText: `${clip.name} ${clip.prompt ?? ""} video`.toLowerCase(),
+        clip,
+      });
+    }
+    for (const take of audioTakes) {
+      list.push({
+        kind: "audio",
+        key: `audio:${take.threadId}:${take.name}`,
+        timestamp: normalizeTimestamp(take.createdAt),
+        searchText: `${take.name} ${take.title ?? ""} ${take.prompt ?? ""} ${take.speaker ?? ""} ${take.threadTitle ?? ""} audio speech`.toLowerCase(),
+        take,
+      });
+    }
+    return list;
+  }, [audioTakes, images, videos]);
+
+  const tabItems = useMemo(() => {
+    if (filter === "all") return allItems;
+    const target = filter === "images" ? "image" : filter === "videos" ? "video" : "audio";
+    return allItems.filter((item) => item.kind === target);
+  }, [allItems, filter]);
+
+  const filtered = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    const matched = term ? tabItems.filter((item) => item.searchText.includes(term)) : tabItems;
+    return [...matched].sort((a, b) =>
+      sort === "newest" ? b.timestamp - a.timestamp : a.timestamp - b.timestamp,
+    );
+  }, [query, sort, tabItems]);
+
+  const visibleImages = useMemo(
+    () => filtered.filter((item): item is Extract<LibraryItem, { kind: "image" }> => item.kind === "image").map((item) => item.image),
+    [filtered],
+  );
+
+  const resetScroll = () => {
+    savedLibraryScrollTop = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  };
+
+  const toggleSelection = (key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selected.has(item.key));
+
+  const unitLabel =
+    filter === "images"
+      ? tabItems.length === 1 ? "image" : "images"
+      : filter === "videos"
+        ? tabItems.length === 1 ? "video" : "videos"
+        : filter === "audio"
+          ? tabItems.length === 1 ? "audio clip" : "audio clips"
+          : tabItems.length === 1 ? "item" : "items";
+
+  const emptyConfig =
+    filter === "videos"
+      ? { Icon: Clapperboard, title: "No videos yet", copy: "Videos you create will appear here.", cta: "Create a video", onCta: onCreateVideo }
+      : filter === "audio"
+        ? { Icon: AudioLines, title: "No audio clips yet", copy: "Speech and audio clips you create will appear here.", cta: "Create speech", onCta: onCreateAudio }
+        : filter === "images"
+          ? { Icon: Images, title: "No images yet", copy: "Images you create will appear here.", cta: "Create an image", onCta: onCreateImage }
+          : { Icon: Images, title: "Your library is empty", copy: "Images, videos, and audio you create will appear here.", cta: "Create an image", onCta: onCreateImage };
+
+  return (
+    <section
+      id="library-view"
+      className="library-view"
+      aria-labelledby="library-view-heading"
+    >
+      <PageHeader
+        className="library-view-header"
+        id="library-view-heading"
+        title="Library"
+        actions={
+          <div className="workspace-header-actions">
+            <SegmentedControl
+              label="Library media filter"
+              value={filter}
+              onChange={(next) => {
+                onFilterChange(next);
+                setLimit(48);
+                resetScroll();
+              }}
+              options={[
+                { value: "all", label: `All ${allItems.length}` },
+                { value: "images", label: `Images ${images.length}` },
+                { value: "videos", label: `Videos ${videos.length}` },
+                { value: "audio", label: `Audio ${audioTakes.length}` },
+              ]}
+            />
+            <Button
+              variant="ghost"
+              onClick={() =>
+                void window.studio
+                  .openOutputsFolder()
+                  .then((error) => {
+                    if (error) throw new Error(error);
+                    notify("Opened output folder.");
+                  })
+                  .catch((error) => notify(String(error), "error"))
+              }
+            >
+              <FolderOpen size={14} aria-hidden="true" /> Open folder
+            </Button>
+          </div>
+        }
+      />
+
+      <section
+        className="library-section"
+        id="recent-renders"
+        aria-label="Library media"
+        ref={libraryFocus}
+        tabIndex={-1}
+      >
+        <div className="library-toolbar">
+          <div className="library-toolbar-controls">
+            {selecting ? (
+              <>
+                <span className="gallery-selection-count" role="status">{selected.size} selected</span>
+                <Button
+                  disabled={!filtered.length}
+                  onClick={() =>
+                    setSelected((previous) => {
+                      const next = new Set(previous);
+                      for (const item of filtered) {
+                        if (allFilteredSelected) next.delete(item.key);
+                        else next.add(item.key);
+                      }
+                      return next;
+                    })
+                  }
+                >
+                  {allFilteredSelected ? "Deselect results" : "Select all results"}
+                </Button>
+                <Button
+                  ref={deleteTrigger}
+                  variant="danger"
+                  disabled={!selected.size || deleting}
+                  onClick={() => {
+                    setDeleteError("");
+                    setConfirmDelete(true);
+                  }}
+                >
+                  Delete selected
+                </Button>
+                <Button onClick={() => { setSelecting(false); setSelected(new Set()); }}>
+                  Done
+                </Button>
+              </>
+            ) : (
+              <Button
+                ref={selectTrigger}
+                disabled={!tabItems.length}
+                onClick={() => {
+                  completedBulkDelete.current = false;
+                  setSelecting(true);
+                }}
+              >
+                Select
+              </Button>
+            )}
+            <Input
+              ref={searchRef}
+              className="library-search"
+              type="search"
+              aria-label="Filter library"
+              placeholder={filter === "all" ? "Search library…" : `Search ${filter}…`}
+              value={query}
+              onChange={(event) => {
+                resetScroll();
+                setQuery(event.target.value);
+                setLimit(48);
+              }}
+            />
+            <Select<LibrarySort>
+              aria-label="Sort library"
+              value={sort}
+              options={[
+                { value: "newest", label: "Newest" },
+                { value: "oldest", label: "Oldest" },
+              ]}
+              onChange={(nextSort) => {
+                if (sort === nextSort) return;
+                resetScroll();
+                setSort(nextSort);
+              }}
+            />
+          </div>
+          <span className="library-toolbar-count" role="status">
+            {query.trim()
+              ? `${filtered.length} of ${tabItems.length} ${unitLabel}`
+              : `${tabItems.length} ${unitLabel}`}
+          </span>
+        </div>
+
+        <div
+          className="library-body"
+          ref={scrollRef}
+          onScroll={(event) => {
+            savedLibraryScrollTop = event.currentTarget.scrollTop;
+          }}
+        >
+          {!filtered.length ? (
+            <div className="gallery-no-results ui-empty-state">
+              <emptyConfig.Icon size={20} aria-hidden="true" />
+              <strong>{tabItems.length ? "No matching items" : emptyConfig.title}</strong>
+              <p>{tabItems.length ? "Try a different search term or clear your filter." : emptyConfig.copy}</p>
+              {tabItems.length && query ? (
+                <Button
+                  onClick={() => {
+                    resetScroll();
+                    setQuery("");
+                    searchRef.current?.focus();
+                  }}
+                >
+                  Clear search
+                </Button>
+              ) : !tabItems.length ? (
+                <Button ref={emptyActionRef} variant="primary" onClick={emptyConfig.onCta}>
+                  {emptyConfig.cta}
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <GalleryImageActions
+              onRemix={onRemixImage}
+              onRemixInNewThread={onRemixImageInNewThread}
+              onDelete={onDeleteImage}
+            >
+              <div className="library-grid">
+                {filtered.slice(0, limit).map((item, index) => {
+                  if (item.kind === "image") {
+                    return (
+                      <LibraryImageTile
+                        key={item.key}
+                        image={item.image}
+                        ordinal={index + 1}
+                        selecting={selecting}
+                        selected={selected.has(item.key)}
+                        onToggleSelect={() => toggleSelection(item.key)}
+                        onOpen={() => onOpenImage(item.image, visibleImages)}
+                      />
+                    );
+                  }
+                  if (item.kind === "video") {
+                    return (
+                      <LibraryVideoTile
+                        key={item.key}
+                        clip={item.clip}
+                        selecting={selecting}
+                        selected={selected.has(item.key)}
+                        onToggleSelect={() => toggleSelection(item.key)}
+                        onDelete={() => onDeleteVideo(item.clip.id)}
+                      />
+                    );
+                  }
+                  return (
+                    <LibraryAudioTile
+                      key={item.key}
+                      take={item.take}
+                      active={playingAudioKey === item.key}
+                      selecting={selecting}
+                      selected={selected.has(item.key)}
+                      onToggleSelect={() => toggleSelection(item.key)}
+                      onActivate={() => setPlayingAudioKey(item.key)}
+                      onDeactivate={() => setPlayingAudioKey((cur) => (cur === item.key ? null : cur))}
+                      onDelete={() => onDeleteAudio(item.take.threadId, item.take.name)}
+                    />
+                  );
+                })}
+              </div>
+            </GalleryImageActions>
+          )}
+          {filtered.length > limit ? (
+            <Button
+              variant="secondary"
+              className="gallery-load-more"
+              onClick={() => setLimit((value) => value + 48)}
+            >
+              Show more ({filtered.length - limit} remaining)
+            </Button>
+          ) : null}
+        </div>
+      </section>
+
+      {confirmDelete ? (
+        <Dialog
+          alert
+          initialFocus={cancelDelete}
+          finalFocus={() => (completedBulkDelete.current ? false : deleteTrigger.current)}
+          onClose={() => { if (!deleting) setConfirmDelete(false); }}
+        >
+          <DialogTitle>
+            Delete {selected.size} {selected.size === 1 ? "item" : "items"}?
+          </DialogTitle>
+          <DialogDescription>
+            Selected files will be removed from Library and their threads. Images and audio move to {trashName}.
+          </DialogDescription>
+          {deleteError ? <p role="alert">{deleteError}</p> : null}
+          <div className="ui-dialog-actions">
+            <Button ref={cancelDelete} disabled={deleting} onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={deleting || !selected.size}
+              onClick={() =>
+                void (async () => {
+                  setDeleting(true);
+                  setDeleteError("");
+                  let deletedCount = 0;
+                  try {
+                    const targets = allItems.filter((item) => selected.has(item.key));
+                    if (!targets.length) throw new Error("The selected items are no longer in the library.");
+                    for (const target of targets) {
+                      if (target.kind === "image") await onDeleteImage(target.image);
+                      else if (target.kind === "video") await onDeleteVideo(target.clip.id);
+                      else await onDeleteAudio(target.take.threadId, target.take.name);
+                      deletedCount += 1;
+                      setSelected((previous) => {
+                        const next = new Set(previous);
+                        next.delete(target.key);
+                        return next;
+                      });
+                    }
+                    completedBulkDelete.current = true;
+                    setConfirmDelete(false);
+                    setSelecting(false);
+                    notify(`Removed ${deletedCount} ${deletedCount === 1 ? "item" : "items"}.`);
+                  } catch (error) {
+                    setDeleteError(
+                      `${deletedCount ? `${deletedCount} removed. ` : ""}${error instanceof Error ? error.message : "Could not delete the remaining items. Try again."}`,
+                    );
+                  } finally {
+                    setDeleting(false);
+                  }
+                })()
+              }
+            >
+              {deleting ? "Deleting…" : "Delete items"}
+            </Button>
+          </div>
+        </Dialog>
+      ) : null}
+    </section>
+  );
+}

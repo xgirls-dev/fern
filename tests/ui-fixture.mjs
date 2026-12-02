@@ -136,7 +136,7 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
             await fetch("/fixture/delete", { method: "POST", body: name });
           },
         },
-        { get: (o, k) => o[k] ?? (async () => null) },
+        { get: (o, k) => o[k] ?? (typeof k === "string" && /^on[A-Z]/.test(k) ? () => () => {} : async () => null) },
       );
       if (!firstRun && !localStorage.getItem("fern-threads:v1"))
         localStorage.setItem(

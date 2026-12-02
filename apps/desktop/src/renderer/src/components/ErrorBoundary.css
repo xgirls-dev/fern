@@ -1,3 +1,4 @@
+@layer workspaces {
 .fern-error-boundary {
   display: grid;
   place-items: center;
@@ -48,4 +49,5 @@
   align-items: center;
   gap: 8px;
   padding-top: 4px;
+}
 }

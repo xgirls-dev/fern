@@ -12,6 +12,7 @@ import { ArrowsLeftRightIcon as ArrowLeftRight } from "@phosphor-icons/react/dis
 import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
 import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
+import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
 import { isComposingKey } from "../lib/keyboard";
 import { chatUndoShortcut, matchesShortcut, shortcutAriaLabel, shortcutLabel } from "../lib/workspaceNavigation";
 import { MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
@@ -22,7 +23,7 @@ import { TextPromptVersions } from "./TextPromptVersions";
 import { TextReplyAnnouncement } from "./TextReplyAnnouncement";
 import { TEXT_TRANSCRIPT_WINDOW_THRESHOLD, TextTranscriptWindow, estimateTextRowHeight } from "./TextTranscriptWindow";
 import { TextFindBar } from "./TextFindBar";
-import { Button, IconButton, Select } from "./ui/controls";
+import { Button, IconButton, ProgressBar, Select } from "./ui/controls";
 import { ComposerEditor, ComposerPopoverList, ComposerSurface } from "./ui/Composer";
 import { InlineNotice } from "./ui/InlineNotice";
 import { ProgressLabel } from "./ui/ProgressLabel";
@@ -57,7 +58,7 @@ import { useVoiceDictation } from "../hooks/useVoiceDictation";
 import { useVoiceMode } from "../hooks/useVoiceMode";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import { notify } from "../lib/notifications";
-import { canContinueTextReply, countTextPromptCharacters, findChatImage, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
+import { canContinueTextReply, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, latestTextPrompt, matchesTextMessage, messageImages, recommendedTextModelIssue, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
 import { chatTokenLimits, ggufLoadOptions, isTextModelInstalling, type ChatPane, type GgufLoadOptions, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
@@ -188,13 +189,17 @@ export interface TextWorkspaceProps {
   onCreateSpeech: () => void;
   onOpenCompute: () => void;
   onOpenDeveloper?: () => void;
+  arenaActive?: boolean;
+  arenaRunning?: boolean;
 }
 
 export function TextWorkspace({ active = true, studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
   sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, focusRequested, onFocusRequestHandled,
   findRequest, onFindRequestHandled, imageGpuAvailable,
-  onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper }: TextWorkspaceProps) {
-  const { status, statusError, actionError, busy } = studio;
+  onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper,
+  arenaActive = false, arenaRunning = false }: TextWorkspaceProps) {
+  const { status, statusError, actionError } = studio;
+  const busy = studio.busy || arenaRunning;
   const { refreshModels } = studio;
   const { id: threadId, messages, draftImage, draftContextImage: draftContextName } = activeThread;
   const fieldPrefix = useId() + "-";
@@ -417,8 +422,16 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const lastMessage = activeThread?.messages.at(-1);
   const replaceablePrompt = latestTextPrompt(activeThread.messages);
   const lastPrompt = useMemo(() => messages[messages.map((message) => message.role).lastIndexOf("user")], [messages]);
+  const [searchingWeb, setSearchingWeb] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [readingProjectFile, setReadingProjectFile] = useState(false);
+  const refreshStatus = useCallback(() => {
+    if (refreshingStatus) return;
+    setRefreshingStatus(true);
+    void Promise.resolve(studio.refresh()).finally(() => setRefreshingStatus(false));
+  }, [refreshingStatus, studio]);
   const promptNeedsVision = !!(lastPrompt?.image || lastPrompt?.includedImage);
-  const canRetry = studio.attachmentReady && modelAvailable && !runtimeIssue && (selected.supportsVision || !promptNeedsVision);
+  const canRetry = studio.attachmentReady && !searchingWeb && modelAvailable && !runtimeIssue && (selected.supportsVision || !promptNeedsVision);
   const hasPromptLimit = !!selected && selected.format !== "gguf";
   const draftCharacters = useMemo(() => hasPromptLimit && activeThread.draft.length >= PROMPT_COUNT_THRESHOLD
     ? countTextPromptCharacters(activeThread.draft, TEXT_MESSAGE_CHARACTER_LIMIT + 1) : undefined,
@@ -487,6 +500,28 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     (!!inspectionMessageId || runningHere && (/^Checking (the (generated )?)?image\b/.test(phase) || !!liveJob?.inspection || !!replyImage));
   const inspectionCaption = reconnecting ? (stopping ? "Reconnecting to stop…" : "Reconnecting to check the image…")
     : stopping ? "Stopping image check…" : restoringReply ? restorationLabel : imageReleaseLabel ?? "Checking image…";
+  const starterModel = useMemo(() => {
+    if (modelAvailable || !studio.statusLoaded) return undefined;
+    const candidates = (status.recommendedModels ?? []).filter(
+      (model) => !model.installed && !recommendedTextModelIssue(status, model),
+    );
+    if (!candidates.length) return undefined;
+    const matched = candidates.filter((model) => model.recommendedDevices?.includes(studio.computeDevice) !== false);
+    const pool = matched.length ? matched : candidates;
+    return [...pool].sort(
+      (a, b) => a.bytes - b.bytes || Number(b.id === status.defaultModelId) - Number(a.id === status.defaultModelId),
+    )[0];
+  }, [modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
+  const showFtueStarter = Boolean(
+    empty &&
+    starterModel &&
+    !modelAvailable &&
+    !selectedModel &&
+    !checking &&
+    !catalogError &&
+    !backendFailure &&
+    !backendRestarting,
+  );
   const modelNotice: ModelReadiness | null = backendFailure
     ? { label: backendFailure.stage === "running" ? backendFailure.message : "Fern couldn’t start its local service.",
         detail: backendFailure.stage === "startup" ? backendFailure.message : undefined, tone: "error",
@@ -498,7 +533,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     : studio.modelAction ? { label: studio.modelAction, tone: "pending" }
     : checking ? { label: "Checking local models…", tone: "pending" }
     : catalogError && !modelAvailable ? { label: "Could not check local models.", detail: catalogError, tone: "error",
-        action: { label: "Retry checking models", run: () => { void studio.refresh(); } } }
+        action: { label: refreshingStatus ? "Checking…" : "Retry checking models", run: refreshStatus } }
     : install?.status === "failed" && !modelAvailable && (!selectedModel || selectedModel === install.modelId || repairTarget?.id === install.modelId)
       ? { label: repairing ? "Model repair failed." : "Model download failed.", detail: install.error, tone: "error", action: { label: "Open model setup", run: openModels } }
     : install?.status === "paused" && !modelAvailable
@@ -551,6 +586,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       : loadingJob.phase || "Loading model…"
     : startingLoadHere ? stopping ? "Cancelling model load…" : "Preparing model…"
     : reconnecting ? "Reconnecting to the running chat…"
+    : searchingWeb ? "Searching web…"
+    : readingProjectFile ? "Reading project file…"
     : studio.attachingDocument ? "Reading documents…"
     : otherResponseThread ? runningThread ? "A response is running in another chat" : "A response is starting in another chat" : "";
   const streamId = displayJobId && !liveJob?.inspection && !inspectionMessageId ? `response-${displayJobId}` : null;
@@ -707,7 +744,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   }, []);
 
   const [fetchingUrl, setFetchingUrl] = useState(false);
-  const [searchingWeb, setSearchingWeb] = useState(false);
   const canSend = studio.attachmentReady && !busy && !attachingImage && !searchingWeb && modelAvailable && !runtimeIssue && !incompatibleImages && !draftTooLong && (!!activeThread.draft.trim() || hasDraftImage);
   const voiceMode = useVoiceMode();
   const voice = useVoiceDictation(useCallback((spoken: string) => {
@@ -794,8 +830,14 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   };
 
   const submit = () => {
-    if (!canSend || searchingWeb) return;
     const rawDraft = activeThread.draft;
+    if (responseHere && rawDraft.trim() && !draftTooLong && !hasDraftImage) {
+      setQueuedPrompt({ threadId: activeThread.id, text: rawDraft.trim() });
+      studio.updateThread(activeThread.id, { draft: "" });
+      inputRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (!canSend || searchingWeb) return;
     jumpToLatest();
     inputRef.current?.focus({ preventScroll: true });
     if (activeThread.webGrounding && rawDraft.trim()) {
@@ -874,7 +916,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       }
     }
     void studio.retry(activeThread.id);
-  }, [activeThread.id, activeThread.messages, activeThread.webGrounding, inputRef, jumpToLatest, studio]);
+  }, [activeThread.id, activeThread.messages, activeThread.webGrounding, inputRef, jumpToLatest, studio.retry]);
   const continueReply = useCallback((id: string) => {
     jumpToLatest();
     inputRef.current?.focus({ preventScroll: true });
@@ -1073,30 +1115,51 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
 
   // Live streaming telemetry (TTFT + approximate tok/s) for active generation
   const liveStreamChars = (replyContent?.length ?? 0) + (replyReasoning?.length ?? 0);
-  if (runningHere && displayJobId) {
+  const [liveTelemetry, setLiveTelemetry] = useState<{ ttft: string; tps: string; tokens: number } | null>(null);
+  useEffect(() => {
+    if (!runningHere || !displayJobId) {
+      if (streamTimingRef.current.jobId !== null) {
+        streamTimingRef.current = { jobId: null, startedAt: 0, firstTokenAt: null };
+      }
+      setLiveTelemetry((prev) => (prev === null ? prev : null));
+      return;
+    }
+    const now = performance.now();
     if (streamTimingRef.current.jobId !== displayJobId) {
-      streamTimingRef.current = { jobId: displayJobId, startedAt: performance.now(), firstTokenAt: null };
+      streamTimingRef.current = { jobId: displayJobId, startedAt: now, firstTokenAt: null };
     }
-    if (liveStreamChars > 0 && streamTimingRef.current.firstTokenAt === null) {
-      streamTimingRef.current.firstTokenAt = performance.now();
+    if (liveStreamChars <= 0) {
+      setLiveTelemetry((prev) => (prev === null ? prev : null));
+      return;
     }
-  } else if (streamTimingRef.current.jobId !== null) {
-    streamTimingRef.current = { jobId: null, startedAt: 0, firstTokenAt: null };
-  }
-  const liveTelemetry = useMemo(() => {
-    if (!runningHere || !displayJobId || liveStreamChars <= 0) return null;
+    const firstTokenAt = streamTimingRef.current.firstTokenAt ?? now;
+    streamTimingRef.current.firstTokenAt = firstTokenAt;
     const timing = streamTimingRef.current;
-    if (!timing.firstTokenAt) return null;
-    const ttftSec = Math.max(0.01, (timing.firstTokenAt - timing.startedAt) / 1000);
-    const decodeSec = Math.max(0.05, (performance.now() - timing.firstTokenAt) / 1000);
+    const ttftSec = Math.max(0.01, (firstTokenAt - timing.startedAt) / 1000);
+    const decodeSec = Math.max(0.05, (now - firstTokenAt) / 1000);
     const approxTokens = Math.max(1, Math.round(liveStreamChars / 4));
     const tps = approxTokens / decodeSec;
-    return {
+    setLiveTelemetry({
       ttft: ttftSec < 10 ? `${ttftSec.toFixed(2)}s` : `${ttftSec.toFixed(1)}s`,
       tps: tps.toFixed(1),
       tokens: approxTokens,
-    };
+    });
   }, [displayJobId, liveStreamChars, runningHere]);
+
+  const handleToggleMcpServer = useCallback((name: string) => {
+    const current = activeThread.mcpServers ?? [];
+    const next = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
+    studio.updateThread(threadId, { mcpServers: next.length ? next : undefined });
+  }, [activeThread.mcpServers, studio.updateThread, threadId]);
+
+  const handleToggleWebGrounding = useCallback(() => {
+    studio.updateThread(threadId, { webGrounding: !activeThread.webGrounding });
+  }, [activeThread.webGrounding, studio.updateThread, threadId]);
+
+  const handleClearDraft = useCallback(() => {
+    studio.updateThread(threadId, { draft: "" });
+    inputRef.current?.focus({ preventScroll: true });
+  }, [inputRef, studio.updateThread, threadId]);
 
   // @ mentions popover for attached documents, project workspace files & installed models
   const mentionMatch = useMemo(() => {
@@ -1154,8 +1217,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
           label: `@${wf.path}`,
           detail: "Project file · attach",
           apply: () => {
+            if (readingProjectFile) return;
             const prefix = activeThread.draft.slice(0, activeThread.draft.length - mentionMatch.tokenLength);
             inputRef.current?.focus({ preventScroll: true });
+            setReadingProjectFile(true);
             void readProjectFile(workspaceRoot, wf.path)
               .then(async (res) => {
                 const ext = res.name.includes(".") ? res.name.split(".").pop()?.toLowerCase() ?? "" : "";
@@ -1180,7 +1245,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
               })
               .catch((err) => {
                 notify(err instanceof Error ? err.message : `Could not read ${wf.path}.`, "error");
-              });
+              })
+              .finally(() => setReadingProjectFile(false));
           },
         });
       }
@@ -1203,7 +1269,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       }
     }
     return items.slice(0, 10);
-  }, [activeFolder?.workspacePath, activeThread.draft, activeThread.id, changeModel, documents, inputRef, installedModels, mentionMatch, selectedModel, stageDocuments, studio, workspaceFiles]);
+  }, [activeFolder?.workspacePath, activeThread.draft, activeThread.id, changeModel, documents, inputRef, installedModels, mentionMatch, readingProjectFile, selectedModel, stageDocuments, studio, threadId, workspaceFiles]);
   useEffect(() => {
     setMentionIndex(0);
   }, [mentionMatch?.query]);
@@ -1470,9 +1536,70 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
         <div className="text-transcript" ref={transcriptRef}>
         {!activeThread.messages.length && !runningHere ? (
           <div className="text-empty-state">
-            <h3>What can I help with?</h3>
-            {modelNotice && <ChatModelReadiness notice={modelNotice} actionRef={bindModelAction} />}
-            {!hasDraftImage && studio.statusLoaded && !catalogError && !installing && !studio.modelAction && modelNotice?.tone !== "error" && canUseImageSetup && status.ggufAvailable === true && !canCreateImage &&
+            <h3>{showFtueStarter ? "Welcome to Fern" : "What can I help with?"}</h3>
+            {showFtueStarter && starterModel ? (
+              <div className="text-ftue-card" role="region" aria-label="Starter chat model">
+                <div className="text-ftue-card-copy">
+                  <strong>{starterModel.name}</strong>
+                  <p role={install?.status === "failed" ? "alert" : undefined}>
+                    {installing
+                      ? (install?.phase || `Downloading ${starterModel.name}…`)
+                      : install?.status === "paused"
+                        ? "Download paused — resume whenever you are ready."
+                        : install?.status === "failed"
+                          ? (install.error || "Download interrupted. Retry to continue.")
+                          : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes ? "Chat & vision" : "Fast local chat"} · Matched to your ${studio.computeDevice === "CPU" ? "CPU" : "local GPU"}`}
+                  </p>
+                  {installing ? (
+                    <div className="text-ftue-progress" role="status" aria-live="polite">
+                      <ProgressBar aria-label={`${starterModel.name} download progress`} />
+                    </div>
+                  ) : null}
+                </div>
+                <div className="text-ftue-card-actions">
+                  {installing ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        disabled={Boolean(studio.modelAction) || !install?.id || install.status === "pausing"}
+                        onClick={() => {
+                          if (install?.id) void studio.pauseRecommendedModel(install.id);
+                        }}
+                      >
+                        {install?.status === "pausing" ? "Pausing…" : "Pause"}
+                      </Button>
+                      <Button ref={bindModelAction} variant="ghost" onClick={openModels}>
+                        View in Models
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        variant="primary"
+                        loading={Boolean(studio.modelAction)}
+                        disabled={busy || Boolean(studio.modelAction)}
+                        onClick={() => void studio.installRecommendedModel(starterModel.id, false)}
+                      >
+                        {!studio.modelAction ? <Download size={15} aria-hidden="true" /> : null}
+                        <span>
+                          {install?.status === "paused"
+                            ? "Resume download"
+                            : install?.status === "failed"
+                              ? "Retry download"
+                              : "Download & start chatting"}
+                        </span>
+                      </Button>
+                      <Button ref={bindModelAction} variant="secondary" onClick={openModels}>
+                        Browse models
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ) : (
+              modelNotice && <ChatModelReadiness notice={modelNotice} actionRef={bindModelAction} />
+            )}
+            {!hasDraftImage && studio.statusLoaded && !catalogError && !installing && !studio.modelAction && !runtimeIssue && modelNotice?.tone !== "error" && canUseImageSetup && status.ggufAvailable === true && !canCreateImage &&
               <Button variant="ghost" onClick={openImageSetup}>Set up images in chat</Button>}
             {canCreateImage && <Button variant="ghost" onClick={() => {
               if (!activeThread.draft.trim()) studio.updateThread(activeThread.id, { draft: "Create a small poster with a red circle on cream, then describe what you see." });
@@ -1488,14 +1615,14 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
         </div>
       </div>
 
-      <footer className="text-composer-area">
+      <footer className="text-composer-area" hidden={arenaActive}>
         {studio.storageError && <InlineNotice tone="error" announce
           actions={<Button variant="secondary" onClick={studio.retryStorage}>Retry saving chats</Button>}>
           {studio.storageError}
         </InlineNotice>}
         {chatErrorNotice ? (panel !== "settings" && chatErrorNotice)
           : catalogNotice && <InlineNotice tone="error" announce
-            actions={<Button variant="secondary" onClick={() => { void studio.refresh(); }}>Refresh status</Button>}>
+            actions={<Button variant="secondary" loading={refreshingStatus} onClick={refreshStatus}>{refreshingStatus ? "Refreshing…" : "Refresh status"}</Button>}>
             {catalogNotice}
           </InlineNotice>}
         {!empty && modelNotice && <ChatModelReadiness notice={modelNotice} actionRef={bindModelAction} />}
@@ -1745,29 +1872,22 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
               : attachingImage ? "Attaching image…" : "Attach chat image · Paste or drop an image"}
             mcpServers={mcpServers}
             selectedMcpServers={activeThread.mcpServers}
-            onToggleMcpServer={(name) => {
-              const current = activeThread.mcpServers ?? [];
-              const next = current.includes(name) ? current.filter((item) => item !== name) : [...current, name];
-              studio.updateThread(activeThread.id, { mcpServers: next.length ? next : undefined });
-            }}
+            onToggleMcpServer={handleToggleMcpServer}
             onOpenMcpSettings={onOpenDeveloper}
             webGrounding={activeThread.webGrounding}
-            onToggleWebGrounding={() => studio.updateThread(activeThread.id, { webGrounding: !activeThread.webGrounding })}
+            onToggleWebGrounding={handleToggleWebGrounding}
             voiceMode={voiceMode.enabled}
             onToggleVoiceMode={toggleVoiceMode}
             voiceRecording={voice.recording}
             voiceTranscribing={voice.transcribing}
             onToggleVoice={voice.toggle}
             mode={selected?.supportsReasoning ? activeThread.mode : undefined} model={selectedModel} models={modelOptions}
-            responding={canStop} stopping={stopping} stopRef={bindStopControl}
+            responding={canStop} searchingWeb={searchingWeb} stopping={stopping} stopRef={bindStopControl}
             sendTooltip={responseHere ? "" : attachingImage ? "Attaching image…"
               : activity || unavailableReason || (draftTooLong ? PROMPT_LIMIT_MESSAGE : "Send message")}
             onAttachDocuments={stageDocuments} onAttachImage={stageAttachment} onChangeMode={changeMode}
             onChangeModel={changeModel}
-            onClearDraft={() => {
-              studio.updateThread(activeThread.id, { draft: "" });
-              inputRef.current?.focus({ preventScroll: true });
-            }}
+            onClearDraft={handleClearDraft}
             onManageModels={openModels} onOpenModelPicker={studio.refreshModels} onStop={stopFromComposer} />
         </ComposerSurface>
         {draftTooLong && <p id={draftLimitId} role="status" className="text-composer-limit">{PROMPT_LIMIT_MESSAGE} Shorten the draft or choose a GGUF model.</p>}
@@ -1804,7 +1924,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
         <TextReplyAnnouncement key={activeThread.id} jobId={displayJobId} inspectionMessageId={inspectionMessageId}
           messages={activeThread.messages} conversation={feedRef} root={replyAnnouncementRoot} paneName={paneName} />
         {empty && <div className="text-empty-footer">
-          {modelNotice?.tone !== "error" && !catalogError && !hasDraftImage && !activeThread.draft.trim() && (
+          {modelAvailable && !runtimeIssue && modelNotice?.tone !== "error" && !catalogError && !hasDraftImage && !activeThread.draft.trim() && (
             <div className="text-starter-chips" role="group" aria-label="Prompt starters">
               {[
                 { label: "Explain a concept", seed: "Explain how " },

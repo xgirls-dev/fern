@@ -138,16 +138,22 @@ export function ArtifactDrawer({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
   return (
     <aside
       className="artifact-drawer"
+      tabIndex={-1}
       aria-label="Interactive artifact canvas"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          onClose();
-        }
-      }}
     >
       <div className="artifact-drawer-header">
         <div className="artifact-drawer-title">

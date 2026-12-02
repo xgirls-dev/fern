@@ -28,9 +28,19 @@ _SAFE_CHILD_ENV_KEYS = frozenset({
 })
 
 
+_BLOCKED_CHILD_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "COMSPEC", "WINDIR", "SYSTEMROOT",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "PYTHONSTARTUP", "PYTHONPATH", "NODE_OPTIONS", "BASH_ENV", "ENV",
+})
+
+
 def _build_child_env(extra_env: dict[str, str]) -> dict[str, str]:
     base = {k: v for k, v in os.environ.items() if k.upper() in _SAFE_CHILD_ENV_KEYS}
-    base.update(extra_env)
+    for k, v in extra_env.items():
+        if k.upper() in _BLOCKED_CHILD_ENV_KEYS:
+            continue
+        base[k] = v
     return base
 
 
@@ -194,7 +204,7 @@ class _PersistentMcpClient:
 
     def request(self, method: str, params: dict[str, Any], *, timeout: float) -> tuple[dict[str, Any], dict[str, Any]]:
         with self._lock:
-            self._start_locked(timeout=min(timeout, 8.0))
+            self._start_locked(timeout=min(max(timeout, 20.0), 45.0))
             msg = self._rpc_locked(method, params, timeout=timeout)
             return msg, dict(self.server_info)
 
@@ -263,7 +273,7 @@ class MCPHub:
         self._reaper_stop = threading.Event()
         self._reaper_thread = threading.Thread(target=self._idle_reaper_loop, daemon=True, name="fern-mcp-reaper")
         self._reaper_thread.start()
-        atexit.register(self.close_all)
+        atexit.register(self.shutdown)
 
     def _idle_reaper_loop(self) -> None:
         while not self._reaper_stop.wait(60.0):
@@ -279,7 +289,7 @@ class MCPHub:
             entry[1].close()
 
     def close_all(self) -> None:
-        self._reaper_stop.set()
+        """Close all pooled MCP child processes while keeping the idle reaper active."""
         with self._lock:
             entries = list(self._pool.values())
             self._pool.clear()
@@ -288,6 +298,11 @@ class MCPHub:
                 client.close()
             except Exception:
                 pass
+
+    def shutdown(self) -> None:
+        """Stop the idle reaper and close all pooled MCP child processes on exit."""
+        self._reaper_stop.set()
+        self.close_all()
 
     def _reap_idle(self) -> None:
         now = time.monotonic()
@@ -594,19 +609,30 @@ class MCPHub:
         }
 
     def list_all_tools(self, *, timeout: float = 5.0) -> list[dict[str, Any]]:
-        """Discover all tools across enabled MCP servers and return OpenAI-compatible descriptors."""
-        discovered: list[dict[str, Any]] = []
-        for server in self.list_servers():
-            if not server.get("enabled"):
-                continue
+        """Discover all tools across enabled MCP servers in parallel and return OpenAI-compatible descriptors."""
+        enabled_servers = [s for s in self.list_servers() if s.get("enabled")]
+        if not enabled_servers:
+            return []
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _probe_one(server: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
             try:
                 probe = self.probe_server(server["name"], timeout=timeout)
+                return server["name"], list(probe.get("tools") or [])
             except Exception:
-                continue
-            for tool in probe.get("tools") or []:
-                qualified = f"mcp__{server['name']}__{tool['name']}"
+                return server["name"], []
+
+        max_workers = min(6, len(enabled_servers))
+        discovered: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="fern-mcp-probe") as pool:
+            results = list(pool.map(_probe_one, enabled_servers))
+
+        for server_name, tools in results:
+            for tool in tools:
+                qualified = f"mcp__{server_name}__{tool['name']}"
                 discovered.append({
-                    "server": server["name"],
+                    "server": server_name,
                     "tool": tool["name"],
                     "qualifiedName": qualified,
                     "description": tool.get("description") or "",
@@ -615,7 +641,7 @@ class MCPHub:
                         "type": "function",
                         "function": {
                             "name": qualified,
-                            "description": tool.get("description") or f"MCP tool {tool['name']} from {server['name']}",
+                            "description": tool.get("description") or f"MCP tool {tool['name']} from {server_name}",
                             "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
                         },
                     },

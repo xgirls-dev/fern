@@ -42,11 +42,11 @@ try {
   assert.deepEqual(models.map((model) => model.id), ["klein-4b-mlx"]);
 
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
-  const klein = page.getByRole("heading", { name: "Klein 4B · MLX", exact: true });
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
+  await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Image", exact: true }).click();
+  const klein = page.getByRole("heading", { name: "FLUX.2 Klein 4B · MLX", exact: true });
   await expect(klein).toBeVisible();
-  await page.getByRole("button", { name: "Text", exact: true }).click();
+  await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Text", exact: true }).click();
   await expect(page.getByText("Gemma 4 E4B · GGUF", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Qwen2.5 0.5B Instruct", exact: true })).toBeVisible();
   await (await app.browserWindow(page)).evaluate((window) => window.webContents.setBackgroundThrottling(false));

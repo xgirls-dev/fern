@@ -3,7 +3,7 @@ import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { getApiBaseUrl } from "../lib/api";
 import type { LoraSelection } from "../lib/types";
-import { Button, Checkbox, Input } from "./ui/controls";
+import { Button, Checkbox, Input, ProgressBar } from "./ui/controls";
 import { Disclosure } from "./ui/Disclosure";
 import { TooltipIconButton } from "./ui/Tooltip";
 
@@ -65,7 +65,10 @@ export function ImageLoraFields({ loras, onChange, disabled, error }: {
     } catch (error) { setLoraError(error instanceof Error ? error.message : "Could not download the LoRA."); }
     finally { setStartingLoraDownload(false); }
   };
+  const [pickingLoras, setPickingLoras] = useState(false);
   const addLoras = async () => {
+    if (pickingLoras) return;
+    setPickingLoras(true);
     try {
       const paths = await window.studio.pickLoraFiles();
       const existing = new Set(loras.map((item) => item.path.toLowerCase()));
@@ -80,6 +83,8 @@ export function ImageLoraFields({ loras, onChange, disabled, error }: {
       onChange(next);
     } catch (error) {
       setLoraError(error instanceof Error ? error.message : "Could not open the file picker.");
+    } finally {
+      setPickingLoras(false);
     }
   };
   return <fieldset className="image-lora-fields" disabled={disabled} aria-label="LoRAs">
@@ -99,11 +104,11 @@ export function ImageLoraFields({ loras, onChange, disabled, error }: {
         </div>
       </div>
     ))}
-    <Button variant="ghost" className="lora-add" disabled={loras.length >= 4} onClick={() => void addLoras()}><Plus size={16} aria-hidden="true" /> Add LoRA files</Button>
+    <Button variant="ghost" className="lora-add" loading={pickingLoras} disabled={loras.length >= 4 || pickingLoras} onClick={() => void addLoras()}>{!pickingLoras ? <Plus size={16} aria-hidden="true" /> : null} Add LoRA files</Button>
     <Disclosure className="lora-download" label="Download from a link" onOpenChange={setLoraDownloadOpen}><div className="lora-download-content">
       <label htmlFor={linkId}>Hugging Face or Civitai link</label>
       <Input id={linkId} type="url" placeholder="https://…" value={loraUrl} onChange={(event) => setLoraUrl(event.target.value)} disabled={startingLoraDownload || ["checking", "downloading"].includes(loraDownload.status)} />
-      {["checking", "downloading"].includes(loraDownload.status) ? <><p role="status">{loraDownload.status === "checking" ? "Checking link…" : `Downloading ${loraDownload.name ?? "LoRA"}…`}</p><progress aria-label="LoRA download" {...(loraDownload.bytes ? { value: loraDownload.downloaded ?? 0, max: loraDownload.bytes } : {})} /><Button onClick={() => void downloadLora(true)} disabled={startingLoraDownload}>Cancel download</Button></> : <Button disabled={!loraUrl.trim() || startingLoraDownload || loras.length >= 4} onClick={() => void downloadLora()}>Download LoRA</Button>}
+      {["checking", "downloading"].includes(loraDownload.status) ? <><p role="status">{loraDownload.status === "checking" ? "Checking link…" : `Downloading ${loraDownload.name ?? "LoRA"}…`}</p><ProgressBar aria-label="LoRA download" value={loraDownload.bytes ? (loraDownload.downloaded ?? 0) : null} max={loraDownload.bytes || 100} /><Button onClick={() => void downloadLora(true)} disabled={startingLoraDownload}>Cancel download</Button></> : <Button disabled={!loraUrl.trim() || startingLoraDownload || loras.length >= 4} onClick={() => void downloadLora()}>Download LoRA</Button>}
       {loraDownload.status === "complete" && loraDownload.path ? <div className="lora-downloaded"><span title={loraDownload.name}>{loraDownload.name} downloaded</span><Button disabled={loras.length >= 4 || loras.some((item) => item.path.toLowerCase() === loraDownload.path!.toLowerCase())} onClick={() => onChange([...loras, { path: loraDownload.path!, strength: 1, enabled: true, label: downloadedLoraLabel(loraUrl, loraDownload.path!) }])}>Add to thread</Button></div> : null}
       {loraDownload.status === "failed" ? <p role="alert" className="field-error">{loraDownload.error || "Download failed."}</p> : null}
     </div></Disclosure>

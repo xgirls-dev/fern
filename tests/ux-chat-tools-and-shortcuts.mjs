@@ -54,11 +54,10 @@ try {
   await expect(webChip).toBeVisible();
   await webChip.click();
   await expect(webChip).toHaveAttribute("aria-pressed", "true");
-  const voiceModeChip = page.getByRole("button", { name: "Voice mode", exact: true });
-  await expect(voiceModeChip).toBeVisible();
-  await voiceModeChip.click();
-  await expect(voiceModeChip).toHaveAttribute("aria-pressed", "true");
   await page.keyboard.press("Escape");
+  const voiceModeBtn = button("Enable read replies aloud");
+  await expect(voiceModeBtn).toBeVisible();
+  await voiceModeBtn.click();
   const voiceBanner = page.getByRole("region", { name: "Voice mode status" });
   await expect(voiceBanner).toBeVisible();
   await voiceBanner.getByRole("button", { name: "Exit", exact: true }).click();
@@ -168,7 +167,7 @@ try {
   assert(qcTheme.bg.length > 0, `Quick-Chat --background token must be populated, got "${qcTheme.bg}"`);
 
   assert.deepEqual(errors, [], `Unexpected console/page errors: ${errors.join("; ")}`);
-  console.log("PASS ux-excellence-roadmap");
+  console.log("PASS ux-chat-tools-and-shortcuts");
 } finally {
   await close();
 }

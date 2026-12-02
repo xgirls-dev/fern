@@ -36,8 +36,8 @@ try {
   });
 
   await page.reload();
-  await button("New thread").click();
-  await page.getByRole("menuitem", { name: "Create speech", exact: true }).click();
+  await button("Create").click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   const setup = button("Set up model");
   const script = page.getByRole("textbox", { name: "Text to speak", exact: true });
   await script.fill(draft);
@@ -70,18 +70,19 @@ try {
   await expect(setup).not.toHaveAccessibleDescription(/Download/);
   await page.getByRole("group", { name: "Model size" }).getByRole("button", { name: /^0\.6B/ }).click();
 
-  await button("Settings").click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
-  await button("Audio").click();
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
+  await button("Speech").click();
   const audioCard = (name) => page.getByRole("article").filter({ has: page.getByRole("heading", { name, exact: true }) });
   await expect(audioCard(preset.label).getByRole("button", { name: "Install", exact: true }))
     .toHaveAccessibleDescription(/Download\s+2\.17 GB\s+Device\s+Intel GPU\s+Free space\s+At least 2\.72 GB/);
   await expect(audioCard(largePreset.label).getByRole("button", { name: "Set up runtime", exact: true }))
     .toHaveAccessibleDescription(/Device\s+Intel GPU.*runtime is set up separately/);
 
+  await button("Settings").click();
   await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
   await chooseSelectOption(page.getByLabel("Generation device", { exact: true }), "CPU");
-  await button("Audio thread: New audio thread").click();
+  if (await button("Expand sidebar").isVisible()) await button("Expand sidebar").click();
+  await button("Speech thread: New audio thread").click();
   await expect(script).toHaveValue(draft);
   await expect(setup).toHaveAccessibleDescription(/Device\s+CPU/);
   assert.equal(setupCalls.length, 0, "Opening setup and changing preferences never starts a download.");

@@ -40,7 +40,7 @@ try {
   assert(await page.locator("#width").isVisible());
   await button("Close image settings").click();
 
-  await button("Images").click();
+  await button("Library").click();
   const firstCard = page.locator(".thumb-wrap").filter({ has: button(/^Review.*audit-1\.png$/) });
   await firstCard.hover();
   await firstCard.getByRole("button", { name: "Image actions for audit-1.png", exact: true }).click();
@@ -70,7 +70,7 @@ try {
   assert(actionBox && actionBox.height >= 26 && actionBox.width >= 26);
   assert(threadBox && threadBox.x + threadBox.width <= actionBox.x + 1, "thread title and action remain separate");
 
-  await button("Images").click();
+  await button("Library").click();
   await button(/^Review.*audit-1\.png$/).click();
   await button("Render info").click();
   assert(await page.locator(".viewer-info .render-metadata").isVisible());
@@ -106,7 +106,8 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Close preview").click();
   await button("Stable title").click();
-  await button("Render info").click();
+  await page.locator(".output-bar").getByRole("button", { name: /^Image actions for / }).click();
+  await page.getByRole("menu", { name: "Image actions", exact: true }).getByRole("menuitem", { name: "Render info", exact: true }).click();
   const selected = page.getByRole("complementary", { name: "Selected image" });
   await selected.getByText("1920 x 1088", { exact: true }).waitFor();
   await selected.getByRole("button", { name: "Use render settings" }).click();

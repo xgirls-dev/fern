@@ -14,7 +14,12 @@ async function runWorkspaceBackupTool(...args: string[]) {
   try {
     const { stdout } = await runFile(getPythonExecutable(), [
       join(dirname(getApiScriptPath()), "workspace_backup.py"), ...args,
-    ], { env: getPythonEnvironment(), windowsHide: true });
+    ], {
+      env: getPythonEnvironment(),
+      windowsHide: true,
+      timeout: 300_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
     return JSON.parse(stdout) as { createdAt: string; fileCount: number; size: number };
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim();
@@ -66,7 +71,7 @@ export function registerWorkspaceIpc(workspaces: WorkspaceProfiles, getWindow: (
   };
   const restartWorkspace = () => {
     setImmediate(() => {
-      app.relaunch();
+      app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : undefined);
       app.quit();
     });
   };

@@ -18,6 +18,47 @@ import local_embeddings
 
 MAX_INSPECTOR_ENTRIES = 60
 DEFAULT_DEVELOPER_PORT = 1234
+MAX_EMBEDDING_INPUTS = 128
+MAX_EMBEDDING_TOTAL_CHARS = 1_000_000
+
+
+def _is_loopback_host_header(host_header: str | None) -> bool:
+    if not host_header:
+        return True
+    raw = host_header.strip().lower()
+    if raw.startswith("["):
+        host = raw.split("]", 1)[0] + "]"
+        return host == "[::1]"
+    host = raw.split(":", 1)[0]
+    return host in ("127.0.0.1", "localhost", "::1")
+
+
+def _normalize_openai_tool_calls(tool_calls: Any) -> list[dict[str, Any]]:
+    if not isinstance(tool_calls, list) or not tool_calls:
+        return []
+    normalized: list[dict[str, Any]] = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        raw_args = tc.get("arguments")
+        if raw_args is None:
+            raw_args = fn.get("arguments")
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        elif raw_args is None:
+            args_str = "{}"
+        else:
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        normalized.append({
+            "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
+            "type": "function",
+            "function": {
+                "name": str(tc.get("name") or fn.get("name") or ""),
+                "arguments": args_str,
+            },
+        })
+    return normalized
 
 
 def _is_loopback_origin(origin: str | None) -> bool:
@@ -186,6 +227,9 @@ class LocalAIServerManager:
                         )
 
                 def _check_origin(self) -> bool:
+                    if host_value in ("127.0.0.1", "localhost") and not _is_loopback_host_header(self.headers.get("Host")):
+                        self._send_json(403, {"error": {"message": "Non-loopback Host header blocked.", "type": "permission_error"}})
+                        return False
                     origin = self.headers.get("Origin")
                     if origin and not _is_loopback_origin(origin):
                         self._send_json(403, {"error": {"message": "Cross-origin requests from non-loopback origins are blocked.", "type": "permission_error"}})
@@ -203,6 +247,17 @@ class LocalAIServerManager:
                     return ok
 
                 def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+                    if code >= 400 and not getattr(self, "_body_consumed", False):
+                        try:
+                            unread = int((self.headers.get("Content-Length") or "0").strip())
+                        except ValueError:
+                            unread = 0
+                        if 0 < unread <= 65536:
+                            try:
+                                self.rfile.read(unread)
+                                self._body_consumed = True
+                            except OSError:
+                                pass
                     raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                     self.send_response(code)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -212,12 +267,28 @@ class LocalAIServerManager:
                     self.wfile.write(raw)
 
                 def _read_json(self) -> dict[str, Any]:
-                    length = int(self.headers.get("Content-Length", "0"))
+                    self._body_consumed = True
+                    raw_len = (self.headers.get("Content-Length") or "0").strip()
+                    try:
+                        length = int(raw_len)
+                    except ValueError as err:
+                        raise ValueError("Invalid Content-Length header.") from err
                     if length <= 0:
                         return {}
                     if length > 32 * 1024 * 1024:
                         raise ValueError("Request body exceeds 32 MB limit.")
-                    parsed = json.loads(self.rfile.read(length).decode("utf-8"))
+                    prev_timeout = self.connection.gettimeout()
+                    try:
+                        self.connection.settimeout(30.0)
+                        raw = self.rfile.read(length)
+                    finally:
+                        try:
+                            self.connection.settimeout(prev_timeout)
+                        except OSError:
+                            pass
+                    if len(raw) < length:
+                        raise ValueError("Truncated JSON request body.")
+                    parsed = json.loads(raw.decode("utf-8"))
                     if not isinstance(parsed, dict):
                         raise ValueError("JSON body must be an object.")
                     return parsed
@@ -360,8 +431,10 @@ class LocalAIServerManager:
                     resp_id = f"resp_{uuid.uuid4().hex[:20]}"
                     msg_id = f"msg_{uuid.uuid4().hex[:20]}"
                     model_id: str | None = None
+                    stream = False
                     try:
                         body = self._read_json()
+                        stream = bool(body.get("stream", False))
                         model = self._resolve_model(body.get("model"))
                         model_id = str(model["id"])
                         instructions = str(body.get("instructions") or "").strip() or None
@@ -391,42 +464,149 @@ class LocalAIServerManager:
                         return
 
                     cancel = threading.Event()
-                    chunks: list[str] = []
-                    try:
-                        result = manager._run_completion(request_spec, chunks.append, lambda _r: None, cancel)
-                        output_text = "".join(chunks) or str(result.get("text") or "")
-                        in_toks = int(result.get("inputTokens") or 0)
-                        out_toks = int(result.get("outputTokens") or 0)
-                        tps = float(result.get("tokensPerSecond") or 0.0)
-                        self._send_json(200, {
-                            "id": resp_id,
-                            "object": "response",
-                            "created_at": int(time.time()),
-                            "status": "completed",
-                            "model": model_id,
-                            "output": [{
-                                "id": msg_id,
-                                "type": "message",
+                    created_at = int(time.time())
+                    if not stream:
+                        chunks: list[str] = []
+                        try:
+                            result = manager._run_completion(request_spec, chunks.append, lambda _r: None, cancel)
+                            output_text = "".join(chunks) or str(result.get("text") or "")
+                            in_toks = int(result.get("inputTokens") or 0)
+                            out_toks = int(result.get("outputTokens") or 0)
+                            tps = float(result.get("tokensPerSecond") or 0.0)
+                            self._send_json(200, {
+                                "id": resp_id,
+                                "object": "response",
+                                "created_at": created_at,
                                 "status": "completed",
-                                "role": "assistant",
-                                "content": [{"type": "output_text", "text": output_text, "annotations": []}],
-                            }],
-                            "output_text": output_text,
-                            "usage": {
-                                "input_tokens": in_toks,
-                                "output_tokens": out_toks,
-                                "total_tokens": in_toks + out_toks,
-                            },
-                            "timings": {"tokens_per_second": round(tps, 2)},
+                                "model": model_id,
+                                "output": [{
+                                    "id": msg_id,
+                                    "type": "message",
+                                    "status": "completed",
+                                    "role": "assistant",
+                                    "content": [{"type": "output_text", "text": output_text, "annotations": []}],
+                                }],
+                                "output_text": output_text,
+                                "usage": {
+                                    "input_tokens": in_toks,
+                                    "output_tokens": out_toks,
+                                    "total_tokens": in_toks + out_toks,
+                                },
+                                "timings": {"tokens_per_second": round(tps, 2)},
+                            })
+                            manager.record_request({
+                                "id": resp_id, "timestamp": time.time(), "method": "POST", "path": "/v1/responses",
+                                "model": model_id, "status": 200, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                                "promptTokens": in_toks, "completionTokens": out_toks,
+                                "tokensPerSecond": round(tps, 1), "stream": False,
+                            })
+                        except Exception as error:
+                            self._send_json(500, {"error": {"message": str(error), "type": "server_error"}})
+                        return
+
+                    # Streaming SSE path for OpenAI Responses API
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self._send_cors()
+                    self.end_headers()
+
+                    def send_event(name: str, data: dict[str, Any]) -> None:
+                        self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+
+                    events: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+                    def worker() -> None:
+                        try:
+                            res = manager._run_completion(
+                                request_spec,
+                                lambda text: events.put(("token", text)),
+                                lambda _r: None,
+                                cancel,
+                            )
+                            events.put(("done", res))
+                        except Exception as exc:
+                            events.put(("error", str(exc)))
+
+                    t = threading.Thread(target=worker, daemon=True)
+                    t.start()
+                    status_code = 200
+                    err_msg = None
+                    result_meta: dict[str, Any] = {}
+                    accumulated: list[str] = []
+                    try:
+                        self.connection.settimeout(10)
+                        send_event("response.created", {
+                            "type": "response.created",
+                            "response": {"id": resp_id, "object": "response", "created_at": created_at, "status": "in_progress", "model": model_id, "output": []},
                         })
+                        send_event("response.output_item.added", {
+                            "type": "response.output_item.added",
+                            "output_index": 0,
+                            "item": {"id": msg_id, "type": "message", "status": "in_progress", "role": "assistant", "content": []},
+                        })
+                        while True:
+                            try:
+                                kind, item = events.get(timeout=15.0)
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
+                            if kind == "token":
+                                accumulated.append(item)
+                                send_event("response.output_text.delta", {
+                                    "type": "response.output_text.delta",
+                                    "item_id": msg_id, "output_index": 0, "content_index": 0, "delta": item,
+                                })
+                            elif kind == "done":
+                                result_meta = item or {}
+                                full_text = "".join(accumulated) or str(result_meta.get("text") or "")
+                                in_toks = int(result_meta.get("inputTokens") or 0)
+                                out_toks = int(result_meta.get("outputTokens") or 0)
+                                send_event("response.output_text.done", {
+                                    "type": "response.output_text.done",
+                                    "item_id": msg_id, "output_index": 0, "content_index": 0, "text": full_text,
+                                })
+                                send_event("response.completed", {
+                                    "type": "response.completed",
+                                    "response": {
+                                        "id": resp_id, "object": "response", "created_at": created_at, "status": "completed", "model": model_id,
+                                        "output": [{
+                                            "id": msg_id, "type": "message", "status": "completed", "role": "assistant",
+                                            "content": [{"type": "output_text", "text": full_text, "annotations": []}],
+                                        }],
+                                        "output_text": full_text,
+                                        "usage": {"input_tokens": in_toks, "output_tokens": out_toks, "total_tokens": in_toks + out_toks},
+                                    },
+                                })
+                                break
+                            elif kind == "error":
+                                status_code = 500
+                                err_msg = str(item)
+                                send_event("response.failed", {
+                                    "type": "response.failed",
+                                    "response": {"id": resp_id, "object": "response", "status": "failed", "error": {"message": err_msg}},
+                                })
+                                break
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                        cancel.set()
+                        if manager._cancel_completion is not None:
+                            try:
+                                manager._cancel_completion(cancel)
+                            except Exception:
+                                pass
+                    finally:
+                        t.join(timeout=2)
                         manager.record_request({
                             "id": resp_id, "timestamp": time.time(), "method": "POST", "path": "/v1/responses",
-                            "model": model_id, "status": 200, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
-                            "promptTokens": in_toks, "completionTokens": out_toks,
-                            "tokensPerSecond": round(tps, 1), "stream": False,
+                            "model": model_id, "status": status_code, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                            "promptTokens": int(result_meta.get("inputTokens") or 0),
+                            "completionTokens": int(result_meta.get("outputTokens") or 0),
+                            "tokensPerSecond": round(float(result_meta.get("tokensPerSecond") or 0.0), 1),
+                            "stream": True,
+                            **({"error": err_msg} if err_msg else {}),
                         })
-                    except Exception as error:
-                        self._send_json(500, {"error": {"message": str(error), "type": "server_error"}})
 
                 def _handle_embeddings(self) -> None:
                     started = time.perf_counter()
@@ -439,6 +619,10 @@ class LocalAIServerManager:
                             texts = raw_input
                         else:
                             raise ValueError("Field 'input' must be a string or list of strings.")
+                        if len(texts) > MAX_EMBEDDING_INPUTS:
+                            raise ValueError(f"At most {MAX_EMBEDDING_INPUTS} inputs are allowed per embeddings request.")
+                        if sum(len(t) for t in texts) > MAX_EMBEDDING_TOTAL_CHARS:
+                            raise ValueError("Total embedding input length exceeds 1,000,000 characters.")
                         model_name = str(body.get("model") or "fern-local-embed")
                         dims = int(body.get("dimensions") or 384)
                         dims = max(64, min(dims, 2048))
@@ -472,8 +656,10 @@ class LocalAIServerManager:
                     started = time.perf_counter()
                     req_id = f"cmpl-{uuid.uuid4().hex[:16]}"
                     model_id: str | None = None
+                    stream = False
                     try:
                         body = self._read_json()
+                        stream = bool(body.get("stream", False))
                         prompt_raw = body.get("prompt")
                         prompt = prompt_raw[0] if isinstance(prompt_raw, list) and prompt_raw else str(prompt_raw or "")
                         if not prompt.strip():
@@ -481,6 +667,8 @@ class LocalAIServerManager:
                         model = self._resolve_model(body.get("model"))
                         model_id = str(model["id"])
                         max_tokens = body.get("max_tokens") or 512
+                        stop = body.get("stop")
+                        stop_sequences = [stop] if isinstance(stop, str) else (stop if isinstance(stop, list) else [])
                         request_spec = {
                             "model": model,
                             "systemPrompt": None,
@@ -489,37 +677,118 @@ class LocalAIServerManager:
                             "temperature": float(body["temperature"]) if body.get("temperature") is not None else 0.2,
                             "topP": float(body["top_p"]) if body.get("top_p") is not None else 0.95,
                             "seed": int(body["seed"]) if body.get("seed") is not None else None,
-                            "stopSequences": [],
+                            "stopSequences": [str(s) for s in stop_sequences[:8]],
                             "responseFormat": body.get("response_format"),
                         }
                     except Exception as error:
                         self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
                         return
                     cancel = threading.Event()
-                    chunks: list[str] = []
+                    created = int(time.time())
+                    if not stream:
+                        chunks: list[str] = []
+                        try:
+                            result = manager._run_completion(request_spec, chunks.append, lambda _r: None, cancel)
+                            text = "".join(chunks) or str(result.get("text") or "")
+                            prompt_toks = int(result.get("inputTokens") or 0)
+                            comp_toks = int(result.get("outputTokens") or 0)
+                            tps = float(result.get("tokensPerSecond") or 0.0)
+                            self._send_json(200, {
+                                "id": req_id,
+                                "object": "text_completion",
+                                "created": created,
+                                "model": model_id,
+                                "choices": [{"text": text, "index": 0, "finish_reason": result.get("finishReason") or "stop"}],
+                                "usage": {"prompt_tokens": prompt_toks, "completion_tokens": comp_toks, "total_tokens": prompt_toks + comp_toks},
+                                "timings": {"tokens_per_second": round(tps, 2)},
+                            })
+                            manager.record_request({
+                                "id": req_id, "timestamp": time.time(), "method": "POST", "path": "/v1/completions",
+                                "model": model_id, "status": 200, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                                "promptTokens": prompt_toks, "completionTokens": comp_toks,
+                                "tokensPerSecond": round(tps, 1), "stream": False,
+                            })
+                        except Exception as error:
+                            self._send_json(500, {"error": {"message": str(error), "type": "server_error"}})
+                        return
+
+                    # Streaming SSE path for /v1/completions
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                    self.send_header("Cache-Control", "no-cache")
+                    self._send_cors()
+                    self.end_headers()
+
+                    events: queue.Queue[tuple[str, Any]] = queue.Queue()
+
+                    def worker() -> None:
+                        try:
+                            res = manager._run_completion(
+                                request_spec,
+                                lambda text: events.put(("token", text)),
+                                lambda _r: None,
+                                cancel,
+                            )
+                            events.put(("done", res))
+                        except Exception as exc:
+                            events.put(("error", str(exc)))
+
+                    t = threading.Thread(target=worker, daemon=True)
+                    t.start()
+                    status_code = 200
+                    err_msg = None
+                    result_meta: dict[str, Any] = {}
                     try:
-                        result = manager._run_completion(request_spec, chunks.append, lambda _r: None, cancel)
-                        text = "".join(chunks) or str(result.get("text") or "")
-                        prompt_toks = int(result.get("inputTokens") or 0)
-                        comp_toks = int(result.get("outputTokens") or 0)
-                        tps = float(result.get("tokensPerSecond") or 0.0)
-                        self._send_json(200, {
-                            "id": req_id,
-                            "object": "text_completion",
-                            "created": int(time.time()),
-                            "model": model_id,
-                            "choices": [{"text": text, "index": 0, "finish_reason": result.get("finishReason") or "stop"}],
-                            "usage": {"prompt_tokens": prompt_toks, "completion_tokens": comp_toks, "total_tokens": prompt_toks + comp_toks},
-                            "timings": {"tokens_per_second": round(tps, 2)},
-                        })
+                        self.connection.settimeout(10)
+                        while True:
+                            try:
+                                kind, item = events.get(timeout=15.0)
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
+                            if kind == "token":
+                                chunk = {
+                                    "id": req_id, "object": "text_completion", "created": created, "model": model_id,
+                                    "choices": [{"text": item, "index": 0, "finish_reason": None}],
+                                }
+                                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+                                self.wfile.flush()
+                            elif kind == "done":
+                                result_meta = item or {}
+                                final_chunk = {
+                                    "id": req_id, "object": "text_completion", "created": created, "model": model_id,
+                                    "choices": [{"text": "", "index": 0, "finish_reason": result_meta.get("finishReason") or "stop"}],
+                                }
+                                self.wfile.write(f"data: {json.dumps(final_chunk)}\n\n".encode("utf-8"))
+                                self.wfile.write(b"data: [DONE]\n\n")
+                                self.wfile.flush()
+                                break
+                            elif kind == "error":
+                                status_code = 500
+                                err_msg = str(item)
+                                self.wfile.write(f"data: {json.dumps({'error': {'message': err_msg}})}\n\n".encode("utf-8"))
+                                self.wfile.write(b"data: [DONE]\n\n")
+                                self.wfile.flush()
+                                break
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                        cancel.set()
+                        if manager._cancel_completion is not None:
+                            try:
+                                manager._cancel_completion(cancel)
+                            except Exception:
+                                pass
+                    finally:
+                        t.join(timeout=2)
                         manager.record_request({
                             "id": req_id, "timestamp": time.time(), "method": "POST", "path": "/v1/completions",
-                            "model": model_id, "status": 200, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
-                            "promptTokens": prompt_toks, "completionTokens": comp_toks,
-                            "tokensPerSecond": round(tps, 1), "stream": False,
+                            "model": model_id, "status": status_code, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                            "promptTokens": int(result_meta.get("inputTokens") or 0),
+                            "completionTokens": int(result_meta.get("outputTokens") or 0),
+                            "tokensPerSecond": round(float(result_meta.get("tokensPerSecond") or 0.0), 1),
+                            "stream": True,
+                            **({"error": err_msg} if err_msg else {}),
                         })
-                    except Exception as error:
-                        self._send_json(500, {"error": {"message": str(error), "type": "server_error"}})
 
                 def _handle_openai_chat(self) -> None:
                     started = time.perf_counter()
@@ -572,24 +841,9 @@ class LocalAIServerManager:
                             msg: dict[str, Any] = {"role": "assistant", "content": content}
                             if reasoning:
                                 msg["reasoning_content"] = reasoning
-                            tool_calls = result.get("toolCalls")
-                            if isinstance(tool_calls, list) and tool_calls:
-                                msg["tool_calls"] = [
-                                    {
-                                        "id": str(tc.get("id") or f"call_{uuid.uuid4().hex[:12]}"),
-                                        "type": "function",
-                                        "function": {
-                                            "name": str(tc.get("name") or (tc.get("function") or {}).get("name") or ""),
-                                            "arguments": (
-                                                tc.get("arguments")
-                                                if isinstance(tc.get("arguments"), str)
-                                                else json.dumps(tc.get("arguments") if tc.get("arguments") is not None else (tc.get("function") or {}).get("arguments") or {})
-                                            ),
-                                        },
-                                    }
-                                    for tc in tool_calls
-                                    if isinstance(tc, dict)
-                                ]
+                            tool_calls = _normalize_openai_tool_calls(result.get("toolCalls"))
+                            if tool_calls:
+                                msg["tool_calls"] = tool_calls
                             finish_reason = "tool_calls" if msg.get("tool_calls") else (result.get("finishReason") or "stop")
                             self._send_json(200, {
                                 "id": req_id,
@@ -650,6 +904,7 @@ class LocalAIServerManager:
                     err_msg = None
                     result_meta: dict[str, Any] = {}
                     try:
+                        self.connection.settimeout(10)
                         first_chunk = {
                             "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
                             "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
@@ -657,7 +912,12 @@ class LocalAIServerManager:
                         self.wfile.write(f"data: {json.dumps(first_chunk)}\n\n".encode("utf-8"))
                         self.wfile.flush()
                         while True:
-                            kind, payload_item = events.get()
+                            try:
+                                kind, payload_item = events.get(timeout=15.0)
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
                             if kind == "token":
                                 chunk = {
                                     "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
@@ -674,11 +934,42 @@ class LocalAIServerManager:
                                 self.wfile.flush()
                             elif kind == "done":
                                 result_meta = payload_item or {}
+                                tool_calls = _normalize_openai_tool_calls(result_meta.get("toolCalls"))
+                                if tool_calls:
+                                    tc_chunk = {
+                                        "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
+                                        "choices": [{
+                                            "index": 0,
+                                            "delta": {
+                                                "tool_calls": [
+                                                    {"index": idx, **tc}
+                                                    for idx, tc in enumerate(tool_calls)
+                                                ],
+                                            },
+                                            "finish_reason": None,
+                                        }],
+                                    }
+                                    self.wfile.write(f"data: {json.dumps(tc_chunk)}\n\n".encode("utf-8"))
+                                finish_reason = "tool_calls" if tool_calls else (result_meta.get("finishReason") or "stop")
                                 final_chunk = {
                                     "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
-                                    "choices": [{"index": 0, "delta": {}, "finish_reason": result_meta.get("finishReason") or "stop"}],
+                                    "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
                                 }
                                 self.wfile.write(f"data: {json.dumps(final_chunk)}\n\n".encode("utf-8"))
+                                prompt_toks = int(result_meta.get("inputTokens") or 0)
+                                comp_toks = int(result_meta.get("outputTokens") or 0)
+                                stream_opts = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else {}
+                                if stream_opts.get("include_usage") or prompt_toks > 0 or comp_toks > 0:
+                                    usage_chunk = {
+                                        "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
+                                        "choices": [],
+                                        "usage": {
+                                            "prompt_tokens": prompt_toks,
+                                            "completion_tokens": comp_toks,
+                                            "total_tokens": prompt_toks + comp_toks,
+                                        },
+                                    }
+                                    self.wfile.write(f"data: {json.dumps(usage_chunk)}\n\n".encode("utf-8"))
                                 self.wfile.write(b"data: [DONE]\n\n")
                                 self.wfile.flush()
                                 break
@@ -689,7 +980,7 @@ class LocalAIServerManager:
                                 self.wfile.write(b"data: [DONE]\n\n")
                                 self.wfile.flush()
                                 break
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                         cancel.set()
                         if manager._cancel_completion is not None:
                             try:
@@ -795,6 +1086,7 @@ class LocalAIServerManager:
                     status_code = 200
                     err_msg = None
                     try:
+                        self.connection.settimeout(10)
                         send_event("message_start", {
                             "type": "message_start",
                             "message": {
@@ -807,7 +1099,12 @@ class LocalAIServerManager:
                             "type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""},
                         })
                         while True:
-                            kind, item = events.get()
+                            try:
+                                kind, item = events.get(timeout=15.0)
+                            except queue.Empty:
+                                self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                                continue
                             if kind == "token":
                                 send_event("content_block_delta", {
                                     "type": "content_block_delta", "index": 0,
@@ -831,7 +1128,7 @@ class LocalAIServerManager:
                                 err_msg = str(item)
                                 send_event("error", {"type": "error", "error": {"type": "api_error", "message": err_msg}})
                                 break
-                    except (BrokenPipeError, ConnectionResetError):
+                    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                         cancel.set()
                         if manager._cancel_completion is not None:
                             try:

@@ -146,7 +146,7 @@ try {
   await expect.poll(async () => (await saved())?.pendingContext?.omittedMessages).toBe(22);
   state.textStatus.job = { ...state.textStatus.job, status: "complete", partialText: "Keep the most recent notes.", finishedAt: Date.now() / 1000 };
   await expect(reply).toContainText("Keep the most recent notes.");
-  await button("Text thread: Oversized current prompt").click();
+  await button("Chat: Oversized current prompt").click();
   await button("Retry response").click();
   await expect(page.getByRole("alert")).toContainText("The current prompt exceeds 20,000 characters. Edit it before sending.");
   assert.equal(state.textRequests.length, 3);

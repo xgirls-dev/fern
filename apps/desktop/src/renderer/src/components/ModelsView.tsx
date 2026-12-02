@@ -1,17 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
-import { Button, ErrorMessage, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, PageHeader, SegmentedControl, Select } from "./ui/controls";
+import { Button, ErrorMessage, ModelCard, ModelCardActions, ModelCardHeading, ModelStatus, PageHeader, ProgressBar, SegmentedControl, Select } from "./ui/controls";
 import type { useTextChat } from "../hooks/useTextChat";
 import type { useQwen3Tts } from "../hooks/useQwen3Tts";
 import { ModelLibrary, type InstalledModel } from "./ModelLibrary";
 import { MemoryDeckView } from "./MemoryDeckView";
 import { TextModelLibrary } from "./TextModelLibrary";
+import { HubModelDiscovery } from "./HubModelDiscovery";
 import { SpeechModelRequirements } from "./SpeechModelRequirements";
 import type { ModelDeckSnapshot } from "../lib/api";
 import type { ModelSetup, SetupSelection } from "../lib/modelSetup";
 import { formatTextModelDownloadSize, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
-export type ModelCategory = "image" | "text" | "audio" | "video";
+export type ModelCategory = "deck" | "text" | "image" | "video" | "audio" | "discover";
 export function ModelsView({ active = true, category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable, onDeckChanged, onOpenSplitChat }: {
   active?: boolean;
   category: ModelCategory;
@@ -28,8 +29,10 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
   const body = useRef<HTMLDivElement>(null);
   const [imageCatalog, setImageCatalog] = useState<InstalledModel[]>([]);
   const [visitedTextTab, setVisitedTextTab] = useState(tab === "text");
+  const [visitedDiscoverTab, setVisitedDiscoverTab] = useState(tab === "discover");
   useEffect(() => {
     if (tab === "text") setVisitedTextTab(true);
+    if (tab === "discover") setVisitedDiscoverTab(true);
   }, [tab]);
   const [textSelection, setTextSelection] = useState<{ setup: ModelSetup; modelId: string }>();
   const setupThread = setup && text.threads.find((thread) => thread.id === setup.threadId);
@@ -91,7 +94,21 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
       title="Models"
       description="Manage GPU memory slots, install local models, and discover Hugging Face weights."
       titleRef={heading}
-      actions={<SegmentedControl label="Model categories" value={tab} onChange={onCategoryChange} options={[{ value: "image", label: "Image" }, { value: "text", label: "Text" }, { value: "audio", label: "Audio" }, { value: "video", label: "Video" }]} />}
+      actions={
+        <SegmentedControl
+          label="Model categories"
+          value={tab}
+          onChange={onCategoryChange}
+          options={[
+            { value: "deck", label: "Model Deck" },
+            { value: "text", label: "Text" },
+            { value: "image", label: "Image" },
+            { value: "video", label: "Video" },
+            { value: "audio", label: "Speech" },
+            { value: "discover", label: "Discover" },
+          ]}
+        />
+      }
     />
     {setup ? <section className="model-setup-summary" aria-label="Draft setup">
       <div className="model-setup-summary-copy">
@@ -124,19 +141,27 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
       </div>
     </section> : null}
     <div className="shell-page-body models-body" ref={body}>
-      {onOpenSplitChat ? (
+      {onOpenSplitChat && tab === "deck" ? (
         <MemoryDeckView
           embedded
-          active={active}
+          active={active && tab === "deck"}
           onOpenModels={() => onCategoryChange("text")}
           onDeckChanged={onDeckChanged}
           onOpenSplitChat={onOpenSplitChat}
         />
       ) : null}
       <div hidden={tab !== "image" && tab !== "video"}><ModelLibrary active={active && (tab === "image" || tab === "video")} category={tab === "video" ? "video" : "image"} recommendedId={setup && needsImage ? recommendedImage?.id : undefined} onCatalogChange={setImageCatalog} /></div>
-      <div hidden={tab !== "text"}>{tab === "text" || visitedTextTab ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined} /> : null}</div>
-      {tab === "audio" ? <section aria-label="Audio models">
-        <div className="models-section-heading"><div><h3>Audio models</h3><p>Qwen3-TTS voice generation and cloning.</p></div></div>
+      <div hidden={tab !== "text"}>{tab === "text" || visitedTextTab ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined} onOpenDiscover={() => onCategoryChange("discover")} /> : null}</div>
+      <div hidden={tab !== "discover"}>
+        {tab === "discover" || visitedDiscoverTab ? (
+          <HubModelDiscovery
+            ggufAvailable={Boolean(text.status.ggufAvailable)}
+            onModelInstalled={() => void text.refreshModels()}
+          />
+        ) : null}
+      </div>
+      {tab === "audio" ? <section aria-label="Speech models">
+        <div className="models-section-heading"><div><h3>Speech models</h3><p>Qwen3-TTS voice generation and cloning.</p></div></div>
         {audio.statusError || audio.error ? <ErrorMessage>{audio.statusError || audio.error}</ErrorMessage> : null}
         {!audio.statusLoaded ? <p role="status">Checking audio models…</p> : null}
         {audio.status.setupUnavailableReason ? <p className="model-library-note">{audio.status.setupUnavailableReason}</p> : null}
@@ -151,7 +176,7 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
             {showRequirements && <SpeechModelRequirements id={requirementsId} model={model} device={audio.computeDevice}
               environmentReady={audio.status.environmentReady} />}
             <ModelStatus installed={model.installed}>{ready ? "Ready" : settingUp ? audio.status.phase || "Installing…" : model.installed ? "Installed · speech runtime required" : "Not installed"}</ModelStatus>
-            {settingUp ? <progress aria-label={`${model.label} installation`} /> : null}
+            {settingUp ? <ProgressBar aria-label={`${model.label} installation`} /> : null}
             <ModelCardActions>
               {showRequirements && <Button aria-describedby={requirementsId}
                 disabled={!audio.statusLoaded || Boolean(audio.statusError) || audio.busy || text.busy || settingUp}

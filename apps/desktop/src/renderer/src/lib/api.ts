@@ -134,7 +134,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     await response.json().catch(() => ({ error: "Request failed" })),
   );
   if (!response.ok) {
-    throw new Error(data.error || "Storage request failed");
+    throw new Error(data.error || "Request failed.");
   }
   return data as T;
 }
@@ -191,11 +191,7 @@ export function subscribeToTextJob(threadId: string, jobId: string, onJob: (job:
   function publishAppend() {
     clearAppend();
     if (latest?.status !== "running") return;
-    onJob({
-      ...latest,
-      partialText: repairMojibake(latest.partialText),
-      partialReasoning: repairMojibake(latest.partialReasoning ?? ""),
-    });
+    onJob({ ...latest });
     lastAppendAt = performance.now();
   }
   function close() {
@@ -225,21 +221,25 @@ export function subscribeToTextJob(threadId: string, jobId: string, onJob: (job:
       if ("heartbeat" in frame) return;
       if ("job" in frame && frame.job?.id === jobId && frame.job.threadId === threadId && frame.job.status !== "idle") {
         if (appendFrame !== undefined) publishAppend();
-        latest = frame.job;
+        latest = repairMojibakeDeep(frame.job);
         if (latest.status !== "running") close();
-        onJob(repairMojibakeDeep(latest));
+        onJob(latest);
         return;
       }
       if ("append" in frame && latest?.status === "running") {
         const { text, reasoning, phase, images, image } = frame.append;
-        const immediate = phase !== latest.phase || images !== undefined ||
-          (!!text && !latest.partialText) || (!!reasoning && !latest.partialReasoning);
-        if (!immediate && !text && !reasoning) return;
+        const cleanText = text ? repairMojibake(text) : "";
+        const cleanReasoning = reasoning ? repairMojibake(reasoning) : "";
+        const cleanPhase = typeof phase === "string" ? repairMojibake(phase) : phase;
+        const immediate = cleanPhase !== latest.phase || images !== undefined ||
+          (!!cleanText && !latest.partialText) || (!!cleanReasoning && !latest.partialReasoning);
+        if (!immediate && !cleanText && !cleanReasoning) return;
         latest = {
-          ...latest, phase,
-          partialText: latest.partialText + text,
-          partialReasoning: (latest.partialReasoning ?? "") + reasoning,
-          ...(images ? { image, images } : {}),
+          ...latest,
+          phase: cleanPhase,
+          partialText: latest.partialText + cleanText,
+          partialReasoning: (latest.partialReasoning ?? "") + cleanReasoning,
+          ...(images ? { image: repairMojibakeDeep(image), images: repairMojibakeDeep(images) } : {}),
         };
         // A paced update needn't wait for a frame. Batch only deltas that
         // follow another publication within a frame's worth of time.
@@ -379,6 +379,15 @@ export function loadTextModel(payload: {
   return submitTextJob("/api/text/models/load", payload);
 }
 
+export function enhanceImagePrompt(prompt: string): Promise<{ prompt: string; source: "llm" | "craft" }> {
+  return requestJson("/api/enhance-prompt", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt }),
+    signal: AbortSignal.timeout(45_000),
+  });
+}
+
 export function startTextGeneration(payload: {
   requestId: string;
   threadId: string;
@@ -400,6 +409,7 @@ export function startTextGeneration(payload: {
   mcpServers?: string[];
   mcpAutoApprove?: boolean;
   jsonSchema?: Record<string, unknown>;
+  recentImageNames?: string[];
 }): Promise<TextJobAcceptance> {
   return submitTextJob("/api/text/generate", payload);
 }
@@ -454,9 +464,16 @@ export interface VideoClip {
   seed: number;
   width: number;
   height: number;
+  fps?: number;
+  frames?: number;
   duration: number;
+  steps?: number;
+  enableAudio?: boolean;
+  format?: string;
   generationTime: number;
   modelLabel: string;
+  createdAt?: number;
+  mtime?: number;
 }
 
 export interface VideoJob {
@@ -468,14 +485,39 @@ export interface VideoJob {
   error: string | null;
 }
 
+export interface VideoModelStatus {
+  id?: string;
+  selectedModel?: string;
+  label?: string;
+  installed?: boolean;
+  runtimeReady: boolean;
+  runtimeNote: string;
+  platformSupported: boolean;
+  videoFormat?: {
+    width: number;
+    height: number;
+    fps: number;
+    defaultFrames: number;
+    frameOptions: number[];
+    defaultSteps?: number;
+    requiresReferenceImage?: boolean;
+    supportsAudio?: boolean;
+    dimensionStep?: number;
+    qualityPresets?: Array<{
+      id: string;
+      label: string;
+      steps: number;
+      targetPixels?: number;
+      width?: number;
+      height?: number;
+    }>;
+  };
+}
+
 export interface VideoSnapshot {
   job: VideoJob;
-  model: {
-    runtimeReady: boolean;
-    runtimeNote: string;
-    platformSupported: boolean;
-    videoFormat?: { width: number; height: number; fps: number; defaultFrames: number; frameOptions: number[] };
-  };
+  model: VideoModelStatus;
+  models?: VideoModelStatus[];
   clips: VideoClip[];
 }
 
@@ -555,7 +597,8 @@ export interface DeveloperServerStatus {
   openaiBaseUrl: string | null;
   anthropicBaseUrl: string | null;
   cors: boolean;
-  authEnabled: boolean;
+  authEnabled?: boolean;
+  requireAuth?: boolean;
   startedAt: number | null;
   requestCount: number;
   recentRequests: DeveloperRequestEntry[];
@@ -580,6 +623,7 @@ export interface HubGgufFile {
   filename: string;
   quant: string;
   bytes: number;
+  splitShards?: number;
   sharded: boolean;
   fit: ModelFitEstimate;
 }
@@ -909,9 +953,18 @@ export interface DeckSpeculativeState {
   draftMax: number;
 }
 
+export interface ResidentImageModel {
+  modelId: string;
+  modelName: string;
+  device: string;
+  backend: string;
+  estimatedTotalBytes: number;
+}
+
 export interface ModelDeckSnapshot {
   budget: DeckBudget;
   slots: [DeckSlotState, DeckSlotState];
+  residentImageModel?: ResidentImageModel | null;
   installedModels: DeckCatalogModel[];
   idleTtlSeconds: number;
   speculative?: DeckSpeculativeState;
@@ -953,7 +1006,7 @@ export function loadDeckSlot(payload: {
   });
 }
 
-export function ejectDeckSlot(slotId: DeckSlotId | "all"): Promise<ModelDeckSnapshot> {
+export function ejectDeckSlot(slotId: DeckSlotId | "image" | "all"): Promise<ModelDeckSnapshot> {
   return requestJson("/api/deck/eject", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

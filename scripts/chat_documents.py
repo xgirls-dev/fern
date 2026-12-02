@@ -92,7 +92,11 @@ def _document_parts(data: bytes, suffix: str) -> Iterator[tuple[str, str]]:
                 info = archive.getinfo("word/document.xml")
                 if info.file_size > DOCX_XML_LIMIT:
                     raise ValueError("This Word document contains too much text to attach. Split it into smaller files.")
-                root = ElementTree.fromstring(archive.read(info))
+                with archive.open(info) as xml_stream:
+                    xml_bytes = xml_stream.read(DOCX_XML_LIMIT + 1)
+                if len(xml_bytes) > DOCX_XML_LIMIT:
+                    raise ValueError("This Word document contains too much text to attach. Split it into smaller files.")
+                root = ElementTree.fromstring(xml_bytes)
         except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError, RuntimeError, DefusedXmlException) as error:
             raise ValueError("The Word document could not be read. Save it as DOCX or plain text and retry.") from error
         tags = {namespace + "p" for namespace in WORD_NAMESPACES}
@@ -114,11 +118,17 @@ def _document_parts(data: bytes, suffix: str) -> Iterator[tuple[str, str]]:
             reader = PdfReader(stream)
             if reader.is_encrypted:
                 raise ValueError("Save an unlocked copy of the PDF before attaching it.")
+            total_pdf_bytes = 0
             for number, page in enumerate(reader.pages, 1):
                 contents = page.get_contents()
-                if contents is not None and len(contents.get_data()) > PDF_PAGE_LIMIT:
-                    raise ValueError(f"Page {number} is too complex to extract. Export it to text and attach the text file.")
-                yield f"Page {number}", page.extract_text()
+                if contents is not None:
+                    raw_page = contents.get_data()
+                    if len(raw_page) > PDF_PAGE_LIMIT:
+                        raise ValueError(f"Page {number} is too complex to extract. Export it to text and attach the text file.")
+                    total_pdf_bytes += len(raw_page)
+                    if total_pdf_bytes > PDF_PAGE_LIMIT * 8:
+                        raise ValueError("This PDF is too complex to extract. Split it or export it to text.")
+                yield f"Page {number}", (page.extract_text() or "")
     except (PyPdfError, OSError, RecursionError, TypeError, KeyError) as error:
         raise ValueError("The PDF could not be read. Save a fresh copy or export it to text.") from error
 
@@ -329,7 +339,7 @@ def retrieve_document_context(
                     doc_lengths.append(max(1, sum(counts.values())))
                 else:
                     term_maps.append(Counter())
-                    doc_lengths.append(1)
+                    doc_lengths.append(max(1, len(passage_terms)))
                 matches.append(found)
         frequencies = Counter(term for found in matches for term in found)
         query_trigrams = _trigram_counts(current_query)

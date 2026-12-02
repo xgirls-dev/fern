@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, statfs } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { app, BrowserWindow, nativeTheme } from "electron";
 import { getAppIconPath } from "./paths";
@@ -61,7 +61,11 @@ async function verifyRuntimeArchive(window: BrowserWindow, archive: string, revi
 function extractRuntime(window: BrowserWindow, archive: string, stage: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const windowsTar = join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe");
-    const tarExecutable = process.platform === "win32" && existsSync(windowsTar) ? windowsTar : "tar.exe";
+    if (process.platform === "win32" && !existsSync(windowsTar)) {
+      reject(new Error("Windows built-in tar.exe was not found in System32. Please repair Windows or extract the runtime manually."));
+      return;
+    }
+    const tarExecutable = process.platform === "win32" ? windowsTar : "tar";
     const child = spawn(tarExecutable, ["-xf", archive, "-C", stage], {
       windowsHide: true,
       stdio: ["ignore", "ignore", "pipe"],
@@ -103,6 +107,17 @@ async function ensureRuntime(window: BrowserWindow): Promise<void> {
   if (!runtimeInstalled(stage, revision)) {
     const archive = join(process.resourcesPath, "runtime-release.zip");
     if (!existsSync(archive)) throw new Error("The bundled AI runtime archive is missing. Please reinstall Fern.");
+    try {
+      const fsInfo = await statfs(profile);
+      const freeBytes = Number(fsInfo.bavail) * Number(fsInfo.bsize);
+      const requiredBytes = 2.5 * 1024 ** 3;
+      if (Number.isFinite(freeBytes) && freeBytes < requiredBytes) {
+        const freeGb = (freeBytes / 1024 ** 3).toFixed(1);
+        throw new Error(`Fern needs at least 2.5 GB of free disk space to unpack its AI runtime (${freeGb} GB available).`);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("free disk space")) throw error;
+    }
     updateStatus(window, "Checking the bundled AI runtime…");
     await verifyRuntimeArchive(window, archive, revision);
     if (window.isDestroyed()) throw new RuntimeSetupCancelled("Setup cancelled.");
@@ -110,7 +125,12 @@ async function ensureRuntime(window: BrowserWindow): Promise<void> {
     await rm(stage, cleanup);
     if (window.isDestroyed()) throw new RuntimeSetupCancelled("Setup cancelled.");
     mkdirSync(stage, { recursive: true });
-    await extractRuntime(window, archive, stage);
+    try {
+      await extractRuntime(window, archive, stage);
+    } catch (error) {
+      await rm(stage, cleanup).catch(() => undefined);
+      throw error;
+    }
     writeFileSync(join(stage, ".installed"), revision + "\n", "utf8");
   }
 
@@ -141,7 +161,7 @@ function setupHtmlV2(): string {
 function updateStatus(window: BrowserWindow, message: string): void {
   if (window.isDestroyed()) return;
   const script = `const status=document.getElementById("status");if(status){status.textContent=${JSON.stringify(message)};status.setAttribute("aria-label",${JSON.stringify(message)});}const progress=document.getElementById("progress");if(progress){progress.setAttribute("aria-valuetext",${JSON.stringify(message)});}`;
-  void window.webContents.executeJavaScript(script);
+  void window.webContents.executeJavaScript(script).catch(() => {});
 }
 
 export async function ensureFirstRunSetup(): Promise<BrowserWindow | null> {
@@ -160,7 +180,13 @@ export async function ensureFirstRunSetup(): Promise<BrowserWindow | null> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      devTools: !app.isPackaged,
     },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-attach-webview", (event) => { event.preventDefault(); });
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!url.startsWith("data:text/html;")) event.preventDefault();
   });
   await window.loadURL(
     `data:text/html;charset=utf-8,${encodeURIComponent(setupHtmlV2())}`,

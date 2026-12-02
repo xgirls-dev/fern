@@ -52,11 +52,12 @@ interface AudioFeedProps {
   onOpenComposer: () => void;
   setupNeeded?: boolean;
   setupUnavailable?: string | null;
+  audioReady?: boolean;
   onUpdateOutput: (name: string, patch: Partial<AudioOutput>) => void;
   onDeleteOutput: (name: string) => Promise<void>;
 }
 
-export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
+export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, audioReady = true, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [sort, setSort] = useState<"newest" | "oldest">("newest");
@@ -210,6 +211,7 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
         onPlay={(element) => { for (const other of players.current.values()) if (other !== element) other.pause(); }}
         registerPlayer={(element) => { if (element) players.current.set(output.name, element); else players.current.delete(output.name); }}
         nativeActions={showNativeActions}
+        audioReady={audioReady}
         runAction={runAction}
       />)}
     </div></TooltipScope>
@@ -243,11 +245,14 @@ interface AudioTakeCardProps {
   onPlay: (element: HTMLAudioElement) => void;
   registerPlayer: (element: HTMLAudioElement | null) => void;
   nativeActions: boolean;
+  audioReady: boolean;
   runAction: (action: () => Promise<unknown>, success: string) => Promise<void>;
 }
 
-function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReuseSetup, onUpdate, onDelete, onSave, onPlay, registerPlayer, nativeActions, runAction }: AudioTakeCardProps) {
+function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReuseSetup, onUpdate, onDelete, onSave, onPlay, registerPlayer, nativeActions, audioReady, runAction }: AudioTakeCardProps) {
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [runningMenuAction, setRunningMenuAction] = useState(false);
   const [draftTitle, setDraftTitle] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -313,6 +318,8 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
     <div className="audio-take-player">
       <AudioWaveform
         src={audioSrc}
+        decorative
+        enabled={audioReady}
         progress={duration > 0 ? position / duration : 0}
         onSeekRatio={(ratio) => {
           const target = ratio * Math.max(duration, 0);
@@ -335,7 +342,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
           className="ui-button--sm audio-rate-button"
           onClick={cyclePlaybackRate}>{playbackRate}×</Button>
       </div>
-      <audio preload="metadata" src={audioSrc}
+      <audio preload={audioReady ? "metadata" : "none"} src={audioSrc}
         ref={(element) => {
           audioRef.current = element;
           if (element) element.playbackRate = playbackRate;
@@ -348,25 +355,47 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
     </div>
     {audioError ? <div className="audio-take-error" role="alert"><span>{audioError}</span><Button variant="secondary" onClick={() => void togglePlayback()}>Retry playback</Button></div> : null}
     <Disclosure className="audio-take-provenance" label="Script and voice settings">
-        <div className="audio-take-meta"><span>{modelLabel}</span>{output.device ? <span>{output.device === "CPU" ? "CPU" : "Intel GPU"}</span> : null}{output.generationSeconds != null ? <span>Generated in {formatDuration(output.generationSeconds)}</span> : null}<span>{output.language && output.language !== "Auto" ? output.language : "Auto language"}</span>{output.speaker && voiceKind(output.model) === "preset" ? <span>{output.speaker.replaceAll("_", " ")}</span> : null}</div>
+        <div className="audio-take-meta"><span>{modelLabel}</span>{output.device ? <span>{output.device === "CPU" ? "CPU" : window.studio.platform === "darwin" ? "Apple GPU" : "GPU"}</span> : null}{output.generationSeconds != null ? <span>Generated in {formatDuration(output.generationSeconds)}</span> : null}<span>{output.language && output.language !== "Auto" ? output.language : "Auto language"}</span>{output.speaker && voiceKind(output.model) === "preset" ? <span>{output.speaker.replaceAll("_", " ")}</span> : null}</div>
         <div className="audio-take-script"><span>Spoken text</span><p className={!expanded && longScript ? "is-clamped" : ""}>{output.prompt || "No script saved for this take."}</p>{longScript ? <Button variant="ghost" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>{expanded ? "Show less" : "Show full script"}</Button> : null}</div>
     </Disclosure>
     <footer className="audio-take-actions">
       <Button variant="secondary" onClick={onReuseSetup}>Use setup</Button>
-      <Button variant="secondary" onClick={onSave}><Download size={14} aria-hidden="true" /> Save audio as…</Button>
+      <Button
+        variant="secondary"
+        loading={saving}
+        onClick={() => {
+          if (saving) return;
+          setSaving(true);
+          void Promise.resolve(onSave()).finally(() => setSaving(false));
+        }}
+      >
+        {!saving ? <Download size={14} aria-hidden="true" /> : null} {saving ? "Saving…" : "Save audio as…"}
+      </Button>
       <Dropdown {...menuProps} label={`Actions for ${title}`} align="end" className="audio-take-menu" triggerTooltip="Take actions"
         trigger={<IconButton ref={trigger} className="audio-take-menu-trigger" aria-label={`More actions for ${title}`}>
           <MoreHorizontal size={16} aria-hidden="true" />
         </IconButton>}>
         <DropdownItem onClick={() => choose(onUseText)}>Use script only</DropdownItem>
-        <DropdownItem onClick={() => choose(() => void runAction(
-          () => nativeActions ? window.studio.copyText(output.prompt) : navigator.clipboard.writeText(output.prompt), "Script copied.",
-        ))}><Copy size={14} aria-hidden="true" /><span>Copy script</span></DropdownItem>
+        <DropdownItem disabled={runningMenuAction} onClick={() => choose(() => {
+          if (runningMenuAction) return;
+          setRunningMenuAction(true);
+          void runAction(
+            () => nativeActions ? window.studio.copyText(output.prompt) : navigator.clipboard.writeText(output.prompt), "Script copied.",
+          ).finally(() => setRunningMenuAction(false));
+        })}><Copy size={14} aria-hidden="true" /><span>Copy script</span></DropdownItem>
         {nativeActions && <>
-          <DropdownItem onClick={() => choose(() => void runAction(() => window.studio.openOutputAudio(output.name), "Opened WAV."))}>
+          <DropdownItem disabled={runningMenuAction} onClick={() => choose(() => {
+            if (runningMenuAction) return;
+            setRunningMenuAction(true);
+            void runAction(() => window.studio.openOutputAudio(output.name), "Opened WAV.").finally(() => setRunningMenuAction(false));
+          })}>
             Open in default app
           </DropdownItem>
-          <DropdownItem onClick={() => choose(() => void runAction(() => window.studio.revealOutputAudio(output.name), "Opened output folder."))}>
+          <DropdownItem disabled={runningMenuAction} onClick={() => choose(() => {
+            if (runningMenuAction) return;
+            setRunningMenuAction(true);
+            void runAction(() => window.studio.revealOutputAudio(output.name), "Opened output folder.").finally(() => setRunningMenuAction(false));
+          })}>
             <FolderOpen size={14} aria-hidden="true" /><span>Show in folder</span>
           </DropdownItem>
           <DropdownSeparator />

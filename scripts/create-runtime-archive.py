@@ -7,7 +7,7 @@ from pathlib import Path
 import zipfile
 
 DETERMINISTIC_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
-EXCLUDED_SITE_DIRS = frozenset({"tests", "test", "testing", "include", "cmake"})
+EXCLUDED_SITE_DIRS = frozenset({"tests", "test", "include", "cmake"})
 
 
 def create_archive(root: Path, target: Path) -> dict:

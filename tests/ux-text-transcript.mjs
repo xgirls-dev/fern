@@ -69,7 +69,7 @@ try {
   await page.keyboard.press("Enter");
   await expect(menu(title)).toBeFocused();
   await expect(page.getByText("Chat transcript copied.", { exact: true })).toBeVisible();
-  await expect(button("Text thread: Current conversation")).toHaveAttribute("aria-current", "page");
+  await expect(button("Chat: Current conversation")).toHaveAttribute("aria-current", "page");
   const markdown = (await copied())[0];
   assert(markdown.includes("# Budget \\[Q4\\] \\& Café"));
   assert(markdown.includes("> **Selected estimate.**"));

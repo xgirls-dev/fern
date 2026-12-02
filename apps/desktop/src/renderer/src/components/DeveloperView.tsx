@@ -170,7 +170,14 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
     }
   };
 
+  const [ttlSaving, setTtlSaving] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+  const [togglingMcp, setTogglingMcp] = useState<string | null>(null);
+  const [removingMcp, setRemovingMcp] = useState<string | null>(null);
+
   const handleTtlChange = async (seconds: number) => {
+    if (ttlSaving) return;
+    setTtlSaving(true);
     try {
       const result = await setModelIdleTtl(seconds);
       setServer((prev) => (prev ? { ...prev, idleTtlSeconds: result.idleTtlSeconds } : prev));
@@ -178,6 +185,8 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
       notify(seconds > 0 ? `Auto-unload set to ${Math.round(seconds / 60)} min idle.` : "Auto-unload disabled.");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not update idle TTL.", "error");
+    } finally {
+      setTtlSaving(false);
     }
   };
 
@@ -264,11 +273,12 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
     ? `**Fern Benchmark** · ${benchmark.modelName} (${benchmark.format.toUpperCase()}) on ${benchmark.gpuName}\n- TTFT: \`${benchmark.ttftMs} ms\`\n- Decode: \`${benchmark.tokensPerSecond} tok/s\`\n- Output: \`${benchmark.outputTokens} tokens\` in \`${(benchmark.totalMs / 1000).toFixed(2)}s\``
     : "";
 
+  const serverHasAuth = Boolean(server?.requireAuth || server?.authEnabled || apiKey.trim());
   const baseDisplay = server?.running && server.baseUrl ? server.baseUrl : `http://${host}:${port || "1234"}`;
   const openaiUrl = `${baseDisplay}/v1`;
   const anthropicUrl = baseDisplay;
-  const snippetApiKey = apiKey.trim() ? "$FERN_API_KEY" : "fern-local";
-  const authHeader = apiKey.trim() ? ` \\\n  -H "Authorization: Bearer $FERN_API_KEY"` : "";
+  const snippetApiKey = serverHasAuth ? "$FERN_API_KEY" : "fern-local";
+  const authHeader = serverHasAuth ? ` \\\n  -H "Authorization: Bearer $FERN_API_KEY"` : "";
 
   const snippet =
     snippetTab === "curl"
@@ -297,13 +307,14 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
           <Button
             variant="ghost"
             disabled={hwRefreshing}
+            aria-busy={hwRefreshing || undefined}
             onClick={async () => {
               setHwRefreshing(true);
               await refreshAll(true);
               setHwRefreshing(false);
             }}
           >
-            <RefreshCw size={14} aria-hidden="true" />
+            <RefreshCw size={14} className={hwRefreshing ? "spin" : undefined} aria-hidden="true" />
             Refresh
           </Button>
         }
@@ -327,11 +338,11 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               </span>
               <Button
                 variant={server?.running ? "secondary" : "primary"}
-                disabled={serverBusy}
+                loading={serverBusy}
                 onClick={() => void handleToggleServer()}
               >
-                {server?.running ? <Square size={14} weight="fill" aria-hidden="true" /> : <Play size={14} weight="fill" aria-hidden="true" />}
-                {server?.running ? "Stop server" : "Start server"}
+                {!serverBusy ? (server?.running ? <Square size={14} weight="fill" aria-hidden="true" /> : <Play size={14} weight="fill" aria-hidden="true" />) : null}
+                {serverBusy ? (server?.running ? "Stopping…" : "Starting…") : (server?.running ? "Stop server" : "Start server")}
               </Button>
             </div>
           </div>
@@ -361,11 +372,19 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               />
             </div>
             <div className="dev-field">
-              <label htmlFor="dev-server-key">Optional API key</label>
+              <label htmlFor="dev-server-key">
+                {host === "0.0.0.0" ? "API key (required for 0.0.0.0)" : "Optional API key"}
+              </label>
               <Input
                 id="dev-server-key"
                 type="password"
-                placeholder="No authentication"
+                placeholder={
+                  server?.running && (server.requireAuth || server.authEnabled)
+                    ? "Authentication enabled"
+                    : host === "0.0.0.0"
+                      ? "Required for LAN binding"
+                      : "No authentication"
+                }
                 value={apiKey}
                 disabled={server?.running}
                 onChange={(event) => setApiKey(event.target.value)}
@@ -491,6 +510,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
             </div>
             <Select
               aria-label="Idle model auto-unload timeout"
+              disabled={ttlSaving}
               value={server?.idleTtlSeconds ?? hardware?.idleTtlSeconds ?? 0}
               options={TTL_OPTIONS}
               onChange={(val) => void handleTtlChange(val)}
@@ -515,8 +535,8 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                   {copiedId === "bench-md" ? "Copied" : "Copy result"}
                 </Button>
               ) : null}
-              <Button variant="primary" disabled={benchBusy} onClick={() => void handleRunBenchmark()}>
-                <Zap size={14} aria-hidden="true" />
+              <Button variant="primary" loading={benchBusy} onClick={() => void handleRunBenchmark()}>
+                {!benchBusy ? <Zap size={14} aria-hidden="true" /> : null}
                 {benchBusy ? "Benchmarking…" : "Run benchmark"}
               </Button>
             </div>
@@ -560,16 +580,21 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
             {server?.recentRequests?.length ? (
               <Button
                 variant="ghost"
+                loading={clearingLogs}
                 onClick={async () => {
+                  if (clearingLogs) return;
+                  setClearingLogs(true);
                   try {
                     const next = await clearDeveloperLogs();
                     setServer(next);
                   } catch (error) {
                     notify(error instanceof Error ? error.message : "Could not clear request log.", "error");
+                  } finally {
+                    setClearingLogs(false);
                   }
                 }}
               >
-                Clear log
+                {clearingLogs ? "Clearing…" : "Clear log"}
               </Button>
             ) : null}
           </div>
@@ -679,20 +704,25 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                       <div className="dev-mcp-actions">
                         <ToggleChip
                           selected={srv.enabled}
+                          disabled={togglingMcp === srv.name || removingMcp === srv.name}
                           onClick={async () => {
+                            if (togglingMcp === srv.name) return;
+                            setTogglingMcp(srv.name);
                             try {
                               const res = await toggleMcpServer(srv.name, !srv.enabled);
                               setMcpServers(Array.isArray(res?.servers) ? res.servers : []);
                             } catch (error) {
                               notify(error instanceof Error ? error.message : `Could not update MCP server "${srv.name}".`, "error");
+                            } finally {
+                              setTogglingMcp((cur) => (cur === srv.name ? null : cur));
                             }
                           }}
                         >
-                          {srv.enabled ? "Enabled" : "Disabled"}
+                          {togglingMcp === srv.name ? "Updating…" : srv.enabled ? "Enabled" : "Disabled"}
                         </ToggleChip>
                         <Button
                           variant="secondary"
-                          disabled={probingName === srv.name}
+                          loading={probingName === srv.name}
                           onClick={() => void handleTestMcp(srv.name)}
                         >
                           {probingName === srv.name ? "Probing…" : "Test"}
@@ -700,17 +730,23 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                         <Button
                           variant="ghost"
                           aria-label={`Remove ${srv.name}`}
+                          loading={removingMcp === srv.name}
+                          disabled={removingMcp === srv.name}
                           onClick={async () => {
+                            if (removingMcp === srv.name) return;
+                            setRemovingMcp(srv.name);
                             try {
                               const res = await removeMcpServer(srv.name);
                               setMcpServers(Array.isArray(res?.servers) ? res.servers : []);
                               notify(`Removed MCP server "${srv.name}".`);
                             } catch (error) {
                               notify(error instanceof Error ? error.message : `Could not remove MCP server "${srv.name}".`, "error");
+                            } finally {
+                              setRemovingMcp((cur) => (cur === srv.name ? null : cur));
                             }
                           }}
                         >
-                          <Trash2 size={14} aria-hidden="true" />
+                          {removingMcp !== srv.name ? <Trash2 size={14} aria-hidden="true" /> : null}
                         </Button>
                       </div>
                     </div>
@@ -783,9 +819,9 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                 onChange={(event) => setMcpArgs(event.target.value)}
               />
             </div>
-            <Button type="submit" variant="primary" disabled={mcpSaving || !mcpName.trim() || !mcpCommand.trim()}>
-              <Plus size={14} aria-hidden="true" />
-              Add server
+            <Button type="submit" variant="primary" loading={mcpSaving} disabled={mcpSaving || !mcpName.trim() || !mcpCommand.trim()}>
+              {!mcpSaving ? <Plus size={14} aria-hidden="true" /> : null}
+              {mcpSaving ? "Adding…" : "Add server"}
             </Button>
           </form>
 

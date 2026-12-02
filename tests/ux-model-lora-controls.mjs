@@ -13,8 +13,9 @@ const models = [
 ];
 try {
   await page.route('**/api/models', route => route.fulfill({ json: { models } }));
-  await page.locator('.studio-sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.locator('.settings-rail').getByRole('button', { name: /^Models/ }).click();
+  await page.locator('.studio-sidebar').getByRole('button', { name: 'Models', exact: true }).click();
+  await page.getByRole('group', { name: 'Model categories' }).getByRole('button', { name: 'Image', exact: true }).click();
+  await page.locator('.model-library-card').filter({ has: page.getByRole('heading', { name: 'Klein 4B', exact: true }) }).getByRole('button', { name: 'Details', exact: true }).click();
   const encoder = page.locator('.model-library-encoder-option');
   assert.equal(await encoder.evaluate(element => element.open), false);
   await encoder.locator('summary').click();
@@ -68,9 +69,9 @@ try {
   const modelsBody = page.locator('.models-body');
   await modelsBody.evaluate(element => { element.scrollTop = element.scrollHeight; });
   assert(await modelsBody.evaluate(element => element.scrollTop) > 0, 'fixture can scroll the model list');
-  await page.getByRole('button', { name: 'Audio', exact: true }).click();
+  await page.getByRole('group', { name: 'Model categories' }).getByRole('button', { name: 'Speech', exact: true }).click();
   assert.equal(await modelsBody.evaluate(element => element.scrollTop), 0, 'switching category starts at its heading');
-  await page.getByRole('button', { name: 'Image', exact: true }).click();
+  await page.getByRole('group', { name: 'Model categories' }).getByRole('button', { name: 'Image', exact: true }).click();
   assert.equal(await repository.inputValue(), 'example/model-draft', 'switching category preserves an unfinished model import');
   await repository.clear();
   models[0].state = 'failed';
@@ -118,7 +119,7 @@ try {
   await page.getByRole('button', { name: 'Download LoRA' }).click();
   await page.getByRole('button', { name: 'Add to thread' }).click();
   await page.getByText('claymation', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Images', exact: true }).click();
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'Stable title', exact: true }).click();
   if (!await page.getByText('claymation', { exact: true }).isVisible()) await page.locator('.workspace-header').getByRole('button', { name: 'Image settings', exact: true }).click();
   await page.getByText('claymation', { exact: true }).waitFor();
@@ -163,16 +164,16 @@ try {
   await generate.click();
   await expect.poll(() => state.payloads.at(-1)?.model).toBe('z-image-turbo');
   assert.deepEqual(state.payloads.at(-1)?.loras, [{ path: zImageAdapter, strength: 0.65, enabled: true }]);
-  await page.getByRole('button', { name: 'Images', exact: true }).click();
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
   const header = page.locator('.library-view-header');
   const folderButton = await header.getByRole('button', { name: 'Open folder' }).elementHandle();
-  const createButton = await header.getByRole('button', { name: 'Create image', exact: true }).elementHandle();
-  const [folder, create] = await page.evaluate(
+  const filterButton = await header.getByRole('button', { name: /^All / }).elementHandle();
+  const [folder, filterBtn] = await page.evaluate(
     (buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()),
-    [folderButton, createButton],
+    [folderButton, filterButton],
   );
-  assert(folder.height === 32 && create.height === 32, 'page actions use the shared button height');
-  assert(Math.abs((folder.y + folder.height / 2) - (create.y + create.height / 2)) < 1, 'page actions are vertically aligned');
+  assert(folder.height === 32 && filterBtn.height === 32, 'page actions use the shared button height');
+  assert(Math.abs((folder.y + folder.height / 2) - (filterBtn.y + filterBtn.height / 2)) < 1, 'page actions are vertically aligned');
   assert.deepEqual(errors, []);
   console.log('Model disclosures, download state, responsive layout and LoRA controls passed.');
 } finally {

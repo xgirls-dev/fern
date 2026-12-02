@@ -36,18 +36,6 @@ export function normalizeImageSettings(settings: StudioSettings): StudioSettings
     const device: StudioSettings["device"] = ["AUTO", "INTEL_GPU", "CPU"].includes(settings.device) ? settings.device : "AUTO";
     return { ...settings, model: "qwen21-turbo", width: normalizeQwenDimension(settings.width), height: normalizeQwenDimension(settings.height), steps: 8, guidance: 1, batchSize: 1, device };
   }
-  if (settings.model === "flux3-klein") {
-    return {
-      ...settings,
-      model: "flux3-klein",
-      width: 1024,
-      height: 1024,
-      steps: 16,
-      guidance: 0,
-      batchSize: 1,
-      device: ["AUTO", "INTEL_GPU", "NVIDIA_GPU", "CPU"].includes(settings.device) ? settings.device : "AUTO",
-    };
-  }
   if (settings.model?.startsWith("custom-")) {
     // Preserve valid SDXL 8-pixel sizes; the loaded family's limits validate
     // stricter 16/32-pixel models before generation.

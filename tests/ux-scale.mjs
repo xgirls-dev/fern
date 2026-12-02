@@ -30,7 +30,7 @@ for (const [imageCount, threadCount] of [
           observer.observe(document.querySelector("#root"), { childList: true, subtree: true });
         }, { once: true });
       };
-      const navigation = document.querySelector('button[aria-label="Images"]');
+      const navigation = document.querySelector('button[aria-label="Library"]');
       measureGallery(navigation, "click", "openLibraryMs", () => document.querySelector(".thumb"));
       navigation.addEventListener("click", () => {
         const start = performance.now();
@@ -64,14 +64,14 @@ for (const [imageCount, threadCount] of [
       window.inputFrames.sort((a, b) => a - b),
     );
     assert.equal(latency.length, edits.length, "Each edit needs one input frame sample");
-    await page.getByRole("button", { name: "Images", exact: true }).click();
+    await page.getByRole("button", { name: "Library", exact: true }).click();
     await page.locator(".thumb").first().waitFor();
     await page.waitForFunction(() => window.rendererTimings.openLibraryMs !== undefined &&
       window.rendererTimings.openLibraryAcknowledgmentMs !== undefined);
     assert.equal(await page.locator(".thumb").count(), 48);
     assert.equal(await page.locator('[role="menu"][aria-label="Image actions"]').count(), 0, "Closed card menus must stay unmounted");
     await page.evaluate(() => {
-      document.querySelector('[aria-label="Filter images"]').addEventListener("input", () => {
+      document.querySelector('[aria-label="Filter library"]').addEventListener("input", () => {
         const start = performance.now();
         const observer = new MutationObserver(() => {
           if (document.querySelectorAll(".thumb").length !== 1) return;
@@ -82,7 +82,7 @@ for (const [imageCount, threadCount] of [
       }, { once: true });
     });
     await page
-      .getByRole("searchbox", { name: "Filter images" })
+      .getByRole("searchbox", { name: "Filter library" })
       .fill(`prompt ${imageCount}`);
     await page.waitForFunction(
       () => document.querySelectorAll(".thumb").length === 1,

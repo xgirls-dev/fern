@@ -22,9 +22,17 @@ from video_jobs import VideoJobs
 class IntelMediaTests(unittest.TestCase):
     def test_vulkan_requires_gpu_weights(self):
         verify_vulkan_residency("total params memory size = 6393.71MB (VRAM 6393.71MB, RAM 0.00MB)")
+        verify_vulkan_residency(
+            "[V] model manager prepared params backend buffers (2132.19 MB, 353 tensors, 3 blocks, VRAM) on Vulkan0\n"
+            "[V] model manager prepared params backend buffers (3434.15 MB, 316 tensors, 4 blocks, VRAM) on Vulkan0\n"
+            "[V] model manager prepared params backend buffers ( 96.72 MB, 140 tensors, 1 blocks, VRAM) on Vulkan0\n"
+        )
         for placement in (
             "total params memory size = 15MB (VRAM 5MB, RAM 10MB)",
             "total params memory size = 0MB (VRAM 0MB, RAM 0MB)",
+            "[V] model manager prepared params backend buffers (2132.19 MB, 353 tensors, 3 blocks, RAM) on CPU\n",
+            "[V] model manager prepared params backend buffers (2132.19 MB, 353 tensors, 3 blocks, VRAM) on Vulkan0\n"
+            "[V] model manager prepared params backend buffers (512.00 MB, 12 tensors, 1 blocks, RAM) on CPU\n",
             "backend could not load",
         ):
             with self.assertRaisesRegex(RuntimeError, "keep all model weights"):
@@ -138,7 +146,7 @@ class IntelMediaTests(unittest.TestCase):
                 local["strength"] = 0.8
                 worker.generate_image(payload, root / "warm.png", event, Mock())
                 worker.generate_image(payload, root / "repeat.png", event, Mock())
-                self.assertEqual(len(spawned), 1)
+                self.assertEqual(len(spawned), 2)
                 self.assertEqual(submitted, [
                     [{"path": "adapter-1.safetensors", "multiplier": strength}]
                     for strength in (0.4, 0.8, 0.8)
@@ -174,7 +182,13 @@ class IntelMediaTests(unittest.TestCase):
                 worker.join(timeout=5)
             self.assertEqual(jobs.snapshot()["status"], "complete")
             self.assertEqual(job["logs"], ["Preparing video…"])
-            self.assertEqual(jobs.snapshot()["logs"], ["Preparing video…", "Loading Wan…", "Writing WebM…", "Video saved."])
+            self.assertEqual(jobs.snapshot()["logs"], [
+                "Preparing video…",
+                "Loading Wan…",
+                "Writing WebM…",
+                "Rendered 544×704 · 10.06s (16 fps) · 6 steps · WEBM · Wan 2.2 Turbo in 25.4s (Seed 42).",
+                "Video saved.",
+            ])
             restored = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
             record, = restored.history()
             self.assertEqual(record["id"], job["id"])
@@ -232,7 +246,7 @@ class IntelMediaTests(unittest.TestCase):
             started = threading.Event()
 
             def render(request, stage, event, progress):
-                self.assertEqual(request["frames"], 21)
+                self.assertEqual(request["frames"], 33)
                 source = stage / "video.webm"
                 source.write_bytes(b"partial")
                 for step in range(125):
@@ -258,11 +272,22 @@ class IntelMediaTests(unittest.TestCase):
             root = Path(directory)
             runtime = IntelMedia(root)
             spec = runtime.status(VIDEO_ID, "AUTO")["videoFormat"]
-            self.assertEqual(spec, {"width": 544, "height": 704, "fps": 16, "defaultFrames": 21,
-                                    "frameOptions": [21, 65, 81, 97, 113, 129, 145, 161]})
+            self.assertEqual(spec, {
+                "width": 544, "height": 704, "fps": 16, "defaultFrames": 33,
+                "frameOptions": [17, 33, 49, 65, 81, 97, 113, 129, 145, 161],
+                "defaultSteps": 6,
+                "requiresReferenceImage": False,
+                "supportsAudio": False,
+                "dimensionStep": 16,
+                "qualityPresets": [
+                    {"id": "fast", "label": "Fast · 4 steps", "steps": 4},
+                    {"id": "balanced", "label": "Balanced · 6 steps", "steps": 6},
+                    {"id": "high", "label": "High · 8 steps", "steps": 8},
+                ],
+            })
             jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
             for frames in (True, None, "65", 64, 165):
-                with self.subTest(frames=frames), self.assertRaisesRegex(ValueError, "video durations"):
+                with self.subTest(frames=frames), self.assertRaisesRegex(ValueError, "video duration"):
                     jobs.start({"frames": frames}, Mock())
             self.assertFalse(jobs.running())
 
@@ -275,9 +300,11 @@ class IntelMediaTests(unittest.TestCase):
             def render(command, event, log, *, cwd, timeout, update):
                 self.assertEqual(command[command.index("--video-frames") + 1], "161")
                 self.assertEqual(command[command.index("--fps") + 1], "16")
+                self.assertEqual(command[command.index("--steps") + 1], "6")
                 self.assertIsNone(timeout)
                 content = "total params memory size = 6393.71MB (VRAM 6393.71MB, RAM 0.00MB)\n"
-                for entry in ("  |==> | 1/4 - unrelated\n", "[V] sample 34x44x41\n  |==> | 1/4 - 17s/it\n",
+                for entry in ("  |==> | 1/6 - unrelated\n", "[V] sample 34x44x41\n  |==> | 1/6 - 17s/it\n",
+                              "  |==> | 3/6 - 17s/it\n",
                               "[V] decode_video_outputs latent 34x44x41x48\n", "generate_video completed\n"):
                     content += entry
                     log.write_text(content, encoding="utf-8")
@@ -288,12 +315,15 @@ class IntelMediaTests(unittest.TestCase):
             request = {"prompt": "A fox turns.", "seed": 42, "frames": 161,
                        "reference": Image.new("RGB", (8, 8))}
             log = Mock()
-            with patch("intel_media.run_process", side_effect=render):
+            with patch("intel_media.run_process", side_effect=render), patch("intel_media._ffmpeg_executable", return_value=None):
                 output, _elapsed = runtime.generate_video(request, stage, threading.Event(), log)
             self.assertEqual(output, stage / "video.webm")
             self.assertEqual([call.args[0] for call in log.call_args_list], [
-                "Loading Wan 2.2 on Intel GPU…", "Generating frames on Intel GPU…",
-                "Generating frames on Intel GPU… Step 1 of 4 complete", "Decoding the clip…", "Writing WebM…",
+                "Loading Wan 2.2 Turbo on Intel GPU…", "Generating frames on Intel GPU…",
+                "Generating frames on Intel GPU… Step 1 of 6 complete",
+                "Generating frames on Intel GPU… Step 2 of 6 complete",
+                "Generating frames on Intel GPU… Step 3 of 6 complete",
+                "Decoding the clip…", "Writing WebM…",
             ])
 
     def test_video_recovery_ignores_uncommitted_and_invalid_staging(self):
@@ -312,3 +342,77 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(jobs.history(), [])
             self.assertEqual(len(list(cache.glob("video-*/video.webm"))), 2)
             self.assertFalse((root / "outputs").exists())
+
+    def test_flux3_klein_vulkan_catalog_arguments_and_reference_images(self):
+        spec = INTEL_MEDIA_CATALOG["flux3-klein"]
+        self.assertEqual(spec["runtimeBackend"], "Vulkan")
+        self.assertEqual(spec["defaultSteps"], 16)
+        self.assertEqual(spec["defaultGuidance"], 1)
+        self.assertTrue(spec["supportsReferenceImage"])
+        self.assertEqual(spec["maxReferenceImages"], 4)
+        self.assertEqual(spec["preset"]["scheduler"], "discrete")
+        self.assertEqual(spec["preset"]["flow_shift"], 6.93)
+        self.assertEqual(set(spec["assets"].keys()), {"diffusion", "llm", "vae"})
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = IntelMedia(root)
+            status = runtime.status("flux3-klein", "AUTO")
+            self.assertTrue(status["supportsReferenceImage"])
+            self.assertTrue(status["adapters"][0]["supportsReferenceImage"])
+
+            with (
+                patch.object(runtime, "ensure_runtime"),
+                patch("intel_media.intel_vulkan_device", return_value=("vulkan0", "Intel Arc")),
+            ):
+                args = runtime.arguments("flux3-klein", threading.Event(), Mock())
+            self.assertIn("--diffusion-model", args)
+            self.assertIn("--llm", args)
+            self.assertIn("--vae", args)
+            self.assertEqual(args[args.index("--flow-shift") + 1], "6.93")
+
+            png_buf = BytesIO()
+            Image.new("RGB", (64, 64), (10, 20, 30)).save(png_buf, format="PNG")
+            encoded_out = base64.b64encode(png_buf.getvalue()).decode("ascii")
+            captured: dict = {}
+
+            def fake_request(route, payload=None, timeout=3):
+                captured["route"] = route
+                captured["payload"] = payload
+                return {"images": [encoded_out]}
+
+            runtime.server = Mock()
+            runtime.server.poll.return_value = None
+            runtime.server_model = "flux3-klein"
+            runtime.server_lora_files = ()
+            runtime.server_model_files = ()
+            runtime.server_log = root / "server.log"
+            runtime.server_log.write_text("", encoding="utf-8")
+            ref1 = Image.new("RGB", (32, 32), (255, 0, 0))
+            ref2 = Image.new("RGB", (32, 32), (0, 255, 0))
+            out_path = root / "flux3.png"
+            try:
+                with patch.object(runtime, "request", side_effect=fake_request):
+                    result_path, _elapsed = runtime.generate_image(
+                        {
+                            "model": "flux3-klein",
+                            "prompt": "combine both subjects",
+                            "width": 64,
+                            "height": 64,
+                            "steps": 16,
+                            "guidance": 1,
+                            "seed": 42,
+                            "reference_images": [ref1, ref2],
+                            "reference_image": ref1,
+                        },
+                        out_path,
+                        threading.Event(),
+                        Mock(),
+                    )
+                self.assertEqual(result_path, out_path)
+                self.assertEqual(captured["route"], "/sdapi/v1/txt2img")
+                self.assertEqual(len(captured["payload"]["extra_images"]), 2)
+                self.assertEqual(captured["payload"]["scheduler"], "discrete")
+            finally:
+                if runtime.server_timer:
+                    runtime.server_timer.cancel()

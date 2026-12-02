@@ -97,11 +97,11 @@ try {
   await expect(stream).toHaveCount(0);
   assert(Math.abs(await topOfEarly() - before) < 3, "A response that finishes below the viewport must preserve the reader's position");
 
-  await button("Text thread: Short transcript").click();
+  await button("Chat: Short transcript").click();
   await expect(composer).toHaveValue("A separate draft");
   const originalViewport = page.viewportSize();
   await page.setViewportSize({ ...originalViewport, width: 930 });
-  const longThread = button("Text thread: Long transcript");
+  const longThread = button("Chat: Long transcript");
   const switchSelectionReads = await longThread.evaluateHandle((element) => {
     const getSelection = window.getSelection;
     let switching = false;
@@ -193,7 +193,7 @@ try {
   assert(Math.abs(await row("row-242").evaluate((element) => element.getBoundingClientRect().top) - beforeDismiss) < 3,
     "Dismissing Undo should return focus to the surviving message without moving the transcript");
 
-  await button("Text thread: Threshold transcript").click();
+  await button("Chat: Threshold transcript").click();
   const thresholdRow = row("row-71");
   await expect(thresholdRow).toBeVisible();
   await thresholdRow.evaluate((element) => { element.dataset.thresholdRow = "true"; });

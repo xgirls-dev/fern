@@ -1,6 +1,4 @@
-import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
-import { PlusIcon as Plus } from "@phosphor-icons/react/dist/csr/Plus";
 import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import type { ImageRecord } from "./lib/types";
 import { PromptComposer } from "./components/PromptComposer";
@@ -9,7 +7,6 @@ import { fetchDeveloperServer, fetchModelDeck, resolveAssetUrl } from "./lib/api
 import { useStudio } from "./hooks/useStudio";
 import { useVideo } from "./hooks/useVideo";
 import { readReference } from "./lib/reference";
-import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
 import { useQwen3Tts } from "./hooks/useQwen3Tts";
 import { useTextChat } from "./hooks/useTextChat";
 import { createThreadSearchSession } from "./hooks/useThreadSearch";
@@ -26,20 +23,23 @@ import { GenerationControls } from "./components/GenerationControls";
 import { PreviewMetadataHud } from "./components/PreviewMetadataHud";
 import { Lightbox } from "./components/Lightbox";
 import { OutputWorkspace } from "./components/OutputWorkspace";
+import { LibraryView } from "./components/LibraryView";
 import { RuntimeLoadingDialog } from "./components/RuntimeLoadingDialog";
 import { SettingsView, type SettingsTab } from "./components/SettingsView";
 import { StudioSidebar } from "./components/StudioSidebar";
 import { TitleBar } from "./components/TitleBar";
 import { WorkspaceThreadTitle } from "./components/WorkspaceThreadTitle";
 import { ThreadBrowser, type ThreadBrowserScope } from "./components/ThreadBrowser";
-import { Button, IconButton, PageHeader } from "./components/ui/controls";
+import { Button, IconButton } from "./components/ui/controls";
+import type { AppUpdateState } from "../../preload/types";
 import { ProgressLabel } from "./components/ui/ProgressLabel";
 
 import { Notifications } from "./components/Notifications";
+import { useExternalDownloads } from "./lib/downloadActivity";
 import { notify } from "./lib/notifications";
 import { validateReference } from "./lib/reference";
 import { loadModelSetup, saveModelSetup, type SetupSelection, type SetupTask } from "./lib/modelSetup";
-import { hasTextThreadWork, textRuntimeIssue } from "./lib/textThreads";
+import { hasTextThreadWork, isTextModelInstalling, textRuntimeIssue } from "./lib/textThreads";
 import { hasAudioThreadWork } from "./lib/ttsThreads";
 import { loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from "./lib/workspaceNavigation";
 import { fixedImagePreset, isKleinLoraModel, kleinLoraLabel, maxReferenceImages } from "./lib/imageModels";
@@ -69,11 +69,9 @@ export function App() {
   const uiFont = useFontPreference();
   const [modelSetup, setModelSetup] = useState(loadModelSetup);
   const [activeSection, setActiveSection] = useState<
-    "create" | "tts" | "text" | "video" | "library" | "settings"
-  >(() => modelSetup && modelSetup.viewing !== false ? "settings" : loadLastWorkspace());
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
-    () => modelSetup && modelSetup.viewing !== false ? "models" : "general",
-  );
+    "create" | "tts" | "text" | "video" | "library" | "models" | "settings"
+  >(() => modelSetup && modelSetup.viewing !== false ? "models" : loadLastWorkspace());
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const studio = useStudio(compute.device);
   const imageActivity = useGenerationActivity("image", studio.status?.job, studio.resetRevision);
   const imageGpu = window.studio.platform === "darwin" ? "APPLE_GPU" : "INTEL_GPU";
@@ -81,7 +79,7 @@ export function App() {
   const tts = useQwen3Tts(
     studio.ready,
     compute.device,
-    activeSection === "tts" || (activeSection === "settings" && (settingsTab === "models" || settingsTab === "general")),
+    activeSection === "tts" || activeSection === "models" || (activeSection === "settings" && settingsTab === "general"),
   );
   const speechActivity = useGenerationActivity("speech", tts.status, studio.resetRevision);
   const text = useTextChat(studio.ready, compute.device, imageGpuAvailable);
@@ -145,11 +143,56 @@ export function App() {
       .catch(() => {});
     return () => { cancelled = true; };
   }, [studio.ready, text.status.residentModel?.modelId]);
-  const video = useVideo(studio.ready, activeSection === "video");
+  const video = useVideo(studio.ready, activeSection === "video" || activeSection === "library", compute.device);
   const videoActivity = useGenerationActivity("video", video.job, studio.resetRevision);
+  const [libraryFilter, setLibraryFilter] = useState<"all" | "images" | "videos" | "audio">("all");
+  const [updateState, setUpdateState] = useState<AppUpdateState>({ status: "idle" });
+  useEffect(() => {
+    let active = true;
+    void window.studio.getUpdateState?.().then((state) => {
+      if (active && state) setUpdateState(state);
+    }).catch(() => {});
+    const unsubscribe = window.studio.onUpdateStatus?.((state) => {
+      if (active) setUpdateState(state);
+    });
+    return () => {
+      active = false;
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+  }, []);
+  const handleCheckUpdates = useCallback(async () => {
+    if (!window.studio.checkForUpdates) return;
+    try {
+      const next = await window.studio.checkForUpdates();
+      setUpdateState(next);
+      if (next.status === "up-to-date") {
+        notify(next.message || `Fern ${next.version ?? ""} is up to date.`);
+      } else if (next.status === "error") {
+        notify(next.message || "Could not check for updates.", "error");
+      } else if (next.status === "available") {
+        notify(`Update v${next.version ?? ""} is available — click the update badge to download.`);
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not check for updates.", "error");
+    }
+  }, []);
+  const handleInstallUpdate = useCallback(() => {
+    void window.studio.installUpdate?.();
+  }, []);
+  const libraryAudioTakes = useMemo(() => {
+    if (!tts.statusLoaded) return [];
+    const existing = Array.isArray(tts.status.outputs) ? new Set(tts.status.outputs) : null;
+    return tts.threads
+      .flatMap((thread) =>
+        thread.outputs
+          .filter((out) => !existing || existing.has(out.name))
+          .map((out) => ({ ...out, threadId: thread.id, threadTitle: thread.title })),
+      )
+      .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  }, [tts.status.outputs, tts.statusLoaded, tts.threads]);
   const audioBusy = ["running", "setting_up", "stopping"].includes(tts.status.status);
-  const [modelCategory, setModelCategory] = useState<"image" | "text" | "audio" | "video">(
-    modelSetup && modelSetup.task !== "image" ? "text" : "image",
+  const [modelCategory, setModelCategory] = useState<"deck" | "text" | "image" | "video" | "audio" | "discover">(
+    modelSetup ? (modelSetup.task !== "image" ? "text" : "image") : "deck",
   );
   const [chatFocusRequested, setChatFocusRequested] = useState(false);
   const clearChatFocusRequest = useCallback(() => setChatFocusRequested(false), []);
@@ -160,17 +203,41 @@ export function App() {
   useEffect(() => scheduleIdleRouteWarmup(), []);
   const textRef = useRef(text);
   textRef.current = text;
+  const pendingHandoffRef = useRef<import("../../preload/types").QuickChatHandoff | null>(null);
+  const [pendingHandoffTick, setPendingHandoffTick] = useState(0);
   useEffect(() => {
-    const cleanup = window.studio.onQuickChatHandoff?.((draft) => {
+    const cleanup = window.studio.onQuickChatHandoff?.((payload) => {
+      if (payload && typeof payload === "object" && payload.openModels) {
+        setModelCategory("text");
+        setActiveSection("models");
+        return;
+      }
       setActiveSection("text");
-      if (draft?.trim()) {
-        const current = textRef.current;
-        current.updateThread(current.activeThread.id, { draft: draft.trim() });
+      let normalized: import("../../preload/types").QuickChatHandoff | null = null;
+      if (typeof payload === "string" && payload.trim()) {
+        normalized = { draft: payload.trim() };
+      } else if (payload && typeof payload === "object") {
+        normalized = payload;
+      }
+      if (normalized) {
+        if (textRef.current.storageReady) {
+          textRef.current.handoffQuickChat(normalized);
+        } else {
+          pendingHandoffRef.current = normalized;
+          setPendingHandoffTick((tick) => tick + 1);
+        }
       }
       setChatFocusRequested(true);
     });
     return typeof cleanup === "function" ? cleanup : undefined;
   }, []);
+  useEffect(() => {
+    if (!text.storageReady || !pendingHandoffRef.current) return;
+    const queued = pendingHandoffRef.current;
+    pendingHandoffRef.current = null;
+    text.handoffQuickChat(queued);
+    setChatFocusRequested(true);
+  }, [pendingHandoffTick, text.handoffQuickChat, text.storageReady]);
   const handleDeckChanged = useCallback((snap: { budget: { loadedCount: number } }) => {
     setDeckLoadedCount(snap.budget.loadedCount);
   }, []);
@@ -182,8 +249,8 @@ export function App() {
     setDeveloperServerPort(srv.running ? srv.port : null);
   }, []);
   useEffect(() => {
-    if (modelSetup) saveModelSetup({ ...modelSetup, viewing: activeSection === "settings" && settingsTab === "models" });
-  }, [activeSection, modelSetup, settingsTab]);
+    if (modelSetup) saveModelSetup({ ...modelSetup, viewing: activeSection === "models" });
+  }, [activeSection, modelSetup]);
   const chatFolderIndex = useMemo(() => new Map(text.folders.map((folder) => [folder.id, folder])), [text.folders]);
   const searchingThreads = threadSearch !== null;
   const searchKind = commandPaletteOpen ? undefined : threadSearch?.scope?.kind;
@@ -222,7 +289,7 @@ export function App() {
     toggleSidebar,
     toggleWideSidebar,
     closeSidebarOverlay,
-  } = useSidebarLayout();
+  } = useSidebarLayout(activeSection === "settings");
   const openCommands = useCallback(() => {
     if (sidebarOverlayOpen) {
       sidebarToggleRef.current?.focus();
@@ -270,7 +337,8 @@ export function App() {
   }, []);
   const openStorage = useCallback(() => openSettings("storage"), [openSettings]);
   const openVideo = useCallback(() => setActiveSection("video"), []);
-  const openVideoModels = useCallback(() => { setModelCategory("video"); openSettings("models"); }, [openSettings]);
+  const openVideoModels = useCallback(() => { setModelCategory("video"); setActiveSection("models"); }, []);
+  const openTextModels = useCallback(() => { setModelCategory("text"); setActiveSection("models"); }, []);
   const animateImage = async (image: ImageRecord) => {
     try {
       const response = await fetch(resolveAssetUrl(image.url), { signal: AbortSignal.timeout(5000) });
@@ -282,15 +350,15 @@ export function App() {
       notify(error instanceof Error ? error.message : "The saved image could not be opened.", "error");
     }
   };
-  const openModels = useCallback(() => openSettings("models"), [openSettings]);
-  const openDeck = useCallback(() => openSettings("models"), [openSettings]);
+  const openModels = useCallback(() => setActiveSection("models"), []);
+  const openDeck = useCallback(() => { setModelCategory("deck"); setActiveSection("models"); }, []);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
   const openComputePreferences = () => {
     setComputeFocusRequest((value) => value + 1);
     openSettings("general");
   };
-  const [openingImages, startImagesNavigation] = useTransition();
+  const [, startImagesNavigation] = useTransition();
   const openLibrary = useCallback(() => {
     startImagesNavigation(() => setActiveSection("library"));
   }, [startImagesNavigation]);
@@ -368,8 +436,8 @@ export function App() {
     const hasVisionModel = task === "chat-image" && textModels.some((model) =>
       model.installed && model.supportsTools && model.supportsVision && !textRuntimeIssue(runtime, model));
     setModelCategory(task === "image" || (task === "chat-image" && hasVisionModel) ? "image" : "text");
-    openSettings("models");
-  }, [ggufAvailable, ggufUnavailableReason, imageThreadId, openSettings, runtimeAvailable, runtimeError, textModels, textThreadId]);
+    setActiveSection("models");
+  }, [ggufAvailable, ggufUnavailableReason, imageThreadId, runtimeAvailable, runtimeError, textModels, textThreadId]);
 
   const returnToDraft = (selection?: SetupSelection) => {
     if (!modelSetup) return;
@@ -435,7 +503,7 @@ export function App() {
     setTimeout(() => {
       if (!document.querySelector('[aria-modal="true"]') && document.activeElement === document.body) {
         document
-          .querySelector<HTMLElement>('[aria-label="Filter images"], #prompt')
+          .querySelector<HTMLElement>('[aria-label="Filter library"], [aria-label="Filter images"], #prompt')
           ?.focus();
       }
     }, 50);
@@ -459,8 +527,12 @@ export function App() {
     };
     const models = (event: Event) => {
       const category = (event as CustomEvent<string>).detail;
-      setModelCategory(category === "text" || category === "audio" || category === "video" ? category : "image");
-      openSettings("models");
+      setModelCategory(
+        category === "text" || category === "audio" || category === "video" || category === "deck" || category === "discover"
+          ? category
+          : "image",
+      );
+      setActiveSection("models");
     };
     const developer = () => openSettings("developer");
     window.addEventListener("fern-models", models);
@@ -578,7 +650,11 @@ export function App() {
         return;
       const actions = {
         commands: openCommands,
-        image: activeSection === "text" ? newTextThread : newThread, speech: newAudioThread, chat: newTextThread, images: openLibrary,
+        image: activeSection === "text" ? newTextThread : activeSection === "tts" ? newAudioThread : newThread,
+        speech: newAudioThread,
+        chat: newTextThread,
+        images: openLibrary,
+        video: openVideo,
         sidebar: toggleSidebar,
       };
       const match = (Object.keys(shortcuts) as Array<keyof typeof shortcuts>).find((key) => matchesShortcut(event, shortcuts[key]));
@@ -589,11 +665,11 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSection, newThread, newAudioThread, newTextThread, openLibrary, openCommands, toggleSidebar, onSidebarNavigate]);
+  }, [activeSection, newThread, newAudioThread, newTextThread, openLibrary, openVideo, openCommands, toggleSidebar, onSidebarNavigate]);
 
   // Codex / Linear keyboard ergonomics: Ctrl+/ shortcut sheet, G-chords, Ctrl+Shift+C copy latest reply, J/K turn jump.
+  const chordAtRef = useRef(0);
   useEffect(() => {
-    let chordAt = 0;
     const isEditable = (target: EventTarget | null) =>
       target instanceof HTMLElement &&
       (target.isContentEditable ||
@@ -615,7 +691,7 @@ export function App() {
         if (modalOpen) return;
         event.preventDefault();
         onSidebarNavigate();
-        openSettings();
+        openSettings("general");
         return;
       }
       if (modalOpen) return;
@@ -625,9 +701,9 @@ export function App() {
         event.shiftKey &&
         event.key.toLowerCase() === "c" &&
         activeSection === "text" &&
-        !isEditable(event.target)
+        !window.getSelection()?.toString()
       ) {
-        const lastReply = [...text.activeThread.messages]
+        const lastReply = [...textRef.current.activeThread.messages]
           .reverse()
           .find((m) => m.role === "assistant" && m.content.trim());
         if (lastReply) {
@@ -650,8 +726,8 @@ export function App() {
       }
 
       const now = performance.now();
-      if (chordAt && now - chordAt <= 700) {
-        chordAt = 0;
+      if (chordAtRef.current && now - chordAtRef.current <= 700) {
+        chordAtRef.current = 0;
         const routes: Record<string, () => void> = {
           c: resumeChat,
           i: focusPrompt,
@@ -672,12 +748,13 @@ export function App() {
         }
       }
       if (key === "g" && !event.shiftKey) {
-        chordAt = now;
+        chordAtRef.current = now;
         return;
       }
 
       if ((key === "j" || key === "k") && activeSection === "text") {
-        const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-chat-message]"));
+        const focusedPane = document.querySelector<HTMLElement>('[data-chat-pane][data-focused="true"]');
+        const rows = Array.from((focusedPane ?? document).querySelectorAll<HTMLElement>("[data-chat-message]"));
         if (!rows.length) return;
         const viewportMid = window.innerHeight * 0.35;
         let currentIdx = rows.findIndex((el) => el.getBoundingClientRect().bottom > viewportMid);
@@ -700,7 +777,7 @@ export function App() {
     openSettings,
     openVideo,
     resumeChat,
-    text.activeThread.messages,
+    shortcutSheetOpen,
   ]);
 
   const previewUrl = studio.preview
@@ -772,6 +849,58 @@ export function App() {
   const toggleComputeDevice = useCallback(() => {
     compute.updatePreference({ device: compute.device === "GPU" ? "CPU" : "GPU" });
   }, [compute]);
+  // Navigation to Chat / Image / Video / Speech happens through the Create dropdown and thread lists.
+  const handleOpenSettings = useCallback(() => {
+    setActiveSection("settings");
+  }, []);
+  const onCheckUpdatesCallback = useMemo(
+    () => (window.studio.checkForUpdates ? () => { void handleCheckUpdates(); } : undefined),
+    [handleCheckUpdates],
+  );
+  const externalDownloads = useExternalDownloads();
+  const downloadPill = useMemo(() => {
+    const install = text.status.modelInstall;
+    if (install && isTextModelInstalling(install)) {
+      const modelName =
+        text.status.recommendedModels?.find((m) => m.id === install.modelId)?.name ??
+        install.modelId ??
+        "Chat model";
+      return {
+        label: `Downloading ${modelName}`,
+        detail: install.phase ?? undefined,
+        onClick: () => {
+          setModelCategory("text");
+          setActiveSection("models");
+        },
+      };
+    }
+    if (tts.status.status === "setting_up") {
+      return {
+        label: "Installing Speech",
+        detail: tts.status.phase ?? undefined,
+        onClick: () => {
+          setModelCategory("audio");
+          setActiveSection("models");
+        },
+      };
+    }
+    const ext = externalDownloads[0];
+    if (ext) {
+      return {
+        label: ext.label,
+        detail: ext.detail,
+        onClick: () => {
+          setModelCategory(ext.category);
+          setActiveSection("models");
+        },
+      };
+    }
+    return undefined;
+  }, [externalDownloads, text.status.modelInstall, text.status.recommendedModels, tts.status.phase, tts.status.status]);
+  const serverPill = useMemo(
+    () => (developerServerPort ? { port: developerServerPort, onClick: openDeveloper } : undefined),
+    [developerServerPort, openDeveloper],
+  );
 
   return (
     <div className="app-shell">
@@ -785,8 +914,12 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onOpenCommands={openCommands}
+        updateState={updateState}
+        onCheckUpdates={onCheckUpdatesCallback}
+        onInstallUpdate={window.studio.installUpdate ? handleInstallUpdate : undefined}
         runtimePill={runtimePill}
-        serverPill={developerServerPort ? { port: developerServerPort, onClick: openDeveloper } : undefined}
+        downloadPill={downloadPill}
+        serverPill={serverPill}
       />
 
       <div
@@ -838,9 +971,9 @@ export function App() {
           collapsed={sidebarIsCollapsed}
           activeSection={activeSection}
           onOpenLibrary={openLibrary}
-          openingImages={openingImages}
+          onOpenModels={openModels}
           onOpenVideo={openVideo}
-          onOpenSettings={() => openSettings()}
+          onOpenSettings={handleOpenSettings}
           developerServerRunning={developerServerPort !== null}
         />
 
@@ -851,13 +984,32 @@ export function App() {
         >
           <h1 className="sr-only">Fern workspace</h1>
           <Notifications inChat={activeSection === "text"} />
+          {isMounted("models") ? (
+            <div className="workspace-keepalive" hidden={activeSection !== "models"} aria-hidden={activeSection !== "models" || undefined}>
+              <ErrorBoundary scope="models">
+                <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening models…</div></section>}>
+                  <ModelsView
+                    active={activeSection === "models"}
+                    category={modelCategory}
+                    onCategoryChange={setModelCategory}
+                    text={text}
+                    audio={tts}
+                    setup={modelSetup}
+                    onReturnToDraft={returnToDraft}
+                    imageGpuAvailable={imageGpuAvailable}
+                    onDeckChanged={handleDeckChanged}
+                    onOpenSplitChat={handleOpenSplitChat}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          ) : null}
           {isMounted("settings") ? (
             <div className="workspace-keepalive" hidden={activeSection !== "settings"} aria-hidden={activeSection !== "settings" || undefined}>
               <SettingsView
                 active={activeSection === "settings"}
                 tab={settingsTab}
                 onTabChange={setSettingsTab}
-                deckLoadedCount={deckLoadedCount || (residentModel ? 1 : 0)}
                 developerServerRunning={developerServerPort !== null}
                 renderGeneral={(tabActive) => (
                   <ErrorBoundary scope="preferences">
@@ -874,7 +1026,10 @@ export function App() {
                         modelStatus={studio.status?.model ?? null}
                         chatRuntime={{ status: text.status, thread: text.activeThread, loaded: text.statusLoaded, error: text.statusError }}
                         onRefreshChatModels={text.refreshModels}
-                        onOpenTextModels={() => openModelSetup("chat")}
+                        onOpenTextModels={() => {
+                          if (textThreadId) openModelSetup("chat");
+                          else openTextModels();
+                        }}
                         computeDevice={compute.device}
                         onComputeDeviceChange={(device) => compute.updatePreference({ device, allowCpu: device === "CPU" })}
                         onToggleTheme={() =>
@@ -883,24 +1038,6 @@ export function App() {
                           })
                         }
                         onToggleSidebar={toggleWideSidebar}
-                      />
-                    </Suspense>
-                  </ErrorBoundary>
-                )}
-                renderModels={(tabActive) => (
-                  <ErrorBoundary scope="models">
-                    <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening models…</div></section>}>
-                      <ModelsView
-                        active={tabActive}
-                        category={modelCategory}
-                        onCategoryChange={setModelCategory}
-                        text={text}
-                        audio={tts}
-                        setup={modelSetup}
-                        onReturnToDraft={returnToDraft}
-                        imageGpuAvailable={imageGpuAvailable}
-                        onDeckChanged={handleDeckChanged}
-                        onOpenSplitChat={handleOpenSplitChat}
                       />
                     </Suspense>
                   </ErrorBoundary>
@@ -1015,29 +1152,25 @@ export function App() {
                       <span>
                         {!studio.status ? "Checking models…" : imageSetupNeeded ? "No image model" : studio.status.model.selectedModel === "qwen21-turbo"
                           ? "Qwen Image 2.1 Turbo"
-                          : studio.status?.model.selectedModel === "flux3-klein"
-                            ? "FLUX.3 Klein · INT4"
-                            : studio.status?.model.selectedModel === "tame-pony-v25-sdxl" || studio.status?.model.selectedModel === "tame-pony-v25-sdxl-int8"
-                              ? studio.status?.model.selectedModel.endsWith("-int8") ? "Tame Pony · SDXL INT8" : "Tame Pony · SDXL"
-                            : studio.status?.model.selectedModel?.startsWith("custom-") || fixedImagePreset(studio.status?.model.selectedModel)
-                              ? studio.status?.installedModels?.find((model) => model.id === studio.status?.model.selectedModel)?.label ?? "Custom image model"
-                            : studio.status?.model.selectedModel
-                            ? `FLUX.2 ${isKleinLoraModel(studio.status.model.selectedModel) ? kleinLoraLabel(studio.status.model.selectedModel) : `Klein ${studio.status.model.selectedModel.toUpperCase()}`}`
-                            : "Flux.2 Klein"}
+                          : studio.status?.model.selectedModel === "tame-pony-v25-sdxl" || studio.status?.model.selectedModel === "tame-pony-v25-sdxl-int8"
+                            ? studio.status?.model.selectedModel.endsWith("-int8") ? "Tame Pony · SDXL INT8" : "Tame Pony · SDXL"
+                          : studio.status?.model.selectedModel?.startsWith("custom-") || fixedImagePreset(studio.status?.model.selectedModel)
+                            ? studio.status?.installedModels?.find((model) => model.id === studio.status?.model.selectedModel)?.label ?? "Custom image model"
+                          : studio.status?.model.selectedModel
+                          ? isKleinLoraModel(studio.status.model.selectedModel)
+                            ? kleinLoraLabel(studio.status.model.selectedModel)
+                            : `FLUX.2 Klein ${studio.status.model.selectedModel.toUpperCase()}`
+                          : "FLUX.2 Klein"}
                       </span>
                     </div>
                     {studio.activeThreadRunning && <ImageGenerationStatus
                       logs={studio.status?.job.logs ?? []}
                       phase={studio.runtimeLoading ? studio.runtimeStatus?.message : undefined}
-                      elapsed={studio.elapsed}
+                      startedAt={studio.startedAt}
                       stopping={studio.stopping}
                       onStop={() => void studio.stopGeneration()}
                     />}
                     <div className="workspace-header-actions">
-                      {studio.preview && !video.running ? <IconButton title="Animate image" aria-label="Animate image"
-                        onClick={() => { if (studio.preview) void animateImage(studio.preview); }}>
-                        <Clapperboard size={16} aria-hidden="true" />
-                      </IconButton> : null}
                       {studio.running && !studio.activeThreadRunning && studio.status?.job.threadId ? (
                         <Button
                           variant="secondary"
@@ -1086,10 +1219,12 @@ export function App() {
                         onToggleRenderInfo={() =>
                           setRenderInfoOpen((open) => !open)
                         }
+                        onAnimate={!video.running ? (image) => void animateImage(image) : undefined}
                       />
                       <PromptComposer
                         onManageModels={() => openModelSetup("image")}
                         installedModels={studio.status?.installedModels}
+                        hasTextModel={text.status.models.some((model) => model.installed)}
                         onReferenceBusy={setReferenceBusy}
                         key={`composer-${studio.activeThread.id}`}
                         busyElsewhere={
@@ -1224,53 +1359,25 @@ export function App() {
           ) : null}
           {activeSection === "library" ? (
             <ErrorBoundary scope="library">
-              <section
-                id="library-view"
-                className="library-view"
-                aria-labelledby="library-view-heading"
-              >
-                <PageHeader className="library-view-header" id="library-view-heading" title="Images" actions={
-                  <div className="workspace-header-actions">
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        void window.studio
-                          .openOutputsFolder()
-                          .then((error) => {
-                            if (error) throw new Error(error);
-                            notify("Opened output folder.");
-                          })
-                          .catch((error) => notify(String(error), "error"))
-                      }
-                    >
-                      <FolderOpen size={14} aria-hidden="true" /> Open folder
-                    </Button>
-                    {studio.status?.images?.length ? <Button variant="primary"
-                      onClick={newThread}
-                    >
-                      <Plus size={14} aria-hidden="true" />
-                      Create image
-                    </Button> : null}
-                  </div>
-                } />
-                <OutputWorkspace
-                  key={`library-${studio.resetRevision}`}
-                  stateKey={`library-${studio.resetRevision}`}
-                  onDelete={deleteImage}
-                  onOpenImage={openImage}
-                  mode="library"
-                  onCreateImage={newThread}
-                  preview={studio.preview}
-                  images={studio.status?.images ?? []}
-                  running={studio.running}
-                  onSelectPreview={(image) => {
-                    setLightboxImage(image);
-                  }}
-                  onRemix={remixImage}
-                  onRemixInNewThread={remixInNewThread}
-                  onOpenLightbox={() => setLightboxImage(studio.preview)}
-                />
-              </section>
+              <LibraryView
+                filter={libraryFilter}
+                onFilterChange={setLibraryFilter}
+                images={studio.status?.images ?? []}
+                videos={video.clips ?? []}
+                audioTakes={libraryAudioTakes}
+                onOpenImage={openImage}
+                onRemixImage={remixImage}
+                onRemixImageInNewThread={remixInNewThread}
+                onDeleteImage={deleteImage}
+                onDeleteVideo={async (id) => {
+                  const ok = await video.update("remove", { id });
+                  if (!ok) throw new Error("Could not delete video.");
+                }}
+                onDeleteAudio={(threadId, name) => tts.deleteOutput(threadId, name)}
+                onCreateImage={newThread}
+                onCreateVideo={openVideo}
+                onCreateAudio={newAudioThread}
+              />
             </ErrorBoundary>
           ) : null}
 
@@ -1286,7 +1393,7 @@ export function App() {
                     studio.dismissError();
                   }}
                 >
-                  Use Klein 4B for retry
+                  Use FLUX.2 Klein 4B for retry
                 </Button>
               ) : null}
               <IconButton onClick={studio.dismissError} aria-label="Dismiss error">
@@ -1374,7 +1481,7 @@ export function App() {
             </Button>
           </div>
         ) : null}
-        {modelSetup && !(activeSection === "settings" && settingsTab === "models") && !studio.running && !text.busy &&
+        {modelSetup && activeSection !== "models" && !studio.running && !text.busy &&
           (modelSetup.task === "image"
             ? activeSection !== "create" || studio.activeThread.id !== modelSetup.threadId
             : activeSection !== "text" || text.activeThread.id !== modelSetup.threadId) ? (

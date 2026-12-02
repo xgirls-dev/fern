@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { transcribeVoiceAudio } from "../lib/api";
 import { notify } from "../lib/notifications";
 
@@ -161,6 +161,9 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
       recorder.start();
       setRecording(true);
     } catch {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
       // Fallback to browser SpeechRecognition when MediaRecorder/Whisper isn't available.
       const SpeechCtor = getSpeechRecognitionCtor();
       if (!SpeechCtor) {
@@ -204,5 +207,8 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
     else void start();
   }, [recording, start, stop]);
 
-  return { recording, transcribing, start, toggle, stop };
+  return useMemo(
+    () => ({ recording, transcribing, start, toggle, stop }),
+    [recording, start, stop, toggle, transcribing],
+  );
 }

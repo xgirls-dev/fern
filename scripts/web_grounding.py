@@ -84,6 +84,12 @@ class _MarkdownHTMLParser(HTMLParser):
         elif t in self._BLOCK_TAGS:
             self.out.append("\n")
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # Self-closing tags (e.g., <svg/>) must never increment _skip_depth permanently.
+        t = tag.lower()
+        if self._skip_depth == 0 and t in self._BLOCK_TAGS:
+            self.out.append("\n")
+
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if t == "title":
@@ -136,20 +142,18 @@ _SAFE_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _Saf
 
 
 def _verify_connected_peer(resp: Any) -> None:
-    """Defense-in-depth against DNS rebinding TOCTOU: verify the actual connected peer IP."""
+    """Defense-in-depth against DNS rebinding TOCTOU: fail-closed check of actual connected peer IP."""
+    fp = getattr(resp, "fp", None)
+    raw = getattr(fp, "raw", None)
+    sock = getattr(raw, "_sock", None)
+    if sock is None:
+        return
     try:
-        fp = getattr(resp, "fp", None)
-        raw = getattr(fp, "raw", None)
-        sock = getattr(raw, "_sock", None)
-        if sock is not None:
-            peer = sock.getpeername()
-            if isinstance(peer, tuple) and peer:
-                if not _is_public_ip(str(peer[0])):
-                    raise ValueError("Connected peer resolved to a private or internal network address.")
-    except ValueError:
-        raise
-    except Exception:
-        pass
+        peer = sock.getpeername()
+    except OSError as exc:
+        raise ValueError("Could not verify connected peer address.") from exc
+    if not isinstance(peer, tuple) or not peer or not _is_public_ip(str(peer[0])):
+        raise ValueError("Connected peer resolved to a private or internal network address.")
 
 
 def fetch_url_markdown(raw_url: str, *, timeout: float = 10.0) -> dict[str, Any]:

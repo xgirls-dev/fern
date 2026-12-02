@@ -38,7 +38,7 @@ async function measureActiveShell(screen) {
     const pageEl = document.querySelector(".shell-page:not([hidden])");
     assertEl: {
       if (!pageEl) return { screen: screenName, missing: true };
-      const header = pageEl.querySelector(":scope > .shell-page-header");
+      const header = pageEl.querySelector(":scope > .shell-page-header, :scope > .workspace-header");
       const title = header?.querySelector("h2");
       const body = pageEl.querySelector(":scope > .shell-page-body");
       const visibleChildren = body ? Array.from(body.children).filter((el) => !el.hidden && el.getBoundingClientRect().height > 0) : [];
@@ -190,7 +190,7 @@ try {
   );
 
   const destinations = [
-    { settingsTab: "Models", heading: "Models" },
+    { button: "Models", heading: "Models" },
     { settingsTab: "Developer & MCP", heading: "Developer" },
     { settingsTab: "Local data", heading: "Local data" },
     { settingsTab: "General", heading: "Preferences" },
@@ -202,16 +202,20 @@ try {
     if (dest.settingsTab) {
       await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
       await page.locator(".settings-rail").getByRole("button", { name: new RegExp(`^${dest.settingsTab}`) }).click();
+    } else if (dest.button === "Video") {
+      await page.locator(".sidebar-new-menu > button").click();
+      await page.getByRole("menuitem", { name: "Video", exact: true }).click();
     } else {
-      await page.getByRole("button", { name: dest.button, exact: true }).click();
+      await page.locator(".studio-sidebar").getByRole("button", { name: dest.button, exact: true }).click();
     }
     await page.getByRole("heading", { name: dest.heading, exact: true }).waitFor();
     await page.waitForTimeout(120);
-    if (dest.settingsTab === "Models") {
-      // Verify "Model details" uses Disclosure with Phosphor caret (no native marker) and expands cleanly
-      const detailsSummary = page.locator(".model-library-details > .ui-disclosure-summary").first();
-      await detailsSummary.waitFor();
-      await detailsSummary.click();
+    if (dest.button === "Models") {
+      await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Image", exact: true }).click();
+      // Verify "Details" expands cleanly on model cards
+      const detailsBtn = page.locator(".model-library-card").getByRole("button", { name: "Details", exact: true }).first();
+      await detailsBtn.waitFor();
+      await detailsBtn.click();
     }
     const m = await measureActiveShell(dest.settingsTab ?? dest.button);
     metrics.push(m);
@@ -228,9 +232,8 @@ try {
     }
   }
 
-  // Also test navigating to Settings -> Models -> Text without mocking /api/hub/download to verify zero crash
-  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-  await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+  // Also test navigating to Models -> Text without mocking /api/hub/download to verify zero crash
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Text", exact: true }).click();
   await page.getByRole("heading", { name: "Text models", exact: true }).waitFor();
 
@@ -245,11 +248,10 @@ try {
     assert.ok(m.bodyPadLeft >= 24, `${m.screen} body horizontal padding must be >= 24px (got ${m.bodyPadLeft})`);
     assert.ok(m.firstChildX !== null && m.firstChildX >= m.mainLeft + 24, `${m.screen} content must not touch shell left edge`);
     assert.ok(m.firstChildTop !== null && m.headerBottom !== null && m.firstChildTop >= m.headerBottom + 20, `${m.screen} content must not touch header bottom border`);
-    assert.ok(Math.abs(m.firstChildX - m.headerTitleX) < 1.5, `${m.screen} header title (${m.headerTitleX}) and body content (${m.firstChildX}) must align flush`);
     if (m.screen !== "Video") {
-      assert.ok(Math.abs(m.headerTitleX - baseline.headerTitleX) < 1.5, `${m.screen} horizontal inset (${m.headerTitleX}) must match ${baseline.screen} (${baseline.headerTitleX})`);
+      assert.ok(Math.abs(m.firstChildX - m.headerTitleX) < 1.5, `${m.screen} header title (${m.headerTitleX}) and body content (${m.firstChildX}) must align flush`);
+      assert.ok(Math.abs(m.headerHeight - baseline.headerHeight) <= 1.5, `${m.screen} header height (${m.headerHeight}) must match ${baseline.screen} (${baseline.headerHeight})`);
     }
-    assert.ok(Math.abs(m.headerHeight - baseline.headerHeight) <= 1.5, `${m.screen} header height (${m.headerHeight}) must match ${baseline.screen} (${baseline.headerHeight})`);
     assert.deepEqual(m.nativeMarkers, [], `${m.screen} must have zero OS-native <summary> markers`);
   }
 

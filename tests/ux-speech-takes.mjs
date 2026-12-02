@@ -37,7 +37,7 @@ try {
     });
   });
   await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
-  await page.getByRole("button", { name: "Audio thread: Studio reads" }).click();
+  await page.getByRole("button", { name: "Speech thread: Studio reads" }).click();
   const first = page.getByRole("article", { name: "Station intro", exact: true });
   const second = page.getByRole("article", { name: "Station sign-off", exact: true });
   const play = first.getByRole("button", { name: "Play Station intro", exact: true });

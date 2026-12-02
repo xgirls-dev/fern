@@ -47,6 +47,17 @@ class ArenaManager:
         messages = req.get("messages")
         if not isinstance(messages, list) or not messages or any(not isinstance(m, dict) for m in messages):
             raise ValueError(f"Provide at least one chat message for the {side_name} pane.")
+        sanitized_messages: list[dict[str, Any]] = []
+        for m in messages[-128:]:
+            role = str(m.get("role") or "").strip().lower()
+            if role not in ("user", "assistant", "system"):
+                raise ValueError("Arena messages must use user, assistant, or system roles.")
+            content = str(m.get("content") or "")
+            if len(content) > 200_000:
+                raise ValueError("Arena message exceeds maximum length.")
+            # Strip arbitrary filesystem keys such as imagePath so Arena cannot read arbitrary host files.
+            sanitized_messages.append({"role": role, "content": content})
+        system_prompt = str(req.get("systemPrompt") or "")[:32_000]
         temp = float(req.get("temperature", 0.7))
         if not 0.0 <= temp <= 2.0:
             raise ValueError("Temperature must be between 0.0 and 2.0.")
@@ -79,7 +90,8 @@ class ArenaManager:
         return {
             **req,
             "modelId": mid,
-            "messages": messages,
+            "messages": sanitized_messages,
+            "systemPrompt": system_prompt,
             "temperature": temp,
             "topP": top_p,
             "maxNewTokens": max_new_tokens,
@@ -130,6 +142,7 @@ class ArenaManager:
                     "status": "running",
                     "startedAt": started_at,
                     "cancel": cancel_event,
+                    "workers": (worker_a, worker_b),
                     "left": make_lane(clean_left, "slot-a"),
                     "right": make_lane(clean_right, "slot-b"),
                 }
@@ -139,16 +152,17 @@ class ArenaManager:
                 self._runs[run_id] = run
                 return run, cancel_event
 
+        # Resolve deck workers BEFORE acquiring ArenaManager._lock so lock order
+        # is strictly MODEL_DECK._lock -> ARENA_MANAGER._lock (never reversed).
         if self._admission_lock is not None:
             with self._admission_lock:
+                worker_a = self._deck.worker("slot-a")
+                worker_b = self._deck.worker("slot-b")
                 run, cancel_event = _admit()
         else:
+            worker_a = self._deck.worker("slot-a")
+            worker_b = self._deck.worker("slot-b")
             run, cancel_event = _admit()
-
-        worker_a = self._deck.worker("slot-a")
-        worker_b = self._deck.worker("slot-b")
-        with self._lock:
-            run["workers"] = (worker_a, worker_b)
 
         t_left = threading.Thread(
             target=self._run_lane,
@@ -185,7 +199,8 @@ class ArenaManager:
                 if lane["firstTokenAt"] is None:
                     lane["firstTokenAt"] = now
                     lane["ttftMs"] = round((now - t0) * 1000, 1)
-                lane["partialText"] += token
+                if len(lane["partialText"]) < 262_144:
+                    lane["partialText"] += token
                 elapsed = max(0.05, now - t0)
                 est_tokens = max(1, round((len(lane["partialText"]) + len(lane["partialReasoning"])) / 4))
                 lane["tokensPerSecond"] = round(est_tokens / elapsed, 1)
@@ -196,7 +211,8 @@ class ArenaManager:
                 if lane["firstTokenAt"] is None:
                     lane["firstTokenAt"] = now
                     lane["ttftMs"] = round((now - t0) * 1000, 1)
-                lane["partialReasoning"] += token
+                if len(lane["partialReasoning"]) < 262_144:
+                    lane["partialReasoning"] += token
 
         def on_phase(phase: str) -> None:
             with self._lock:
@@ -287,10 +303,15 @@ class ArenaManager:
                 lane["finishedAt"] = time.time()
         finally:
             with self._lock:
-                l_done = run["left"]["status"] != "running"
-                r_done = run["right"]["status"] != "running"
-                if l_done and r_done:
-                    run["status"] = "stopped" if cancel_event.is_set() else "complete"
+                l_status = run["left"]["status"]
+                r_status = run["right"]["status"]
+                if l_status != "running" and r_status != "running":
+                    if cancel_event.is_set():
+                        run["status"] = "stopped"
+                    elif l_status == "failed" and r_status == "failed":
+                        run["status"] = "failed"
+                    else:
+                        run["status"] = "complete"
 
     def stop(self, run_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -302,8 +323,10 @@ class ArenaManager:
             right_running = run["right"].get("status") == "running"
             cancel = run["cancel"]
             cancel.set()
-            workers = run.get("workers") or (self._deck.worker("slot-a"), self._deck.worker("slot-b"))
+            workers = run.get("workers")
         if was_running:
+            if not workers:
+                workers = (self._deck.worker("slot-a"), self._deck.worker("slot-b"))
             worker_a, worker_b = workers
             for active, worker in ((left_running, worker_a), (right_running, worker_b)):
                 if not active:

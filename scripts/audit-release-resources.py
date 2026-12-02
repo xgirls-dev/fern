@@ -13,11 +13,9 @@ ALLOWED_BACKEND = {
     'stt_runtime.py', 'web_grounding.py',
     'windows_service_job.py', 'media_http.py', 'model_catalog.py', 'model_catalog.json',
     'model_manager.py', 'model_capabilities.py', 'device_adapters.py',
-    'flux2_klein_pipeline.py', 'flux2_klein_lora.py', 'flux2_klein_text_encoder.py', 'lora_download.py', 'flux3_klein_model_catalog.json',
-    'flux3_klein_pipeline.py', 'flux3_klein_runtime.py',
+    'flux2_klein_pipeline.py', 'flux2_klein_lora.py', 'flux2_klein_text_encoder.py', 'lora_download.py',
     'tame_pony_model_catalog.json', 'tame_pony_pipeline.py',
     'custom_image_registry.py', 'custom_image_pipeline.py', 'custom_image_download.py',
-    'requirements-flux3-klein-overlay.txt',
     'intel_media.py', 'intel_media_catalog.json', 'intel_media_runtime.json',
     'apple_image.py', 'apple_image_catalog.json',
     'sana_sprint_worker.py', 'sana_sprint_requirements.txt', 'video_jobs.py',
@@ -136,53 +134,6 @@ def audit_backend(root: Path) -> int:
     }
     if not required_model_files.issubset(catalog_paths):
         raise ValueError('Missing or invalid pinned Qwen Turbo download catalog.')
-    try:
-        flux3_catalog = json.loads((root / 'flux3_klein_model_catalog.json').read_text(encoding='utf-8'))
-        flux3 = flux3_catalog['flux3-klein']
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ValueError('Missing or invalid pinned FLUX.3 Klein download catalog.') from error
-    if not (
-        flux3.get('repo') == 'xgirls/flux-3-klein-openvino-int4-awq'
-        and re.fullmatch(r'[0-9a-f]{40}', flux3.get('revision', ''))
-        and flux3.get('folder') == 'flux3-klein-openvino-int4-awq'
-        and isinstance(flux3.get('files'), list) and flux3['files']
-    ):
-        raise ValueError('Missing or invalid pinned FLUX.3 Klein download catalog.')
-    flux3_paths = set()
-    for item in flux3['files']:
-        if not isinstance(item, dict):
-            raise ValueError('Missing or invalid pinned FLUX.3 Klein download catalog.')
-        path_value = item.get('path')
-        relative = Path(path_value) if isinstance(path_value, str) else Path('')
-        sha256 = item.get('sha256')
-        blob = item.get('blob')
-        if (
-            not path_value or relative.is_absolute() or relative.drive
-            or '..' in relative.parts or not isinstance(item.get('size'), int)
-            or item['size'] <= 0
-            or (sha256 is not None and (
-                not isinstance(sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', sha256)
-            ))
-            or not isinstance(blob, str) or not re.fullmatch(r'[0-9a-f]{40}', blob)
-            or relative.as_posix() in flux3_paths
-        ):
-            raise ValueError('Missing or invalid pinned FLUX.3 Klein download catalog.')
-        flux3_paths.add(relative.as_posix())
-    required_flux3_files = {
-        'LICENSE.md', 'NOTICE.md', 'model_index.json', 'modular_model_index.json',
-        'openvino_config.json', 'quantization_config.json', 'scheduler/scheduler_config.json',
-        'text_encoder/config.json', 'text_encoder/openvino_model.bin',
-        'text_encoder/openvino_model.xml', 'tokenizer/tokenizer_config.json',
-        'tokenizer/tokenizer.json', 'tokenizer/openvino_tokenizer.bin',
-        'tokenizer/openvino_tokenizer.xml', 'tokenizer/openvino_detokenizer.bin',
-        'tokenizer/openvino_detokenizer.xml', 'transformer/config.json',
-        'transformer/openvino_model.bin', 'transformer/openvino_model.xml',
-        'vae/config.json', 'vae_bn_stats.npz', 'vae_encoder/openvino_model.bin',
-        'vae_encoder/openvino_model.xml', 'vae_decoder/openvino_model.bin',
-        'vae_decoder/openvino_model.xml',
-    }
-    if not required_flux3_files.issubset(flux3_paths):
-        raise ValueError('FLUX.3 Klein catalog is missing required runtime or license files.')
     try:
         pony_catalog = json.loads((root / 'tame_pony_model_catalog.json').read_text(encoding='utf-8'))
     except (OSError, ValueError, TypeError) as error:

@@ -96,7 +96,7 @@ try {
   state.textStatus.job = { ...state.textStatus.job, status: "complete", partialText: "There is a lookout.", finishedAt: Date.now() / 1000 };
   await expect(conversation.getByText("There is a lookout.")).toBeVisible();
 
-  await button("Text thread: Route planner").click();
+  await button("Chat: Route planner").click();
   await expect(firstReply).toContainText(alternative);
   await expect(composer).toHaveValue("Keep this draft");
   await button("Send message").click();

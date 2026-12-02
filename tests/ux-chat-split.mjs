@@ -330,7 +330,7 @@ try {
   await page.setViewportSize({ width: 1500, height: 900 });
   await button("Close pane", right).click();
   await region("Text conversation").getByText("Left answer.", { exact: true }).waitFor();
-  const research = button("Text thread: Research sources");
+  const research = button("Chat: Research sources");
   const canvas = page.locator(".chat-split-layout");
   await research.dragTo(canvas, { targetPosition: { x: 70, y: 225 } });
   await left.getByText("Right answer.", { exact: true }).waitFor();

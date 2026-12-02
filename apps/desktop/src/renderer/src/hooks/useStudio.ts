@@ -143,11 +143,6 @@ function normalizeStartedAt(value: number | null | undefined): number | null {
   return value > 1e12 ? value / 1000 : value;
 }
 
-function elapsedSeconds(startedAt: number | null): number {
-  if (startedAt == null) return 0;
-  return Math.max(0, Math.floor(Date.now() / 1000 - startedAt));
-}
-
 function imageRecordChanged(previous: ImageRecord, next: ImageRecord): boolean {
   return (
     previous.mtime !== next.mtime ||
@@ -204,7 +199,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [previewedJobId, setPreviewedJobId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [clockTick, setClockTick] = useState(0);
   const [localStartedAt, setLocalStartedAt] = useState<number | null>(null);
   const [resetRevision, setResetRevision] = useState(0);
   const settingsRef = useRef(settings);
@@ -215,6 +209,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const refreshQueuedRef = useRef(false);
   const refreshRef = useRef<() => Promise<boolean | undefined>>(() => Promise.resolve(false));
   const imagePollingActiveRef = useRef(true);
+  const [imagePollingActive, setImagePollingActiveState] = useState(true);
   settingsRef.current = settings;
   previewRef.current = preview;
   previewedJobIdRef.current = previewedJobId;
@@ -640,6 +635,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const setImagePollingActive = useCallback((active: boolean) => {
     if (imagePollingActiveRef.current === active) return;
     imagePollingActiveRef.current = active;
+    setImagePollingActiveState(active);
     if (active) invalidateImages();
   }, []);
 
@@ -743,13 +739,13 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
 
   useEffect(() => {
     if (!ready) return;
-    const intervalMs = running ? 750 : 3000;
+    const intervalMs = running ? 750 : imagePollingActive || runtimeLoading ? 3000 : 12000;
     const timer = setInterval(() => {
       if (document.hidden && !running) return;
       void refresh();
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [ready, refresh, running]);
+  }, [imagePollingActive, ready, refresh, running, runtimeLoading]);
 
   useEffect(() => {
     if (ready) void refresh();
@@ -758,12 +754,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   useEffect(() => {
     if (running) return;
     setLocalStartedAt(null);
-  }, [running]);
-
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => setClockTick((value) => value + 1), 1000);
-    return () => clearInterval(timer);
   }, [running]);
 
   useEffect(() => {
@@ -814,7 +804,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute(
         "content",
-        settings.theme === "dark" ? "#171717" : "#f3f3f3",
+        settings.theme === "dark" ? "#111111" : "#fafafa",
       );
     void window.studio.setTheme(settings.theme);
   }, [settings.theme]);
@@ -1120,10 +1110,10 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     await refresh();
   }, [commitWorkspace, refresh, running, submitting]);
 
-  const elapsed = useMemo(() => {
-    const startedAt = normalizeStartedAt(status?.job.startedAt) ?? normalizeStartedAt(localStartedAt);
-    return running && startedAt != null ? elapsedSeconds(startedAt) : null;
-  }, [clockTick, localStartedAt, running, status?.job.startedAt]);
+  const startedAt = useMemo(() => {
+    if (!running) return null;
+    return normalizeStartedAt(status?.job.startedAt) ?? normalizeStartedAt(localStartedAt);
+  }, [localStartedAt, running, status?.job.startedAt]);
 
   const threadImages = useMemo(() => {
     const imageNames = new Set(activeThread.imageNames);
@@ -1207,7 +1197,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     runtimeDialogOpen,
     runtimeStatus,
     modelInstalled,
-    elapsed,
+    startedAt,
     generate,
     stopGeneration,
     remixImage,

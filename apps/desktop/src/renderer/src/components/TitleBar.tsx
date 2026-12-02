@@ -1,4 +1,6 @@
 import { memo, useEffect, useState, type MouseEvent, type RefObject } from "react";
+import { ArrowCircleUpIcon as ArrowCircleUp } from "@phosphor-icons/react/dist/csr/ArrowCircleUp";
+import { CircleNotchIcon as CircleNotch } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
@@ -8,6 +10,7 @@ import { MoonIcon as Moon } from "@phosphor-icons/react/dist/csr/Moon";
 import { SquareIcon as Square } from "@phosphor-icons/react/dist/csr/Square";
 import { SunIcon as Sun } from "@phosphor-icons/react/dist/csr/Sun";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
+import type { AppUpdateState } from "../../../preload/types";
 import { Button } from "./ui/controls";
 import { Tooltip, TooltipIconButton, TooltipScope } from "./ui/Tooltip";
 import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
@@ -19,10 +22,18 @@ interface TitleBarProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenCommands: () => void;
+  updateState?: AppUpdateState;
+  onCheckUpdates?: () => void;
+  onInstallUpdate?: () => void;
   runtimePill?: {
     label: string;
     detail?: string;
     state: "ready" | "busy";
+    onClick: () => void;
+  };
+  downloadPill?: {
+    label: string;
+    detail?: string;
     onClick: () => void;
   };
   serverPill?: {
@@ -41,7 +52,11 @@ export const TitleBar = memo(function TitleBar({
   theme,
   onToggleTheme,
   onOpenCommands,
+  updateState,
+  onCheckUpdates,
+  onInstallUpdate,
   runtimePill,
+  downloadPill,
   serverPill,
 }: TitleBarProps) {
   const commandShortcut = shortcutLabel(shortcuts.commands);
@@ -77,40 +92,100 @@ export const TitleBar = memo(function TitleBar({
         <PanelLeft size={16} aria-hidden="true" />
       </TooltipIconButton>
 
-      {runtimePill ? (
-        <Tooltip
-          content={runtimePill.detail ? `${runtimePill.label} · ${runtimePill.detail}` : runtimePill.label}
-          side="bottom"
-        >
-          <button
-            type="button"
-            className={`titlebar-runtime-pill titlebar-runtime-pill--${runtimePill.state}`}
-            onClick={runtimePill.onClick}
-            aria-label={`Loaded model: ${runtimePill.label}${runtimePill.detail ? `, ${runtimePill.detail}` : ""}`}
+      <div className="titlebar-status-group">
+        {runtimePill ? (
+          <Tooltip
+            content={runtimePill.detail ? `${runtimePill.label} · ${runtimePill.detail}` : runtimePill.label}
+            side="bottom"
           >
-            <span className="titlebar-runtime-dot" aria-hidden="true" />
-            <span className="titlebar-runtime-name">{runtimePill.label}</span>
-            {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
-          </button>
-        </Tooltip>
-      ) : null}
+            <button
+              type="button"
+              className={`titlebar-runtime-pill titlebar-runtime-pill--${runtimePill.state}`}
+              onClick={runtimePill.onClick}
+              aria-label={`Loaded model: ${runtimePill.label}${runtimePill.detail ? `, ${runtimePill.detail}` : ""}`}
+            >
+              <span className="titlebar-runtime-dot" aria-hidden="true" />
+              <span className="titlebar-runtime-name">{runtimePill.label}</span>
+              {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
+            </button>
+          </Tooltip>
+        ) : null}
 
-      {serverPill ? (
-        <Tooltip content={`Local AI API listening on port ${serverPill.port}`} side="bottom">
-          <button
-            type="button"
-            className="titlebar-runtime-pill titlebar-runtime-pill--ready"
-            onClick={serverPill.onClick}
-            aria-label={`Local API server running on port ${serverPill.port}`}
+        {downloadPill ? (
+          <Tooltip
+            content={downloadPill.detail ? `${downloadPill.label} · ${downloadPill.detail}` : downloadPill.label}
+            side="bottom"
           >
-            <span className="titlebar-runtime-dot" aria-hidden="true" />
-            <span className="titlebar-runtime-name">API</span>
-            <span className="titlebar-runtime-detail">:{serverPill.port}</span>
-          </button>
-        </Tooltip>
-      ) : null}
+            <button
+              type="button"
+              className="titlebar-runtime-pill titlebar-runtime-pill--busy"
+              onClick={downloadPill.onClick}
+              aria-label={`Model download in progress: ${downloadPill.label}${downloadPill.detail ? `, ${downloadPill.detail}` : ""}`}
+            >
+              <CircleNotch size={12} className="spinner" aria-hidden="true" />
+              <span className="titlebar-runtime-name">{downloadPill.label}</span>
+              {downloadPill.detail ? <span className="titlebar-runtime-detail">{downloadPill.detail}</span> : null}
+            </button>
+          </Tooltip>
+        ) : null}
+
+        {serverPill ? (
+          <Tooltip content={`Local AI API listening on port ${serverPill.port}`} side="bottom">
+            <button
+              type="button"
+              className="titlebar-runtime-pill titlebar-runtime-pill--ready"
+              onClick={serverPill.onClick}
+              aria-label={`Local API server running on port ${serverPill.port}`}
+            >
+              <span className="titlebar-runtime-dot" aria-hidden="true" />
+              <span className="titlebar-runtime-name">API</span>
+              <span className="titlebar-runtime-detail">:{serverPill.port}</span>
+            </button>
+          </Tooltip>
+        ) : null}
+      </div>
 
       <div className="titlebar-actions">
+        {updateState && (updateState.status === "downloaded" || updateState.status === "downloading" || updateState.status === "available") ? (
+          <Tooltip
+            content={
+              updateState.status === "downloaded"
+                ? `Click to install Fern ${updateState.version ?? "update"} and restart`
+                : updateState.status === "downloading"
+                  ? `Downloading Fern ${updateState.version ?? "update"} (${updateState.progress ?? 0}%)`
+                  : `Click to download Fern ${updateState.version ?? "update"}`
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              className="titlebar-update-pill"
+              disabled={updateState.status === "downloading"}
+              aria-busy={updateState.status === "downloading" || undefined}
+              onClick={updateState.status === "downloaded" ? onInstallUpdate : onCheckUpdates}
+              aria-label={
+                updateState.status === "downloaded"
+                  ? `Install update ${updateState.version ?? ""}`
+                  : updateState.status === "downloading"
+                    ? `Downloading update ${updateState.progress ?? 0}%`
+                    : `Download update ${updateState.version ?? ""}`
+              }
+            >
+              {updateState.status === "downloading" ? (
+                <CircleNotch size={14} className="spinner" aria-hidden="true" />
+              ) : (
+                <ArrowCircleUp size={14} weight="fill" aria-hidden="true" />
+              )}
+              <span>
+                {updateState.status === "downloaded"
+                  ? `Install v${updateState.version ?? "update"}`
+                  : updateState.status === "downloading"
+                    ? `Updating ${updateState.progress ?? 0}%`
+                    : `Update v${updateState.version ?? ""}`}
+              </span>
+            </button>
+          </Tooltip>
+        ) : null}
         <Tooltip content={`Open command palette · ${commandShortcut}`} side="bottom"><Button
           variant="ghost"
           className="titlebar-command-button"

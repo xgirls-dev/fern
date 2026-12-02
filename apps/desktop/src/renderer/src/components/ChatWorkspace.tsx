@@ -59,11 +59,13 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
   const [arenaRun, setArenaRun] = useState<ArenaRunSnapshot | null>(null);
   const pendingSecondaryBroadcast = useRef<{ threadId: string; prompt: string } | null>(null);
   const arenaPollTimer = useRef<number | null>(null);
+  const arenaPollInFlight = useRef(false);
   const activeArenaIdRef = useRef<string | null>(null);
   const arenaPollFailures = useRef(0);
   const lastArenaCommitAt = useRef(0);
   const arenaThreadIds = useRef<{ leftId: string; rightId: string; leftMsgId: string; rightMsgId: string } | null>(null);
 
+  const [arenaStarting, setArenaStarting] = useState(false);
   const arenaRunning = arenaRun?.status === "running";
 
   useEffect(() => {
@@ -150,8 +152,10 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
 
   const sendArenaBroadcast = async () => {
     const prompt = arenaDraft.trim();
-    if (!prompt || !secondaryThread || studio.busy || arenaRunning) return;
+    if (!prompt || !secondaryThread || studio.busy || arenaRunning || arenaStarting) return;
     setArenaDraft("");
+    setArenaStarting(true);
+    try {
 
     const leftModelId = resolveTextModel(studio.status, primaryThread);
     const rightModelId = resolveTextModel(studio.status, secondaryThread);
@@ -216,8 +220,10 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
         notify("Streaming Left & Right models in parallel.");
 
         if (arenaPollTimer.current !== null) window.clearInterval(arenaPollTimer.current);
+        arenaPollInFlight.current = false;
         arenaPollTimer.current = window.setInterval(async () => {
-          if (activeArenaIdRef.current !== arena.id) return;
+          if (document.hidden || activeArenaIdRef.current !== arena.id || arenaPollInFlight.current) return;
+          arenaPollInFlight.current = true;
           try {
             const { arena: next } = await fetchArenaSnapshot(arena.id);
             arenaPollFailures.current = 0;
@@ -250,6 +256,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
               setArenaRun((prev) => (prev ? { ...prev, status: "stopped" } : null));
               notify("Arena stream disconnected.", "error");
             }
+          } finally {
+            arenaPollInFlight.current = false;
           }
         }, 200);
         return;
@@ -261,6 +269,9 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
     pendingSecondaryBroadcast.current = { threadId: secondaryThread.id, prompt };
     void studio.send(primaryThread.id, prompt);
     notify("Broadcasting prompt to Left & Right chat panes.");
+    } finally {
+      setArenaStarting(false);
+    }
   };
 
   const leftLast = [...primaryThread.messages].reverse().find((m) => m.role === "assistant" && m.metrics);
@@ -383,6 +394,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
       <div id={primaryPaneId} className="chat-pane" data-chat-pane="primary" data-focused={activePane === "primary"}
         onPointerDownCapture={() => studio.focusPane("primary")} onFocusCapture={() => studio.focusPane("primary")}>
         <TextWorkspace {...props} active={active} thread={primaryThread} pane="primary" focused={active && activePane === "primary"} split={split}
+          arenaActive={Boolean(split && arenaMode)} arenaRunning={Boolean(arenaRunning || arenaStarting)}
           replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
           onChooseChat={() => setPicker(split ? "primary" : "secondary")}
           onClosePane={() => { studio.closePane("primary"); focusComposer("primary"); }} />
@@ -396,6 +408,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
         <div className="chat-pane" data-chat-pane="secondary" data-focused={activePane === "secondary"}
           onPointerDownCapture={() => studio.focusPane("secondary")} onFocusCapture={() => studio.focusPane("secondary")}>
           <TextWorkspace {...props} active={active} thread={secondaryThread} pane="secondary" focused={active && activePane === "secondary"} split
+            arenaActive={Boolean(split && arenaMode)} arenaRunning={Boolean(arenaRunning || arenaStarting)}
             replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
             onChooseChat={() => setPicker("secondary")}
             onClosePane={() => { studio.closePane("secondary"); focusComposer("primary"); }} />
@@ -435,7 +448,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
             right={
               <ComposerActionButton
                 mode={studio.busy || arenaRunning ? "stop" : "submit"}
-                disabled={studio.busy || arenaRunning ? false : !arenaDraft.trim()}
+                loading={arenaStarting}
+                disabled={arenaStarting || (studio.busy || arenaRunning ? false : !arenaDraft.trim())}
                 ariaLabel={studio.busy || arenaRunning ? "Stop arena run" : "Broadcast prompt to both panes"}
                 tooltip={studio.busy || arenaRunning ? "Stop arena run" : "Broadcast to both panes · Enter"}
                 onStop={() => {

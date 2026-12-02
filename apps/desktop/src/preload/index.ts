@@ -1,9 +1,19 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { BackendFailure, BackendFailureStage, StudioApi } from "./types";
+import type { BackendFailure, BackendFailureStage, QuickChatHandoff, StudioApi } from "./types";
 
 let cachedApiBaseUrl: string | null = null;
 let cachedBackendError: BackendFailure | null = null;
 const apiUrlWaiters = new Set<{ resolve: (url: string) => void; reject: (error: Error) => void }>();
+let pendingQuickChatHandoff: { payload?: string | QuickChatHandoff } | null = null;
+const quickChatHandoffListeners = new Set<(payload?: string | QuickChatHandoff) => void>();
+
+ipcRenderer.on("studio:quick-chat-handoff", (_event, payload?: string | QuickChatHandoff) => {
+  if (quickChatHandoffListeners.size === 0) {
+    pendingQuickChatHandoff = { payload };
+    return;
+  }
+  for (const listener of quickChatHandoffListeners) listener(payload);
+});
 
 ipcRenderer.on("studio:backend-starting", () => {
   cachedApiBaseUrl = null;
@@ -147,11 +157,17 @@ const studioApi: StudioApi = {
   clearWebCache: () => ipcRenderer.invoke("studio:clear-web-cache"),
   toggleQuickChat: () => ipcRenderer.invoke("studio:quick-chat-toggle"),
   hideQuickChat: () => ipcRenderer.invoke("studio:quick-chat-hide"),
-  openQuickChatInMain: (draft) => ipcRenderer.invoke("studio:quick-chat-open-main", draft),
+  openQuickChatInMain: (payload) => ipcRenderer.invoke("studio:quick-chat-open-main", payload),
   onQuickChatHandoff: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, draft?: string) => listener(draft);
-    ipcRenderer.on("studio:quick-chat-handoff", handler);
-    return () => ipcRenderer.off("studio:quick-chat-handoff", handler);
+    quickChatHandoffListeners.add(listener);
+    if (pendingQuickChatHandoff) {
+      const queued = pendingQuickChatHandoff;
+      pendingQuickChatHandoff = null;
+      listener(queued.payload);
+    }
+    return () => {
+      quickChatHandoffListeners.delete(listener);
+    };
   },
   getTrayPreference: () => ipcRenderer.invoke("studio:get-tray-pref"),
   setTrayPreference: (enabled) => ipcRenderer.invoke("studio:set-tray-pref", enabled),

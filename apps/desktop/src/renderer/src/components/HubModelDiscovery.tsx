@@ -14,6 +14,7 @@ import {
   type HubModelSearchResult,
   type HubRepoInspection,
 } from "../lib/api";
+import { setExternalDownload } from "../lib/downloadActivity";
 import { notify } from "../lib/notifications";
 import { Collapsible } from "./ui/Collapsible";
 import { Button, ErrorMessage, Input, SegmentedControl, ToggleChip } from "./ui/controls";
@@ -40,9 +41,7 @@ export function HubModelDiscovery({
   onModelInstalled: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [format, setFormat] = useState<"gguf" | "openvino" | "mlx">(
-    window.studio.platform === "darwin" ? "mlx" : "gguf",
-  );
+  const [format, setFormat] = useState<"gguf" | "openvino" | "mlx">("gguf");
   const [searching, setSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -82,7 +81,7 @@ export function HubModelDiscovery({
       return;
     }
     setExpandedRepo(repoId);
-    if (inspections[repoId]) return;
+    if (format !== "gguf" || inspections[repoId]) return;
     setInspectingRepo(repoId);
     try {
       const info = await inspectHubRepo(repoId, 8192);
@@ -120,13 +119,20 @@ export function HubModelDiscovery({
     return () => window.clearInterval(timer);
   }, [download?.status, onModelInstalled]);
 
+  const [startingFile, setStartingFile] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+
   const handleDownload = async (repoId: string, filename: string, projectorFilename?: string | null) => {
+    if (startingFile) return;
+    setStartingFile(filename);
     try {
       const res = await startHubDownload(repoId, filename, projectorFilename);
       if (res?.download) setDownload(res.download);
       notify(`Downloading ${filename}…`);
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not start Hugging Face download.", "error");
+    } finally {
+      setStartingFile(null);
     }
   };
 
@@ -134,8 +140,23 @@ export function HubModelDiscovery({
   const dlPct = download?.bytes && download?.downloaded ? Math.min(100, Math.round((download.downloaded / download.bytes) * 100)) : 0;
   const dlSpeedMb = download?.bytesPerSecond ? (download.bytesPerSecond / (1024 * 1024)).toFixed(1) : null;
 
+  useEffect(() => {
+    if (dlBusy) {
+      const name = download.filename ? download.filename.split("/").pop() || download.filename : "Hub model";
+      const pctText = download.bytes && download.downloaded ? `${dlPct}%` : download.phase || undefined;
+      setExternalDownload("hub", {
+        label: `Downloading ${name}`,
+        detail: pctText,
+        category: "discover",
+      });
+    } else {
+      setExternalDownload("hub", null);
+    }
+    return () => setExternalDownload("hub", null);
+  }, [dlBusy, dlPct, download.bytes, download.downloaded, download.filename, download.phase]);
+
   return (
-    <section className="hub-discovery" aria-label="Discover GGUF models on Hugging Face">
+    <section className="hub-discovery" aria-label="Discover models on Hugging Face">
       <div className="hub-discovery-header">
         <div>
           <h3>Discover on Hugging Face</h3>
@@ -160,13 +181,13 @@ export function HubModelDiscovery({
 
       <form className="hub-search-bar" onSubmit={handleSubmit}>
         <Input
-          aria-label="Search Hugging Face GGUF models"
-          placeholder="Search Hugging Face GGUF models (e.g. Qwen3, Gemma 4, DeepSeek, Llama)…"
+          aria-label={`Search Hugging Face ${format.toUpperCase()} models`}
+          placeholder={`Search Hugging Face ${format === "gguf" ? "GGUF" : format === "mlx" ? "Apple MLX" : "OpenVINO"} models (e.g. Qwen3, Gemma 4, DeepSeek, Llama)…`}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Button type="submit" variant="primary" disabled={searching}>
-          <Search size={14} aria-hidden="true" />
+        <Button type="submit" variant="primary" loading={searching}>
+          {!searching ? <Search size={14} aria-hidden="true" /> : null}
           {searching ? "Searching…" : "Search"}
         </Button>
       </form>
@@ -201,13 +222,20 @@ export function HubModelDiscovery({
             </div>
             <Button
               variant="ghost"
+              loading={cancelling}
               onClick={async () => {
-                const res = await cancelHubDownload();
-                setDownload(res.download);
+                if (cancelling) return;
+                setCancelling(true);
+                try {
+                  const res = await cancelHubDownload();
+                  setDownload(res.download);
+                } finally {
+                  setCancelling(false);
+                }
               }}
             >
-              <X size={14} aria-hidden="true" />
-              Cancel
+              {!cancelling ? <X size={14} aria-hidden="true" /> : null}
+              {cancelling ? "Cancelling…" : "Cancel"}
             </Button>
           </div>
           <div className="hub-download-bar" aria-hidden="true">
@@ -248,7 +276,12 @@ export function HubModelDiscovery({
 
                 <Collapsible open={isOpen}>
                   <div className="hub-files-panel">
-                    {loadingFiles ? (
+                    {format !== "gguf" ? (
+                      <p className="hub-files-note">
+                        {format === "mlx" ? "Apple MLX" : "OpenVINO"} repositories are multi-file exports. Copy{" "}
+                        <code>{repo.repoId}</code> or import the downloaded folder via <strong>Add local model</strong> on the Text tab (1-click downloads are supported for GGUF).
+                      </p>
+                    ) : loadingFiles ? (
                       <p role="status" className="hub-files-note">
                         Inspecting GGUF quantizations and calculating GPU fit…
                       </p>
@@ -259,7 +292,9 @@ export function HubModelDiscovery({
                             Vision projector auto-paired: <code>{inspection.recommendedProjector}</code>
                           </small>
                         ) : null}
-                        {inspection.files.slice(0, 10).map((file) => (
+                        {inspection.files.slice(0, 10).map((file) => {
+                          const isSharded = Boolean(file.sharded || (file.splitShards ?? 1) > 1);
+                          return (
                           <div className="hub-file-row" key={file.path}>
                             <span className="hub-quant-pill">{file.quant}</span>
                             <span className="hub-file-name" title={file.filename}>
@@ -272,19 +307,25 @@ export function HubModelDiscovery({
                             </span>
                             <Button
                               variant={file.path === inspection.recommendedFile ? "primary" : "secondary"}
-                              disabled={dlBusy || (format === "gguf" && !ggufAvailable) || file.sharded}
-                              title={file.sharded ? "Multi-shard GGUF files must be imported manually" : undefined}
+                              loading={startingFile === file.path}
+                              disabled={dlBusy || Boolean(startingFile) || (format === "gguf" && !ggufAvailable)}
+                              title={isSharded ? `Downloads all ${file.splitShards} GGUF shards sequentially` : undefined}
                               onClick={() => void handleDownload(repo.repoId, file.path, inspection.recommendedProjector)}
                             >
-                              <Download size={14} aria-hidden="true" />
-                              {file.sharded ? "Sharded" : "Download"}
+                              {startingFile !== file.path ? <Download size={14} aria-hidden="true" /> : null}
+                              {startingFile === file.path
+                                ? "Starting…"
+                                : isSharded
+                                  ? `Download (${file.splitShards} shards)`
+                                  : "Download"}
                             </Button>
                           </div>
-                        ))}
+                          );
+                        })}
                       </>
                     ) : (
                       <p className="hub-files-note">
-                        No downloadable single-file GGUF weights found in this repository.
+                        No downloadable GGUF weights found in this repository.
                       </p>
                     )}
                   </div>

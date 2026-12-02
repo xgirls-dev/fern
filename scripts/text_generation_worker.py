@@ -111,16 +111,7 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                     isinstance(message, dict) and message.get("imagePath")
                     for message in messages_seq
                 )
-                tools = request.get("tools")
-                has_image_tool = isinstance(tools, list) and any(
-                    isinstance(tool, dict)
-                    and (
-                        (isinstance(tool.get("function"), dict) and tool["function"].get("name") == "generate_image")
-                        or tool.get("name") == "generate_image"
-                    )
-                    for tool in tools
-                )
-                vision = not load_only and (has_images or (has_image_tool and bool(projector)))
+                vision = not load_only and has_images
                 context_size = request.get("contextSize", DEFAULT_CONTEXT_SIZE)
                 load_options = request.get("loadOptions") or {}
                 if has_images and not projector:
@@ -335,7 +326,8 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
 
             config = pipeline.get_generation_config()
             config.apply_chat_template = False
-            config.max_new_tokens = int(request["maxNewTokens"])
+            raw_max = int(request.get("maxNewTokens") or 0)
+            config.max_new_tokens = raw_max if raw_max > 0 else 8192
             config.temperature = max(float(request["temperature"]), 0.01)
             config.top_p = float(request["topP"])
             config.do_sample = float(request["temperature"]) > 0

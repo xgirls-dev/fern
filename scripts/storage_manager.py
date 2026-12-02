@@ -143,8 +143,10 @@ def cleanup_cache(root: Path, cache_dir: Path, *, force: bool = False) -> dict[s
             candidates = sorted(retained, key=_mtime)
 
         remaining_bytes = max(0, before_bytes - removed_bytes)
-        for path in candidates:
-            free_bytes = shutil.disk_usage(root).free
+        free_bytes = shutil.disk_usage(root).free
+        for idx, path in enumerate(candidates):
+            if idx % 16 == 0:
+                free_bytes = shutil.disk_usage(root).free
             if not force and (
                 remaining_bytes <= policy["maxBytes"]
                 and free_bytes >= policy["reserveBytes"]
@@ -155,6 +157,7 @@ def cleanup_cache(root: Path, cache_dir: Path, *, force: bool = False) -> dict[s
                 removed_bytes += removed
                 removed_files += 1
                 remaining_bytes = max(0, remaining_bytes - removed)
+                free_bytes += removed
 
         _remove_empty_directories(cache_dir, protected)
         disk = shutil.disk_usage(root)
@@ -183,13 +186,14 @@ def touch_cache(cache_dir: Path) -> None:
 def clear_directory(root: Path) -> tuple[int, int]:
     removed_bytes = 0
     removed_files = 0
-    root.mkdir(parents=True, exist_ok=True)
-    for path in _files(root):
-        deleted, removed = _unlink(path)
-        if deleted:
-            removed_bytes += removed
-            removed_files += 1
-    _remove_empty_directories(root)
+    with STORAGE_LOCK:
+        root.mkdir(parents=True, exist_ok=True)
+        for path in _files(root):
+            deleted, removed = _unlink(path)
+            if deleted:
+                removed_bytes += removed
+                removed_files += 1
+        _remove_empty_directories(root)
     return removed_files, removed_bytes
 
 
@@ -210,7 +214,7 @@ def storage_status(
     output_bytes = _size(outputs)
     images = [path for path in outputs if path.suffix.lower() == ".png"]
     audio = [path for path in outputs if path.suffix.lower() == ".wav"]
-    video = [path for path in outputs if path.suffix.lower() == ".webm"]
+    video = [path for path in outputs if path.suffix.lower() in (".mp4", ".webm")]
     data_files = _files(data_dir)
     model_files = _files(models_dir)
     data_bytes = _size(data_files)

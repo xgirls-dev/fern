@@ -1,5 +1,17 @@
+@layer workspaces {
 .video-workspace {
   --activity-inline-inset: var(--shell-inset);
+}
+
+.video-workspace-header {
+  flex: 0 0 auto;
+}
+
+.video-workspace-header .workspace-heading h2 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--foreground);
 }
 
 .video-status-dot {
@@ -28,8 +40,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--ui-space-4);
-  padding: var(--ui-space-5);
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-4);
   border: 1px solid var(--border);
   border-radius: var(--ui-radius-surface);
   background: var(--card);
@@ -43,7 +55,8 @@
   min-height: var(--ui-control-height);
 }
 
-.video-card-header h2 {
+.video-card-header h2,
+.video-card-header h3 {
   margin: 0;
   font-size: var(--text-base);
   font-weight: 600;
@@ -56,7 +69,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--ui-space-4);
+  gap: var(--ui-space-3);
   margin: 0;
   padding: 0;
   border: 0;
@@ -76,6 +89,28 @@
   user-select: none;
 }
 
+.video-field label.video-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: opacity var(--duration-fast) var(--ease-out-desktop);
+}
+
+.video-field label.video-checkbox-label:hover {
+  opacity: 0.85;
+}
+
+.video-field label.video-checkbox-label input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--brand);
+  cursor: pointer;
+}
+
 .video-field > textarea {
   width: 100%;
   min-height: 96px;
@@ -91,8 +126,8 @@
   place-content: center;
   justify-items: center;
   gap: var(--ui-space-2);
-  padding: var(--ui-space-4);
-  min-height: 148px;
+  padding: var(--ui-space-3);
+  min-height: 112px;
   border: 1px dashed var(--border-strong);
   border-radius: var(--ui-radius-surface);
   background: var(--input-bg);
@@ -129,9 +164,9 @@
 
 .video-reference img {
   display: block;
-  height: 168px;
-  aspect-ratio: var(--video-ratio, 544 / 704);
-  object-fit: cover;
+  width: 100%;
+  max-height: 200px;
+  object-fit: contain;
   margin-inline: auto;
 }
 
@@ -219,10 +254,16 @@
 
 .video-preview video {
   display: block;
-  width: min(100%, 420px, 44vh);
-  aspect-ratio: var(--video-clip-ratio, var(--video-ratio, 544 / 704));
+  width: 100%;
+  max-width: 100%;
+  max-height: 52vh;
   object-fit: contain;
   border-radius: var(--ui-radius-control);
+}
+.video-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .video-preview-empty {
@@ -246,6 +287,40 @@
   line-height: 1.5;
   color: var(--foreground);
   overflow-wrap: anywhere;
+}
+
+.video-details-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--ui-radius-control);
+  background: var(--sidebar-bg);
+}
+
+.video-details-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.video-details-grid dt {
+  font-size: 11px;
+  color: var(--muted-2);
+}
+
+.video-details-grid dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .video-clip-details {
@@ -330,4 +405,5 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--ui-space-4);
   }
+}
 }

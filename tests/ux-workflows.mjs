@@ -56,8 +56,9 @@ try {
     "Draft after generation",
   );
   await button("Close image settings").click();
-  await button("Render info").click();
-  assert.equal(await page.locator(".render-metadata").count(), 1);
+  await page.locator(".output-bar").getByRole("button", { name: /^Image actions for / }).click();
+  await page.getByRole("menu", { name: "Image actions", exact: true }).getByRole("menuitem", { name: "Render info", exact: true }).click();
+  await expect(page.locator(".render-metadata")).toHaveCount(1);
   assert.equal(await page.locator(".preview-metadata-hud").count(), 0);
   await button("Close render info").click();
   await page.locator(".output-bar").getByRole("button", { name: /^Image actions for / }).click();
@@ -76,11 +77,11 @@ try {
     workspace.threads.find((t) => t.id === "study").settings.prompt,
     "Draft after generation",
   );
-  await button("Images").click();
-  await page.getByRole("searchbox", { name: "Filter images" }).fill("prompt 2");
+  await button("Library").click();
+  await page.getByRole("searchbox", { name: "Filter library" }).fill("prompt 2");
   assert.equal(
-    await page.locator(".gallery-panel-count").innerText(),
-    "1 of 3 images",
+    await page.locator(".library-toolbar-count").innerText(),
+    "1 of 3 items",
   );
   await button(/^Review.*audit-2\.png$/).click();
   await page.keyboard.press("Control+n");
@@ -127,15 +128,15 @@ try {
   await chooseSelectOption(devicePreference, "Available GPU");
   assert.equal(await devicePreference.innerText(), "Available GPU");
   assert.equal(await page.locator("#device").count(), 0);
-  await button("Images").click();
+  await button("Library").click();
   assert.equal(
-    await page.getByRole("searchbox", { name: "Filter images" }).inputValue(),
+    await page.getByRole("searchbox", { name: "Filter library" }).inputValue(),
     "prompt 2",
   );
-  await page.getByRole("searchbox", { name: "Filter images" }).fill("");
-  const imageSearch = page.getByRole("searchbox", { name: "Filter images" });
+  await page.getByRole("searchbox", { name: "Filter library" }).fill("");
+  const imageSearch = page.getByRole("searchbox", { name: "Filter library" });
   await imageSearch.fill("no matching image");
-  await page.getByText("No matching images", { exact: true }).waitFor();
+  await page.getByText("No matching items", { exact: true }).waitFor();
   await button("Clear search").click();
   assert.equal(await imageSearch.inputValue(), "");
   assert.equal(await imageSearch.evaluate((element) => element === document.activeElement), true, "clearing a search returns focus to the search field");
@@ -209,7 +210,7 @@ try {
   };
   await page.waitForTimeout(900);
   assert.equal(await page.getByRole("dialog").count(), 0);
-  await button("Images").click();
+  await button("Library").click();
   await page.locator("#library-view").waitFor();
   assert.deepEqual(errors, []);
   await writeFile(

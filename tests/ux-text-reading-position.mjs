@@ -32,7 +32,7 @@ async function switchChat(title) {
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
   }
-  await button(`Text thread: ${title}`).click();
+  await button(`Chat: ${title}`).click();
   await expect(page.locator(".text-header h2")).toHaveText(title);
   if (overlay) await expect(toggle).toHaveAttribute("aria-expanded", "false");
 }

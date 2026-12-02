@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
@@ -10,7 +11,7 @@ import {
   saveCustomPersona,
   type ChatPersona,
 } from "../lib/chatPersonas";
-import { Button, ErrorMessage, IconButton, Input, Textarea } from "./ui/controls";
+import { Button, ErrorMessage, IconButton, InlineConfirmation, Input, Textarea } from "./ui/controls";
 import "./ShortcutSheet.css";
 
 interface PersonaDialogProps {
@@ -22,6 +23,7 @@ interface PersonaDialogProps {
 export function PersonaDialog({ onApply, onChange, onClose }: PersonaDialogProps) {
   const [personas, setPersonas] = useState<ChatPersona[]>(() => loadChatPersonas());
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
@@ -121,7 +123,7 @@ export function PersonaDialog({ onApply, onChange, onClose }: PersonaDialogProps
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="shortcut-sheet-backdrop"
       role="presentation"
@@ -159,34 +161,48 @@ export function PersonaDialog({ onApply, onChange, onClose }: PersonaDialogProps
                 <span className="persona-row-desc">{persona.description}</span>
               </div>
               <div className="persona-row-actions">
-                <Button
-                  variant="secondary"
-                  className="ui-button--sm"
-                  onClick={() => {
-                    onApply(persona);
-                    onClose();
-                  }}
-                >
-                  Apply
-                </Button>
-                <IconButton
-                  aria-label={persona.builtIn ? `Duplicate and customize ${persona.name}` : `Edit persona ${persona.name}`}
-                  title={persona.builtIn ? "Inspect & customize copy" : "Edit persona"}
-                  onClick={() => startEditing(persona)}
-                >
-                  <Pencil size={14} aria-hidden="true" />
-                </IconButton>
-                {!persona.builtIn && (
-                  <IconButton
-                    aria-label={`Delete persona ${persona.name}`}
-                    onClick={() => {
+                {deletingId === persona.id ? (
+                  <InlineConfirmation
+                    confirmLabel="Delete"
+                    label={`Confirm deleting persona ${persona.name}`}
+                    onCancel={() => setDeletingId(null)}
+                    onConfirm={() => {
                       if (editingId === persona.id) resetForm();
+                      setDeletingId(null);
                       setPersonas(deleteCustomPersona(persona.id));
                       onChange?.();
                     }}
                   >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </IconButton>
+                    Delete {persona.name}?
+                  </InlineConfirmation>
+                ) : (
+                  <>
+                    <Button
+                      variant="secondary"
+                      className="ui-button--sm"
+                      onClick={() => {
+                        onApply(persona);
+                        onClose();
+                      }}
+                    >
+                      Apply
+                    </Button>
+                    <IconButton
+                      aria-label={persona.builtIn ? `Duplicate and customize ${persona.name}` : `Edit persona ${persona.name}`}
+                      title={persona.builtIn ? "Inspect & customize copy" : "Edit persona"}
+                      onClick={() => startEditing(persona)}
+                    >
+                      <Pencil size={14} aria-hidden="true" />
+                    </IconButton>
+                    {!persona.builtIn && (
+                      <IconButton
+                        aria-label={`Delete persona ${persona.name}`}
+                        onClick={() => setDeletingId(persona.id)}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </IconButton>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -280,6 +296,7 @@ export function PersonaDialog({ onApply, onChange, onClose }: PersonaDialogProps
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

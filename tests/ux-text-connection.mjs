@@ -121,7 +121,7 @@ try {
 
   await button("New chat").click();
   await expect(replyStatus).toBeEmpty();
-  await button("Text thread: Keep the first response connected").click();
+  await button("Chat: Keep the first response connected").click();
   await expect(replyStatus).toBeEmpty();
 
   await send("Stop the next response before either receipt returns");

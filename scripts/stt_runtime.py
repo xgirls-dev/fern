@@ -79,15 +79,11 @@ def start_stt_install() -> dict[str, Any]:
     return stt_status()
 
 
-def _get_faster_whisper_model():
+def unload_stt_model() -> None:
+    """Release the cached CPU Whisper model from memory."""
     global _FASTER_WHISPER_MODEL
     with _MODEL_LOCK:
-        if _FASTER_WHISPER_MODEL is None:
-            from faster_whisper import WhisperModel  # type: ignore
-
-            # Run strictly on CPU with int8 quantization -> 0 GB GPU VRAM overhead.
-            _FASTER_WHISPER_MODEL = WhisperModel("base", device="cpu", compute_type="int8")
-        return _FASTER_WHISPER_MODEL
+        _FASTER_WHISPER_MODEL = None
 
 
 def transcribe_audio_base64(audio_base64: str, mime_type: str = "audio/webm") -> dict[str, Any]:

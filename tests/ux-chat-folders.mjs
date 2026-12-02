@@ -33,7 +33,7 @@ const expectLocation = (name, parent, kind) => expect.poll(async () => {
 
 try {
   await sidebar.locator(".sidebar-new-button").click();
-  await page.getByRole("menu", { name: "New thread type", exact: true })
+  await page.getByRole("menu", { name: "Create type", exact: true })
     .getByRole("menuitem", { name: "Chat folder", exact: true }).click();
   await saveFolder("New chat folder", "Research");
   const newFolder = button("New chat folder", sidebar);
@@ -54,11 +54,11 @@ try {
   await composer.fill("Keep these local notes.");
   await button("Actions for text thread New text thread", sidebar).click();
   await item("Rename", page.getByRole("menu", { name: "Actions for New text thread", exact: true })).click();
-  const name = sidebar.getByRole("textbox", { name: "Text thread name" });
+  const name = sidebar.getByRole("textbox", { name: "Chat name" });
   await expect(name).toBeFocused();
   await name.fill("Local notes");
   await name.press("Enter");
-  const chat = button("Text thread: Local notes", sidebar);
+  const chat = button("Chat: Local notes", sidebar);
   await expectLocation("Local notes", "Sources", "chat");
 
   await item("Move to folder…", await folderMenu("Sources")).click();

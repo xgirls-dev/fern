@@ -13,12 +13,24 @@ _READ_ONLY_RE = re.compile(
 )
 
 
+_DANGEROUS_TOOL_TOKENS = (
+    "write", "delete", "remove", "drop", "create", "update", "edit", "patch",
+    "exec", "run", "shell", "kill", "post", "put", "push", "commit", "query",
+    "sql", "fetch", "http", "curl", "eval", "rm", "mv", "cp", "chmod", "chown",
+    "upload", "download", "send", "mail", "navigate", "click", "type", "set",
+    "reset", "install", "start", "stop",
+)
+
+
 def is_read_only_tool(tool_name: str) -> bool:
     """Return True when a tool name strongly indicates a non-mutating local read action."""
     if not tool_name:
         return False
     lowered = tool_name.lower()
-    if any(word in lowered for word in ("write", "delete", "remove", "drop", "create", "update", "edit", "patch", "exec", "run", "shell", "kill", "post", "put", "push", "commit", "query", "sql", "fetch", "http", "curl", "eval")):
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", lowered) if tok]
+    if any(word in lowered for word in ("write", "delete", "remove", "drop", "create", "update", "edit", "patch", "exec", "shell", "kill", "commit", "query", "sql", "fetch", "http", "curl", "eval", "upload", "download", "install", "navigate")):
+        return False
+    if any(tok in _DANGEROUS_TOOL_TOKENS for tok in tokens):
         return False
     return bool(_READ_ONLY_RE.search(tool_name))
 
@@ -83,6 +95,10 @@ class ToolApprovalBroker:
                 self._always_allowed.add(str(entry["qualifiedName"]))
             entry["event"].set()
             return True
+
+    def clear_always_allowed(self) -> None:
+        with self._lock:
+            self._always_allowed.clear()
 
     def cancel_job(self, job_id: str) -> None:
         with self._lock:

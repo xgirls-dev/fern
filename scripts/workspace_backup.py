@@ -23,12 +23,14 @@ MAX_MANIFEST_SIZE = 32 * 1024 * 1024
 
 # Keep this list independent of the runtime, model registries, and caches.
 FILE_TYPES = {
-    "outputs": {".png", ".wav", ".webm"},
+    "outputs": {".png", ".wav", ".mp4", ".webm"},
     "data/references": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".wav"},
     "data/chat-documents": {".json"},
     "data/videos": {".json"},
 }
 GALLERY = "data/flux2_gallery.json"
+MCP_CONFIG = "data/mcp.json"
+SINGLE_DATA_FILES = (GALLERY, MCP_CONFIG)
 INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 RESERVED_NAME = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\..*)?", re.IGNORECASE)
 
@@ -42,7 +44,7 @@ def portable_name(name):
 def archive_member(name):
     if not isinstance(name, str):
         return False
-    if name in (WORKSPACE, GALLERY):
+    if name == WORKSPACE or name in SINGLE_DATA_FILES:
         return True
     group, _, filename = name.rpartition("/")
     return group in FILE_TYPES and portable_name(filename) and Path(filename).suffix.lower() in FILE_TYPES[group]
@@ -82,9 +84,10 @@ def sources(root, state):
     yield WORKSPACE, state
     data = source_directory(root, "data")
     if data is not None:
-        gallery = data / Path(GALLERY).name
-        if gallery.exists() or gallery.is_symlink():
-            yield GALLERY, gallery
+        for single in SINGLE_DATA_FILES:
+            candidate = data / Path(single).name
+            if candidate.exists() or candidate.is_symlink():
+                yield single, candidate
     for group, extensions in FILE_TYPES.items():
         directory = source_directory(root, group)
         if directory is None:
@@ -196,7 +199,11 @@ def read_manifest(archive):
         raise ValueError("The workspace backup manifest is missing or too large.")
     check_entry(manifest_entry)
     try:
-        manifest = json.loads(archive.read(manifest_entry))
+        with archive.open(manifest_entry) as manifest_stream:
+            raw_manifest = manifest_stream.read(MAX_MANIFEST_SIZE + 1)
+        if len(raw_manifest) > MAX_MANIFEST_SIZE:
+            raise ValueError("The workspace backup manifest is too large.")
+        manifest = json.loads(raw_manifest)
     except (ValueError, UnicodeError, RecursionError) as error:
         raise ValueError("The workspace backup manifest cannot be read.") from error
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
@@ -266,7 +273,8 @@ def stage_backup(path, destination):
                     signature = copy_member(source, target, record["size"])
                 if signature != record["sha256"]:
                     raise ValueError(f"The backup failed its integrity check for {name}.")
-                os.utime(output, ns=(record["mtimeNs"], record["mtimeNs"]))
+                safe_mtime = max(0, record["mtimeNs"])
+                os.utime(output, ns=(safe_mtime, safe_mtime))
             os.rename(staged, destination)
     return preview(manifest)
 

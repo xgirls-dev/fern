@@ -57,8 +57,6 @@ const appEnv = {
 };
 delete appEnv.FERN_E2E_HEADLESS;
 delete appEnv.ELECTRON_RUN_AS_NODE;
-// The sandbox sets this environment variable globally. FLUX.3 runtime setup
-// must be able to fetch the pinned official CPU torchvision wheel.
 delete appEnv.PIP_NO_INDEX;
 
 let app;
@@ -96,8 +94,7 @@ try {
     return model;
   };
   const openModelsView = async () => {
-    await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
-    await page.locator(".settings-rail").getByRole("button", { name: /^Models/ }).click();
+    await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
     await page.getByRole("heading", { name: "Image models" }).waitFor();
   };
 
@@ -141,7 +138,7 @@ try {
   const newThreadMenu = page.locator(".sidebar-new-menu > button");
   if (await newThreadMenu.count()) {
     await newThreadMenu.click();
-    await page.getByRole("menuitem", { name: "Create image" }).click();
+    await page.getByRole("menuitem", { name: "Image", exact: true }).click();
   } else {
     await page.getByRole("button", { name: "New image thread", exact: true }).click();
   }

@@ -221,10 +221,12 @@ export function TextSettingsInspector({
           <ChatPresets presets={studio.chatPresets ?? []} disabled={busy}
             onApply={(id) => studio.applyChatPreset(activeThread.id, id)}
             onSave={(name, id) => studio.saveChatPreset(activeThread.id, name, id)} onDelete={studio.deleteChatPreset} />
-          <TokenField key={`output-${activeThread.id}-${selectedModel}`}
-            label="Maximum output (tokens)" value={tokenLimits.maxNewTokens} min={1} max={tokenLimits.outputMaximum}
-            disabled={busy} onChange={(maxNewTokens) => studio.updateThread(activeThread.id, { maxNewTokens })}
-            help={selected?.format === "gguf" ? "The prompt and response share the context window." : undefined}
+          <NumberField key={`output-${activeThread.id}-${selectedModel}`}
+            label="Maximum output (tokens)"
+            value={tokenLimits.maxNewTokens > 0 ? tokenLimits.maxNewTokens : undefined}
+            min={1} max={tokenLimits.outputMaximum} integer optional placeholder="Auto (model default)"
+            disabled={busy} onChange={(next) => studio.updateThread(activeThread.id, { maxNewTokens: next ?? 0 })}
+            help={selected?.format === "gguf" ? "Leave blank for model default. The prompt and response share the context window." : "Leave blank to let the model decide when to finish."}
           />
           <SamplingRangeField key={activeThread.id + "-temperature"} label="Temperature" value={activeThread.temperature}
             help="Lower for focused answers, higher for variety." min={0} max={2} disabled={busy}
@@ -242,7 +244,7 @@ export function TextSettingsInspector({
                   disabled={busy} onChange={(event) => updateSampling({ stopText: event.target.value })} />
               </label>
               <Button variant="ghost" className="text-compute-link" disabled={busy} onClick={() => studio.updateThread(activeThread.id, {
-                temperature: 0.7, topP: 0.9, maxNewTokens: 512, sampling: undefined,
+                temperature: 0.7, topP: 0.9, maxNewTokens: 0, sampling: undefined,
               })}>Reset sampling</Button>
             </div>
           </Disclosure>

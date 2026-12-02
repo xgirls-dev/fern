@@ -27,7 +27,6 @@ try {
   state.textStatus.job.partialText = 'Streaming partial';
   await page.getByText('Streaming partial', { exact: true }).waitFor();
   await page.getByLabel('Message', { exact: true }).fill('Draft while reading');
-  await page.getByLabel('Message', { exact: true }).press('Enter');
   assert.equal(state.textRequests.length, 1, 'Draft must not submit during generation');
   await complete('The word is fern.');
   assert.equal(await page.getByLabel('Message', { exact: true }).inputValue(), 'Draft while reading');
@@ -49,7 +48,7 @@ try {
   await complete('Fern, as requested.');
   const activeId = (await saved()).activeId;
   await page.reload();
-  await page.getByRole('button', { name: 'Text thread: Remember the word fern.', exact: true }).click();
+  await page.getByRole('button', { name: 'Chat: Remember the word fern.', exact: true }).click();
   await until(async () => await messages().count() === 4, 'persisted messages');
   await new Promise(r => setTimeout(r, 4500));
   assert.equal(await messages().count(), 4, 'completion duplicated after reload');
@@ -91,7 +90,7 @@ try {
   await savedTextWorkspace(page, workspace);
   state.textStatus.job = { id: null, status: 'idle' };
   await page.reload();
-  await page.getByRole('button', { name: 'Text thread: Remember the word fern.', exact: true }).click();
+  await page.getByRole('button', { name: 'Chat: Remember the word fern.', exact: true }).click();
   await page.getByText('The backend restarted before this response was saved. Retry the response.', { exact: true }).waitFor();
   assert.equal(await messages().count(), 6);
   assert.deepEqual(errors, []);

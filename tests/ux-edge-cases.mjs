@@ -13,7 +13,7 @@ try {
   await page.locator("summary").filter({ hasText: "Style & recipes" }).click();
   await chooseSelectOption(page.getByRole("combobox", { name: "Prompt recipe" }), "Editorial portrait · Fern");
   await page.locator(".sidebar-new-menu > button").click();
-  await page.getByRole("menuitem", { name: "Create image" }).click();
+  await page.getByRole("menuitem", { name: "Image" }).click();
   await button("Undo").click();
   assert.equal(await page.locator("#prompt").inputValue(), "");
   await page.waitForTimeout(350);
@@ -35,7 +35,7 @@ try {
   await button("Save recipe").click();
   await button("Remove").click();
   await page.locator(".sidebar-new-menu > button").click();
-  await page.getByRole("menuitem", { name: "Create image" }).click();
+  await page.getByRole("menuitem", { name: "Image" }).click();
   await button("Undo").click();
   assert(
     await page.evaluate(() =>
@@ -80,7 +80,7 @@ try {
   // Wait for a listing that contains the new fixture provenance, not a lightweight status poll.
   await page.evaluate(async () => (await import("/src/lib/api.ts")).invalidateImages());
   await page.waitForResponse(response => response.url().includes("/api/flux2/status") && response.url().includes("images=1"));
-  await button("Images").click();
+  await button("Library").click();
   await button(/^Review.*audit-1\.png$/).click();
   await page.locator(".image-viewer").getByRole("button", { name: /^Image actions for / }).click();
   await page.getByRole("menu", { name: "Image actions", exact: true }).getByRole("menuitem", { name: "Remix in new thread", exact: true }).click();
@@ -89,7 +89,7 @@ try {
     await page.locator(".composer-reference img").getAttribute("src"),
     originalReference,
   );
-  await button("Images").click();
+  await button("Library").click();
   await page.evaluate(() => {
     window.studio.openOutputsFolder = async () => {
       throw new Error("Access denied");
