@@ -1,5 +1,5 @@
 import { createServer, defaultClientConditions, preview } from "vite";
-import { mkdir } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 export function silentWav(sampleRate, seconds) {
@@ -30,6 +30,14 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     configureServer: serveJobEvents,
     configurePreviewServer: serveJobEvents,
   }] : [];
+  if (builtRenderer) {
+    const builtIndex = fileURLToPath(new URL("../apps/desktop/out/renderer/index.html", import.meta.url));
+    try {
+      await access(builtIndex);
+    } catch {
+      throw new Error(`Built renderer not found at ${builtIndex}. Run "npm run build" before tests using builtRenderer.`);
+    }
+  }
   const server = builtRenderer
     ? await preview({
         configFile: false,

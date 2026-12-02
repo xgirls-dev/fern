@@ -26,10 +26,10 @@ jobs:
       - run: npm ci
       - name: Run frontend unit tests (Vitest)
         run: npm --prefix apps/desktop run test:unit
+      - run: npm run typecheck
+      - run: npm run build
       - name: Verify renderer workflows and layouts
         run: npm run test:ui
-      - run: npm run typecheck
       - run: npm run check:python
       - name: Run full Python backend test suite
         run: python -m unittest discover -s tests -p "test_*.py"
-      - run: npm run build

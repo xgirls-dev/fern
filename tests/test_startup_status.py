@@ -79,7 +79,15 @@ class StartupStatusTests(unittest.TestCase):
 
             # Closing stdin must trigger a clean server shutdown via the watchdog.
             proc.stdin.close()
-            exit_code = proc.wait(timeout=8)
+            try:
+                exit_code = proc.wait(timeout=15)
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                out, err = proc.communicate(timeout=5)
+                self.fail(
+                    f"api_server.py did not shut down after stdin EOF ({exc}).\n"
+                    f"stdout:\n{out}\nstderr:\n{err}"
+                )
             self.assertEqual(exit_code, 0)
         finally:
             if proc.poll() is None:

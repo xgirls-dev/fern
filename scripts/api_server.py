@@ -14,6 +14,7 @@ from functools import lru_cache
 import mimetypes
 import os
 import re
+import select
 import shutil
 import signal
 import sys
@@ -4439,6 +4440,7 @@ def _run_background_cache_cleanup() -> None:
 class FernHTTPServer(ThreadingHTTPServer):
     request_queue_size = 64
     daemon_threads = True
+    block_on_close = False
 
 
 def _watch_windows_stdin_pipe(stop_event: threading.Event, on_eof: Callable[[], None]) -> None:
@@ -4522,10 +4524,24 @@ def _start_parent_stdin_watchdog(server: ThreadingHTTPServer) -> threading.Event
             stream = getattr(sys.stdin, "buffer", sys.stdin)
             if stream is None:
                 return
-            while not stop_event.is_set():
-                chunk = stream.read(1)
-                if not chunk:
-                    break
+            fd: int | None = None
+            try:
+                fd = stream.fileno()
+            except Exception:
+                fd = None
+            if fd is not None and fd >= 0:
+                while not stop_event.is_set():
+                    ready, _, _ = select.select([fd], [], [], 0.2)
+                    if not ready:
+                        continue
+                    chunk = os.read(fd, 256)
+                    if not chunk:
+                        break
+            else:
+                while not stop_event.is_set():
+                    chunk = stream.read(1)
+                    if not chunk:
+                        break
         except Exception:
             pass
         if not stop_event.is_set():
@@ -4575,7 +4591,7 @@ def run_server(
             if cancel_event is not None:
                 cancel_event.set()
         LOCAL_AI_SERVER.stop()
-        MCP_HUB.close_all()
+        MCP_HUB.shutdown()
         INTEL_MEDIA.interrupt()
         GENERATION_WORKER.close()
         TAME_PONY_GENERATION_WORKER.close()
@@ -4602,6 +4618,16 @@ def main() -> None:
 
         contain_service_process_tree()
     run_server(args.port, allow_cors=args.cors, auth_token=auth_token, watch_stdin=args.watch_stdin)
+    # All workers, child processes, MCP servers, and HTTP sockets were torn down in
+    # run_server()'s finally block. Flush stdio and exit directly so active daemon
+    # probe threads (e.g. OpenVINO/TBB dlopen or Core initialization) cannot deadlock
+    # C++ static destructors or glibc _dl_fini during interpreter teardown.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(0)
 
 
 if __name__ == "__main__":
