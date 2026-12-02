@@ -47,7 +47,7 @@ try {
   const klein = page.getByRole("heading", { name: "FLUX.2 Klein 4B · MLX", exact: true });
   await expect(klein).toBeVisible();
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Text", exact: true }).click();
-  await expect(page.getByText("Gemma 4 E4B · GGUF", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Gemma 4 E4B · GGUF", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Qwen2.5 0.5B Instruct", exact: true })).toBeVisible();
   await (await app.browserWindow(page)).evaluate((window) => window.webContents.setBackgroundThrottling(false));
   await verifyChatHistory(page);
