@@ -6,6 +6,13 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.52] - 2026-12-02
+
+### Changed
+
+- Updated the bundled OpenVINO runtime to **OpenVINO `2026.5.0`**, **OpenVINO GenAI `2026.5.0.0`**, **OpenVINO Tokenizers `2026.5.0.0`**, and **OpenVINO Telemetry `2026.5.1`** ([#186](https://github.com/xgirls-dev/fern/issues/186)).
+- Updated the **SANA-Sprint** isolated runtime to OpenVINO `2026.5.0` / OpenVINO Tokenizers `2026.5.0.0` and moved the **Qwen Image 2.1 Turbo** export runtime from `2026.5.0.dev` nightlies onto stable `2026.5.0` / `2026.5.0.0`.
+
 ## [0.1.51] - 2026-12-02
 
 ### Added
