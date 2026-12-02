@@ -21,8 +21,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
       - name: Install Python test dependencies
-        run: python -m pip install defusedxml==0.7.1 pypdf pillow psutil numpy packaging huggingface-hub
+        run: >-
+          python -m pip install
+          --extra-index-url https://download.pytorch.org/whl/cpu
+          certifi defusedxml==0.7.1 diffusers==0.40.0 huggingface-hub numpy==2.4.6
+          openvino==2026.5.0 openvino-genai==2026.5.0.0 openvino-tokenizers==2026.5.0.0
+          packaging pillow psutil pypdf==7.1.0 safetensors==0.8.0 torch==2.14.1+cpu
       - run: npm ci
       - name: Run frontend unit tests (Vitest)
         run: npm --prefix apps/desktop run test:unit
