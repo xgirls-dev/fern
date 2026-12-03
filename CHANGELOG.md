@@ -6,7 +6,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
-## [0.1.53] - 2026-12-02
+## [0.1.53] - 2026-12-03
 
 ### Added
 

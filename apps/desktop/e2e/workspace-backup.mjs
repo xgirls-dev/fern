@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron, expect } from "@playwright/test";
+import { chooseSelectOption } from "../../../tests/select-option.mjs";
 import { chooseMessageAction, savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
@@ -24,6 +25,10 @@ const archivedReply = "earlier image was charcoal";
 const chatId = "text-thread-portable";
 const imageId = "thread-portable-image";
 const audioId = "audio-thread-portable";
+const videoId = "video-12345678-1234-1234-1234-123456789abc";
+const videoDraft = { id: videoId, title: "Video workshop", prompt: "Unsent video draft", seed: "12",
+  selectedModelId: "wan22-turbo", selectedFrames: 65, qualityPreset: "balanced", enableAudio: true,
+  aspectPreset: "custom", width: 720, height: 480 };
 const attachment = "chat-image-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVlgAAAAASUVORK5CYII=", "base64");
 const reference = { dataUrl: `data:image/png;base64,${png.toString("base64")}`, label: "Reference to keep" };
@@ -165,7 +170,7 @@ try {
   } else {
     await savedTextWorkspace(page, chat);
   }
-  await page.evaluate(async ({ imageId, audioId, reference }) => {
+  await page.evaluate(async ({ imageId, audioId, reference, videoDraft }) => {
     localStorage.setItem("fern-last-workspace:v1", "text");
     localStorage.setItem("fern-sidebar-collapsed", "false");
     localStorage.setItem("fern-studio-settings:v3", JSON.stringify({ theme: "dark", model: "4b" }));
@@ -176,6 +181,9 @@ try {
     localStorage.setItem("fern-qwen3-tts-threads:v1", JSON.stringify({ activeId: audioId, threads: [{
       id: audioId, title: "Speech workshop", text: "Unsent speech draft", outputs: [], updatedAt: 30,
     }] }));
+    if (videoDraft) {
+      localStorage.setItem("fern-video-threads:v1", JSON.stringify({ activeId: videoDraft.id, threads: [videoDraft] }));
+    }
     await new Promise((resolve, reject) => {
       const request = indexedDB.open("fern-thread-references", 1);
       request.onupgradeneeded = () => request.result.createObjectStore("images");
@@ -184,11 +192,12 @@ try {
         const db = request.result;
         const transaction = db.transaction("images", "readwrite");
         transaction.objectStore("images").put([reference], imageId);
+        if (videoDraft) transaction.objectStore("images").put([reference], videoDraft.id);
         transaction.oncomplete = () => { db.close(); resolve(); };
         transaction.onabort = () => { db.close(); reject(transaction.error); };
       };
     });
-  }, { imageId, audioId, reference });
+  }, { imageId, audioId, reference, videoDraft: testUpgrade ? null : videoDraft });
 
   await page.reload();
   if (usesLegacyStorage) {
@@ -234,6 +243,10 @@ try {
   assert.equal(snapshot.images.threads[0].settings.prompt, "Unsent image draft");
   assert.deepEqual(snapshot.imageReferences[imageId], [reference]);
   assert.equal(snapshot.speech.threads[0].text, "Unsent speech draft");
+  if (!testUpgrade) {
+    assert.deepEqual(snapshot.videos, { activeId: videoId, threads: [videoDraft] });
+    assert.deepEqual(snapshot.imageReferences[videoId], [reference]);
+  }
   assert.equal(snapshot.settings.theme, "dark");
   assert.equal(snapshot.preferences["fern-sidebar-collapsed"], "false");
   for (const [name, content] of Object.entries(assets)) {
@@ -301,6 +314,13 @@ try {
     };
   }), imageId);
   assert.deepEqual(restoredReferences, [reference]);
+  if (!testUpgrade) {
+    const thread = page.getByRole("button", { name: "Video thread: Video workshop", exact: true });
+    await thread.click();
+    await expect(page.getByRole("textbox", { name: "Motion prompt" })).toHaveValue(videoDraft.prompt);
+    await expect(page.getByRole("button", { name: "Replace first frame" })).toBeVisible();
+    await page.getByRole("button", { name: "Chat: Portable workshop", exact: true }).click();
+  }
   await search(page, savedReply, { found: true, open: true });
   await search(page, archivedReply, { found: true, open: true, savedVersion: true });
   await page.reload();
@@ -308,7 +328,7 @@ try {
 
   await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
-  await page.getByRole("combobox", { name: "Workspace to open", exact: true }).selectOption("original");
+  await chooseSelectOption(page.getByRole("combobox", { name: "Workspace to open", exact: true }), "Original workspace");
   page = await restartAfter(page.getByRole("button", { name: "Open Workspace", exact: true }));
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(originalDraft, { timeout: 25_000 });
   await search(page, savedReply, { found: false });

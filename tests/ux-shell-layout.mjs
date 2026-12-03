@@ -194,7 +194,7 @@ try {
     { settingsTab: "Developer & MCP", heading: "Developer" },
     { settingsTab: "Local data", heading: "Local data" },
     { settingsTab: "General", heading: "Preferences" },
-    { button: "Video", heading: "Video" },
+    { button: "Video", heading: "New video" },
   ];
 
   const metrics = [];
