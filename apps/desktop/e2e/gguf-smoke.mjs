@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
-import { measureUnloadAndReload, measureWarmStop, observeChatReply, readReplyTiming, verifyPromptDetails } from "./chat-reply-timing.mjs";
+import { chatApi, measureCachedConversation, measureUnloadAndReload, measureWarmStop, observeChatReply, readReplyTiming, verifyPromptDetails } from "./chat-reply-timing.mjs";
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-gguf-"));
@@ -82,11 +82,7 @@ try {
     }), "base64");
   const artifacts = process.env.FERN_E2E_ARTIFACTS ?? path.resolve(desktop, "..", "..", "artifacts", "release-test");
   await mkdir(artifacts, { recursive: true });
-  const status = async () => {
-    const response = await fetch(`${api}/api/text/status`);
-    assert(response.ok, `Text status returned HTTP ${response.status}`);
-    return response.json();
-  };
+  const status = () => chatApi(page, api, "/api/text/status");
   const openThread = async () => {
     await page.locator(".sidebar-new-menu > button").click();
     await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
@@ -227,10 +223,18 @@ try {
   await expect(page.locator(".text-message--streaming")).toHaveCount(0);
   const screenshot = await captureWindow();
 
-  const removed = await fetch(`${api}/api/text/models/remove`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ modelId: installed.id }),
+  await chatApi(page, api, "/api/text/models/unload", { modelId: installed.id });
+  await openThread();
+  await measureCachedConversation(page, async () => (await status()).job, {
+    modelId: installed.id,
+    backend: textBackend,
+    device: "GPU",
+    supportsReasoning: installed.supportsReasoning,
+    onTurn: (turns) => writeFile(path.join(artifacts, "gemma-4-e4b-cached-conversation.json"), JSON.stringify(turns, null, 2) + "\n"),
   });
-  assert(removed.ok, "Unregistering Gemma should keep the model files available for import");
+  console.log("Long GGUF chat and cached follow-up passed.");
+
+  await chatApi(page, api, "/api/text/models/remove", { modelId: installed.id });
   await page.getByRole("button", { name: /^Text model:/ }).click();
   await page.getByRole("menuitem", { name: "Manage models", exact: true }).click();
   await app.evaluate(({ dialog }, files) => {

@@ -19,6 +19,7 @@ on:
       - scripts/gguf_runtime.py
       - scripts/build-macos.sh
       - apps/desktop/e2e/gguf-smoke.mjs
+      - apps/desktop/e2e/chat-reply-timing.mjs
       - apps/desktop/e2e/macos-gpu-smoke.py
 
 permissions:
@@ -82,7 +83,7 @@ jobs:
         with:
           name: fern-macos-arm64-preview
           path: ${{ runner.temp }}/fern-preview
-      - name: Run first chat, Stop, and follow-up in the packaged app
+      - name: Run first chat, Stop, and cached conversation in the packaged app
         env:
           FERN_E2E_EXPECT_BUNDLED_METAL: ${{ inputs.precompiled_metal || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[test-macos-metal-bundle]')) }}
         run: |

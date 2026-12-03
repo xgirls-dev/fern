@@ -39,7 +39,7 @@ import { useExternalDownloads } from "./lib/downloadActivity";
 import { notify } from "./lib/notifications";
 import { validateReference } from "./lib/reference";
 import { loadModelSetup, saveModelSetup, type SetupSelection, type SetupTask } from "./lib/modelSetup";
-import { hasTextThreadWork, isTextModelInstalling, textRuntimeIssue } from "./lib/textThreads";
+import { hasTextThreadWork, isTextModelInstalling, metalChatDeviceLabel, textRuntimeIssue } from "./lib/textThreads";
 import { hasAudioThreadWork } from "./lib/ttsThreads";
 import { loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from "./lib/workspaceNavigation";
 import { fixedImagePreset, isKleinLoraModel, kleinLoraLabel, maxReferenceImages } from "./lib/imageModels";
@@ -337,6 +337,15 @@ export function App() {
   }, []);
   const openStorage = useCallback(() => openSettings("storage"), [openSettings]);
   const openVideo = useCallback(() => setActiveSection("video"), []);
+  const { newThread: createVideoThread, selectThread: selectVideoDraft } = video;
+  const newVideoThread = useCallback(() => {
+    createVideoThread();
+    openVideo();
+  }, [createVideoThread, openVideo]);
+  const selectVideoThread = useCallback((id: string) => {
+    selectVideoDraft(id);
+    openVideo();
+  }, [selectVideoDraft, openVideo]);
   const openVideoModels = useCallback(() => { setModelCategory("video"); setActiveSection("models"); }, []);
   const openTextModels = useCallback(() => { setModelCategory("text"); setActiveSection("models"); }, []);
   const animateImage = async (image: ImageRecord) => {
@@ -344,7 +353,8 @@ export function App() {
       const response = await fetch(resolveAssetUrl(image.url), { signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error("The saved image could not be opened.");
       const file = new File([await response.blob()], image.name, { type: "image/png" });
-      video.setReference({ dataUrl: await readReference(file), label: image.name });
+      const dataUrl = await readReference(file);
+      video.setReference({ dataUrl, label: image.name }, createVideoThread(), video.referenceVersion);
       openVideo();
     } catch (error) {
       notify(error instanceof Error ? error.message : "The saved image could not be opened.", "error");
@@ -650,11 +660,11 @@ export function App() {
         return;
       const actions = {
         commands: openCommands,
-        image: activeSection === "text" ? newTextThread : activeSection === "tts" ? newAudioThread : newThread,
+        image: activeSection === "text" ? newTextThread : activeSection === "tts" ? newAudioThread : activeSection === "video" ? newVideoThread : newThread,
         speech: newAudioThread,
         chat: newTextThread,
         images: openLibrary,
-        video: openVideo,
+        video: newVideoThread,
         sidebar: toggleSidebar,
       };
       const match = (Object.keys(shortcuts) as Array<keyof typeof shortcuts>).find((key) => matchesShortcut(event, shortcuts[key]));
@@ -665,7 +675,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSection, newThread, newAudioThread, newTextThread, openLibrary, openVideo, openCommands, toggleSidebar, onSidebarNavigate]);
+  }, [activeSection, newThread, newAudioThread, newTextThread, newVideoThread, openLibrary, openCommands, toggleSidebar, onSidebarNavigate]);
 
   // Codex / Linear keyboard ergonomics: Ctrl+/ shortcut sheet, G-chords, Ctrl+Shift+C copy latest reply, J/K turn jump.
   const chordAtRef = useRef(0);
@@ -828,7 +838,7 @@ export function App() {
     ? residentModel.device === "CPU"
       ? "CPU"
       : residentModel.backend === "metal"
-        ? "Apple GPU"
+        ? metalChatDeviceLabel(window.studio.architecture)
         : residentModel.backend === "vulkan"
           ? "Intel Vulkan"
           : residentModel.backend === "openvino"
@@ -934,6 +944,14 @@ export function App() {
           onExpandForNew={compactLayout && !sidebarOverlayOpen ? toggleSidebar : undefined}
           threads={studio.threads}
           audioThreads={tts.threads}
+          videoThreads={video.threads}
+          activeVideoThreadId={video.activeThread.id}
+          runningVideoThreadId={video.running ? video.jobThreadId : null}
+          videoPending={video.pending}
+          hasPreviousVideoClips={video.hasPreviousClips === true}
+          onSelectVideoThread={selectVideoThread}
+          onRenameVideoThread={video.renameThread}
+          onDeleteVideoThread={video.deleteThread}
           textThreads={text.sidebarThreads}
           chatFolders={text.folders}
           onOrganizeChats={text.organize}
@@ -972,7 +990,7 @@ export function App() {
           activeSection={activeSection}
           onOpenLibrary={openLibrary}
           onOpenModels={openModels}
-          onOpenVideo={openVideo}
+          onNewVideoThread={newVideoThread}
           onOpenSettings={handleOpenSettings}
           developerServerRunning={developerServerPort !== null}
         />
@@ -1061,7 +1079,7 @@ export function App() {
                         backupReady={text.storageReady && !studio.submitting && !text.attachingDocument && !video.pending}
                         captureBackup={() => ({
                           chats: text.workspaceSnapshot(), images: studio.workspaceSnapshot(),
-                          speech: tts.workspace, settings: studio.settings,
+                          speech: tts.workspace, videos: video.workspace, settings: studio.settings,
                         })}
                         onOpenModels={openModels}
                         onResetLocalData={async () => {
@@ -1113,7 +1131,7 @@ export function App() {
           {activeSection === "video" ? (
             <ErrorBoundary scope="video">
               <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening video workspace…</div></section>}>
-                <VideoWorkspace active video={video} device={compute.device} busyElsewhere={studio.running || studio.submitting || audioBusy || text.busy}
+                <VideoWorkspace active video={video} device={compute.device} busyElsewhere={studio.running || studio.submitting || audioBusy || text.busy || (video.running && !video.activeRunning)}
                   backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
                   openModels={openVideoModels} openCompute={openComputePreferences}
                   activity={<ActivityTerminal jobs={videoActivity} running={video.available && video.running} scrollbackLabel="Video activity scrollback" />} />
@@ -1375,7 +1393,7 @@ export function App() {
                 }}
                 onDeleteAudio={(threadId, name) => tts.deleteOutput(threadId, name)}
                 onCreateImage={newThread}
-                onCreateVideo={openVideo}
+                onCreateVideo={newVideoThread}
                 onCreateAudio={newAudioThread}
               />
             </ErrorBoundary>

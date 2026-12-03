@@ -12,7 +12,7 @@ import { fetchSttStatus, installLocalWhisper, type SttRuntimeStatus } from "../l
 import type { ModelStatus } from "../lib/types";
 import type { ComputePreference } from "../hooks/useComputePreference";
 import type { UiFontPreference } from "../hooks/useFontPreference";
-import { resolveTextModel, textModelReadiness, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
+import { metalChatDeviceLabel, resolveTextModel, textModelReadiness, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
 import { Button, ChoiceCard, PageHeader, Select, ToggleRow } from "./ui/controls";
 import { chatModelShortcut, chatUndoShortcut, shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
 
@@ -59,9 +59,10 @@ function adapterState(
 }
 
 function chatEngineLabel(resident: NonNullable<TextRuntimeStatus["residentModel"]>): string {
-  const device = resident.device === "CPU" ? "CPU" : resident.backend === "metal" ? "Apple GPU" : "Intel GPU";
+  const device = resident.device === "CPU" ? "CPU"
+    : resident.backend === "metal" ? metalChatDeviceLabel(window.studio.architecture) : "Intel GPU";
   const backend = { openvino: "OpenVINO", metal: "Metal", vulkan: "Vulkan" }[resident.backend];
-  return backend ? `${device} · ${backend}` : device;
+  return backend && device !== "Metal GPU" ? `${device} · ${backend}` : device;
 }
 
 export function PreferencesView({

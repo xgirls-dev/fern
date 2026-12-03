@@ -6,6 +6,24 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.53] - 2026-12-02
+
+### Added
+
+- Create separate video threads from the sidebar or from a saved image. Each thread keeps its prompt, settings, first frame, and generated clips. Deleting a draft keeps its saved clips in Library.
+
+### Improved
+
+- Show small spinners beside running sidebar threads and streamline title-bar download progress when a percentage is available.
+- Keep the last completed image in view during a new render and show the active job’s sampling steps in the header.
+- Report GGUF model layer placement when the runtime provides it. An experimental Intel Mac option supports manually supplied Metal and CPU runtimes for local testing.
+
+### Fixed
+
+- Make the composer expand and collapse reliably in Chat, Image, Speech, and Video.
+- Read Kromoss sampling steps from spaced and split Vulkan log output.
+- Preserve the actionable error and recent runtime log when Wan or LTX fails. Recover a finished clip when the runtime confirms it wrote the file before GPU cleanup failed.
+
 ## [0.1.52] - 2026-12-02
 
 ### Changed

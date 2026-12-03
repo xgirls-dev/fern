@@ -37,6 +37,11 @@ try {
   await expect(composer).toHaveValue(draft);
   await button("Browse models").click();
   await card.getByRole("button", { name: "Download", exact: true }).click();
+  const download = page.getByRole("button", { name: /^Model download in progress:/ });
+  await expect(download.locator(".spinner")).toBeVisible();
+  setPhase("downloading", "Downloading weights · 35%");
+  await expect(download).toContainText("35%");
+  await expect(download.locator(".spinner")).toHaveCount(0);
   const pause = card.getByRole("button", { name: "Pause download", exact: true });
   await pause.press("Enter");
   const pausing = card.getByRole("button", { name: "Pausing…", exact: true });

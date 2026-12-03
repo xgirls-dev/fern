@@ -5,7 +5,7 @@ import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, 
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
-import { formatTextModelDownloadSize, isTextModelInstalling, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
+import { formatTextModelDownloadSize, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
 function gigabytes(bytes: number) {
   return `${(bytes / 1e9).toFixed(2)} GB`;
@@ -100,7 +100,8 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover }: { st
           : canResume ? "Resume download" : "Download";
         const requirementsId = `${requirementsPrefix}${model.id}-requirements`;
         const modelNameId = `${requirementsPrefix}${model.id}-name`;
-        const device = studio.computeDevice === "CPU" ? "CPU" : gguf && window.studio.platform === "darwin" ? "Apple GPU" : "Intel GPU";
+        const device = studio.computeDevice === "CPU" ? "CPU"
+          : gguf && window.studio.platform === "darwin" ? metalChatDeviceLabel(window.studio.architecture) : "Intel GPU";
         const hasDetails = showRequirements || needsRepair || Boolean(unavailable && !model.installed);
         const isExpanded = expandedIds.has(model.id) || installing || paused;
         return <ModelCard key={model.id} className="model-card-compact">

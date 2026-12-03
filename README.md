@@ -135,6 +135,30 @@ Choose **Restore Backup** to open an archive in a separate workspace. The **Work
 
 The Electron and React app lives in [`apps/desktop`](apps/desktop), the Python backend and model catalogs in [`scripts`](scripts), and workflow and backend checks in [`tests`](tests). The desktop backend binds to localhost.
 
+### Test a local GGUF runtime on an Intel Mac
+
+Set `FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER` to the absolute path of a locally built, executable `llama-server` or launcher before starting Fern from source. The runtime must support Fern's pinned llama.cpp server API. For GPU inference it must expose Metal as `MTL0` and report model layer placement. Run the same prompts on CPU and GPU to check reply correctness before relying on an experimental build.
+
+### Check GGUF chat on a new machine
+
+The cached-conversation smoke test uses a local GGUF file in an isolated Fern workspace. It checks both answers, verifies reported GPU layer placement, confirms a follow-up reused more than 256 tokens, and records cold startup, prompt processing, decoding, and renderer timing. Qwen2.5 0.5B Instruct Q4_K_M is a small fixture for this check.
+
+Build Fern with `npm run build`, then run the test from the repository root. Set `FERN_E2E_GGUF_TEXT_BACKEND` to the backend Fern should select. Options are `llama.cpp CPU` (the default), `Metal`, `OpenVINO`, and `Vulkan`.
+
+```sh
+FERN_E2E_GGUF_MODEL=/absolute/path/to/model.gguf \
+  FERN_E2E_GGUF_TEXT_BACKEND=Vulkan \
+  npm run test:gguf-cache --workspace @fern/desktop
+```
+
+```powershell
+$env:FERN_E2E_GGUF_MODEL = "C:\models\qwen.gguf"
+$env:FERN_E2E_GGUF_TEXT_BACKEND = "OpenVINO"
+npm run test:gguf-cache --workspace @fern/desktop
+```
+
+Set `FERN_E2E_EXECUTABLE` to use a built Fern package that includes the placement diagnostics, or `FERN_E2E_ARTIFACTS` to choose the JSON report directory. The default report directory is `artifacts/gguf-cache-smoke`. The report includes completed turns when a later check fails.
+
 ### Run from source on Windows
 
 Use Git, Node.js 22+, npm 10+, Python 3.12, and PowerShell. Run these commands from the repository root.

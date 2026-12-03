@@ -13,7 +13,7 @@ from PIL import Image
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from intel_media import IntelMedia, VIDEO_ID, Z_IMAGE_ID, verify_vulkan_residency
+from intel_media import IntelMedia, IntelRuntimeExit, VIDEO_ID, VIDEO_IDS, Z_IMAGE_ID, verify_vulkan_residency
 from model_catalog import INTEL_MEDIA_CATALOG
 import storage_manager
 from video_jobs import VideoJobs
@@ -62,6 +62,7 @@ class IntelMediaTests(unittest.TestCase):
                     self.assertEqual(settings["lora"], [adapter])
                     with worker.server_log.open("a", encoding="utf-8") as log:
                         log.write(f"({count} / 756) LoRA tensors have been applied\n")
+                        log.write("[I] sampling started\r  |=======> | 1/12 - 3.48s/it\r  |=======> | 12/12 - 3.48s/it\n")
                     return response
                 return request
             request = {"model": model, "prompt": "A fox.", "seed": 1,
@@ -69,7 +70,10 @@ class IntelMediaTests(unittest.TestCase):
             event = threading.Event()
             with patch("intel_media.threading.Timer"):
                 worker.request = render_with(756)
-                worker.generate_image(request, root / "complete.png", event, Mock())
+                progress = Mock()
+                worker.generate_image(request, root / "complete.png", event, progress)
+                self.assertEqual([call.args[0] for call in progress.call_args_list if call.args[0].startswith("Step ")],
+                                 ["Step 1/12", "Step 12/12"])
                 self.assertTrue((root / "complete.png").is_file())
                 worker.request = render_with(755)
                 with self.assertRaisesRegex(RuntimeError, "did not apply completely"):
@@ -173,8 +177,9 @@ class IntelMediaTests(unittest.TestCase):
 
             runtime.generate_video.side_effect = render
             jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+            thread_id = "video-12345678-1234-1234-1234-123456789abc"
             job = jobs.start({"prompt": "A fox turns.", "seed": 42, "frames": 161,
-                              "reference": Image.new("RGB", (8, 8))}, lambda: None)
+                              "threadId": thread_id, "reference": Image.new("RGB", (8, 8))}, lambda: None)
             # Join the thread captured at admission, if it has not already finished.
             with jobs.lock:
                 worker = jobs.worker
@@ -182,6 +187,7 @@ class IntelMediaTests(unittest.TestCase):
                 worker.join(timeout=5)
             self.assertEqual(jobs.snapshot()["status"], "complete")
             self.assertEqual(job["logs"], ["Preparing video…"])
+            self.assertEqual(job["threadId"], thread_id)
             self.assertEqual(jobs.snapshot()["logs"], [
                 "Preparing video…",
                 "Loading Wan…",
@@ -192,10 +198,58 @@ class IntelMediaTests(unittest.TestCase):
             restored = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
             record, = restored.history()
             self.assertEqual(record["id"], job["id"])
+            self.assertEqual(record["threadId"], thread_id)
             self.assertEqual((record["frames"], record["duration"]), (161, 161 / 16))
             self.assertEqual(record["device"], "INTEL_GPU")
             restored.remove(record["id"])
             self.assertEqual(restored.history(), [])
+
+    def test_video_cleanup_failure_keeps_the_actual_error_and_runtime_log(self):
+        cleanup = "[E] backend cleanup failed: resource deadlock would occur --- ggml_extend_backend.cpp:925"
+        message = "[E] generate failed: could not allocate a Vulkan buffer"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = Mock()
+
+            def render(request, stage, event, progress):
+                details = f"{message}\n{cleanup}\n"
+                (stage / "runtime.log").write_text(details, encoding="utf-8")
+                raise IntelRuntimeExit(1, details)
+
+            runtime.generate_video.side_effect = render
+            jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+            jobs.start({"prompt": "Pines in the wind.", "seed": 42, "width": 720, "height": 480}, lambda: None)
+            with jobs.lock:
+                worker = jobs.worker
+            if worker:
+                worker.join(timeout=5)
+            self.assertEqual(jobs.snapshot()["status"], "failed")
+            self.assertIn(message, jobs.snapshot()["error"])
+            self.assertIn(cleanup, jobs.diagnostics.read_text(encoding="utf-8"))
+            self.assertEqual(jobs.history(), [])
+
+    def test_video_only_recovers_a_clip_the_runtime_finished_writing(self):
+        cleanup = "[E] backend cleanup failed: resource deadlock would occur --- ggml_extend_backend.cpp:925"
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            runtime = IntelMedia(stage)
+            runtime.arguments = Mock(return_value=[])
+            output = stage / "video.webm"
+            output.write_bytes(b"\x1a\x45\xdf\xa3")
+            saved = f"[I] save result video to '{output}' --- main.cpp:505"
+            residency = "total params memory size = 100MB (VRAM 100MB, RAM 0.00MB)"
+            for model in VIDEO_IDS:
+                for finish, recovery in ((saved, True), ("[I] decoded frames", False), (f"{saved}\n[E] encode error", False)):
+                    with self.subTest(model=model, finish=finish):
+                        request = {"model": model, "prompt": "Pines in the wind.", "seed": 42, "frames": 33, "width": 720, "height": 480}
+                        error = IntelRuntimeExit(1, f"{residency}\n{finish}\n{cleanup}\n")
+                        with patch("intel_media.run_process", side_effect=error), patch("intel_media._ffmpeg_executable", return_value=None):
+                            if recovery:
+                                clip, _elapsed = runtime.generate_video(request, stage, threading.Event(), Mock())
+                                self.assertEqual(clip, output)
+                            else:
+                                with self.assertRaises(IntelRuntimeExit):
+                                    runtime.generate_video(request, stage, threading.Event(), Mock())
 
     def test_video_publication_recovers_after_any_interrupted_move(self):
         replace = Path.replace

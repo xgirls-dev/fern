@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchVideoStatus, mutateVideo, type VideoSnapshot } from "../lib/api";
 import type { ReferenceAttachment } from "../lib/reference";
+import { notify } from "../lib/notifications";
+import { readThreadReferences, writeThreadReference } from "../lib/threads";
+import {
+  createVideoThread, loadVideoThreads, PREVIOUS_VIDEO_THREAD, saveVideoThreads, videoThreadTitle, type VideoThread,
+} from "../lib/videoThreads";
 
 export const VIDEO_ASPECT_RATIOS = [
   { value: "auto", label: "Auto (match image)", ratioW: 0, ratioH: 0 },
@@ -22,26 +27,36 @@ export function dimensionsForAspect(ratioW: number, ratioH: number, targetPixels
 
 export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO" | "GPU" | "CPU" = "AUTO") {
   const [snapshot, setSnapshot] = useState<VideoSnapshot>();
-  const [prompt, setPrompt] = useState("");
-  const [seed, setSeed] = useState("42");
-  const [selectedModelId, setSelectedModelId] = useState<string>("");
-  const [selectedFrames, setFrames] = useState<number>();
-  const [qualityPreset, setQualityPreset] = useState<string>("balanced");
-  const [enableAudio, setEnableAudio] = useState<boolean>(true);
-  const [aspectPreset, setAspectPreset] = useState<string>("auto");
-  const [width, setWidth] = useState<number>(512);
-  const [height, setHeight] = useState<number>(320);
-  const [reference, setReference] = useState<ReferenceAttachment>();
-  const [error, setError] = useState("");
+  const [workspace, setWorkspace] = useState(loadVideoThreads);
+  const { activeId, threads } = workspace;
+  const draft = threads.find((thread) => thread.id === activeId) ?? threads[0];
+  const { prompt, seed, selectedModelId, selectedFrames, qualityPreset, enableAudio, aspectPreset, width, height } = draft;
+  const [references, setReferences] = useState<Record<string, ReferenceAttachment | null>>({});
+  const reference = references[activeId] ?? undefined;
+  const loadingReference = !Object.hasOwn(references, activeId);
+  const [threadError, setThreadError] = useState<{ id: string; message: string }>();
+  const error = threadError?.id === activeId ? threadError.message : "";
+  const setError = (message: string) => setThreadError({ id: activeId, message });
   const [connectionError, setConnectionError] = useState("");
   const [pending, setPending] = useState(false);
   const [statusConfirmed, setStatusConfirmed] = useState(false);
-  const [interrupted, setInterrupted] = useState(false);
+  const [interruptedThreadId, setInterruptedThreadId] = useState<string | null>(null);
   const operation = useRef<number | null>(null);
   const revision = useRef(0);
   const needsHistory = useRef(false);
+  const referenceRevision = useRef(0);
+  const removedThreadIds = useRef(new Set<string>());
   const job = snapshot?.job;
   const jobId = job?.id;
+  const jobThreadId = jobId ? job?.threadId ?? PREVIOUS_VIDEO_THREAD : null;
+  const activeJob = jobThreadId === activeId ? job : undefined;
+  const activeClips = snapshot?.clips.filter((clip) => (clip.threadId ?? PREVIOUS_VIDEO_THREAD) === activeId);
+  const hasPreviousClips = snapshot?.clips.some((clip) => !clip.threadId || clip.threadId === PREVIOUS_VIDEO_THREAD);
+  const namedThreads = hasPreviousClips ? threads.map((thread) => (
+    thread.id === PREVIOUS_VIDEO_THREAD && !thread.renamed && !thread.prompt.trim()
+      ? { ...thread, title: "Previous clips" } : thread
+  )) : threads;
+  const activeThread = namedThreads.find((thread) => thread.id === activeId) ?? draft;
   const models = snapshot?.models ?? (snapshot?.model ? [snapshot.model] : []);
   const activeModel = (selectedModelId
     ? models.find((m) => (m.id ?? m.selectedModel) === selectedModelId)
@@ -71,6 +86,71 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const running = job?.status === "running" || job?.status === "stopping";
   const available = ready && statusConfirmed;
 
+  useEffect(() => {
+    try { saveVideoThreads(workspace); }
+    catch { notify("Could not save video threads.", "error"); }
+  }, [workspace]);
+
+  useEffect(() => {
+    if (!loadingReference) return;
+    const version = referenceRevision.current;
+    let current = true;
+    const finish = (attachment: ReferenceAttachment | null) => {
+      if (!current || version !== referenceRevision.current) return;
+      setReferences((old) => Object.hasOwn(old, activeId) ? old : { ...old, [activeId]: attachment });
+    };
+    void readThreadReferences(activeId).then(([saved]) => {
+      finish(saved ?? null);
+    }).catch(() => {
+      if (current) notify("Could not read the video’s first frame.", "error");
+      finish(null);
+    });
+    return () => { current = false; };
+  }, [activeId, loadingReference]);
+
+  const setReference = (value?: ReferenceAttachment, id = activeId, version = referenceRevision.current) => {
+    if (version !== referenceRevision.current || removedThreadIds.current.has(id)) return;
+    setReferences((old) => ({ ...old, [id]: value ?? null }));
+    void writeThreadReference(id, value ? [value] : []).catch(() => notify("Could not save the video’s first frame.", "error"));
+  };
+
+  const newThread = useCallback(() => {
+    const thread = createVideoThread();
+    setWorkspace((old) => ({ activeId: thread.id, threads: [thread, ...old.threads] }));
+    setReferences((old) => ({ ...old, [thread.id]: null }));
+    return thread.id;
+  }, []);
+
+  const selectThread = useCallback((id: string) => {
+    setWorkspace((old) => old.activeId === id || !old.threads.some((item) => item.id === id)
+      ? old : { ...old, activeId: id });
+  }, []);
+
+  const updateThread = (id: string, changes: (thread: VideoThread) => Partial<VideoThread>) => {
+    setWorkspace((old) => ({
+      ...old, threads: old.threads.map((thread) => thread.id === id ? { ...thread, ...changes(thread) } : thread),
+    }));
+  };
+
+  const setField = <K extends keyof VideoThread>(key: K, value: VideoThread[K]) => {
+    updateThread(activeId, () => ({ [key]: value }));
+  };
+
+  const renameThread = (id: string, title: string) => {
+    if (title.trim()) updateThread(id, () => ({ title: title.trim().slice(0, 80), renamed: true }));
+  };
+
+  const deleteThread = (id: string) => {
+    if (pending || (running && jobThreadId === id)) return;
+    const fallback = createVideoThread();
+    setReference(undefined, id);
+    removedThreadIds.current.add(id);
+    setWorkspace((old) => {
+      const remaining = old.threads.filter((thread) => thread.id !== id);
+      return { activeId: old.activeId === id ? remaining[0]?.id ?? fallback.id : old.activeId, threads: remaining.length ? remaining : [fallback] };
+    });
+  };
+
   useLayoutEffect(() => {
     if (ready) return;
     revision.current += 1;
@@ -79,7 +159,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     setPending(false);
     setStatusConfirmed(false);
     setConnectionError("");
-    setError("");
+    setThreadError(undefined);
   }, [ready]);
 
   useEffect(() => {
@@ -96,13 +176,18 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       if (typeof document !== "undefined" && document.hidden && !running) {
         return;
       }
+      if (operation.current !== null) {
+        schedule();
+        return;
+      }
       const current = revision.current;
       try {
         const data = await fetchVideoStatus(running && !needsHistory.current);
         if (!active || current !== revision.current || operation.current !== null) return;
         if (needsHistory.current) {
           // A clip may have reached disk before the service could report completion.
-          setInterrupted(Boolean(running && jobId && data.job.id !== jobId && !data.clips?.some((clip) => clip.id === jobId)));
+          setInterruptedThreadId(running && jobId && data.job.id !== jobId && !data.clips?.some((clip) => clip.id === jobId)
+            ? jobThreadId : null);
           needsHistory.current = false;
         }
         setSnapshot((prev) => {
@@ -136,15 +221,15 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [ready, visible, running, jobId]);
+  }, [ready, visible, running, jobId, jobThreadId]);
 
   const update = useCallback(async (action: "generate" | "stop" | "remove", payload?: object): Promise<boolean> => {
     if (!available || operation.current !== null) return false;
     const request = ++revision.current;
     operation.current = request;
     setPending(true);
-    setError("");
-    if (action === "generate") setInterrupted(false);
+    setThreadError(undefined);
+    if (action === "generate") setInterruptedThreadId(null);
     try {
       const data = await mutateVideo(action, payload);
       if (operation.current === request) {
@@ -152,7 +237,9 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       }
       return true;
     } catch (cause) {
-      if (operation.current === request) setError(cause instanceof Error ? cause.message : "The video operation failed.");
+      if (operation.current === request) {
+        setThreadError({ id: activeId, message: cause instanceof Error ? cause.message : "The video operation failed." });
+      }
       return false;
     } finally {
       if (operation.current === request) {
@@ -160,17 +247,18 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
         setPending(false);
       }
     }
-  }, [available]);
+  }, [activeId, available]);
 
   const generate = () => {
     const requiresReference = format?.requiresReferenceImage !== false;
-    if ((requiresReference && !reference) || !prompt.trim()) return;
+    if (running || loadingReference || (requiresReference && !reference) || !prompt.trim()) return;
     const value = Number(seed);
     if (!seed.trim() || !Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) {
       setError("Use a whole-number seed from 0 to 2,147,483,647.");
       return;
     }
     void update("generate", {
+      threadId: activeId,
       model: modelId,
       prompt,
       seed: value,
@@ -188,29 +276,37 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     operation.current = null;
     setPending(false);
     setStatusConfirmed(false);
-    setInterrupted(false);
+    setInterruptedThreadId(null);
     setSnapshot(undefined);
-    setReference(undefined);
-    setPrompt("");
-    setSeed("42");
-    setSelectedModelId("");
-    setFrames(undefined);
-    setQualityPreset("balanced");
-    setEnableAudio(true);
-    setAspectPreset("auto");
-    setWidth(512);
-    setHeight(320);
-    setError("");
-  }, []);
+    referenceRevision.current += 1;
+    removedThreadIds.current.clear();
+    for (const thread of threads) void writeThreadReference(thread.id, []).catch(() => undefined);
+    const thread = createVideoThread(PREVIOUS_VIDEO_THREAD);
+    setReferences({ [thread.id]: null });
+    setWorkspace({ activeId: thread.id, threads: [thread] });
+    setThreadError(undefined);
+  }, [threads]);
 
   return {
-    clips: snapshot?.clips, model: activeModel, models, modelId, setSelectedModelId, job, running, available, recovering: ready && !available && !!snapshot,
-    pending, interrupted, error,
-    connectionError, setError, prompt, setPrompt, seed, setSeed, frames, setFrames,
-    qualityPreset: activeQuality?.id ?? qualityPreset, setQualityPreset, activeQuality, steps,
+    workspace, activeThread, threads: namedThreads,
+    newThread, selectThread, renameThread, deleteThread, hasPreviousClips,
+    clips: snapshot?.clips, activeClips, model: activeModel, models, modelId, job, running, available,
+    activeJob, jobThreadId, activeRunning: running && jobThreadId === activeId, recovering: ready && !available && !!snapshot,
+    pending, interrupted: interruptedThreadId === activeId, error,
+    connectionError, setError, prompt, seed, frames,
+    setPrompt: (value: string) => updateThread(activeId, (thread) => ({
+      prompt: value, ...(thread.renamed ? {} : { title: videoThreadTitle(value) }),
+    })),
+    setSeed: (value: string) => setField("seed", value),
+    setSelectedModelId: (value: string) => setField("selectedModelId", value),
+    setFrames: (value?: number) => setField("selectedFrames", value),
+    qualityPreset: activeQuality?.id ?? qualityPreset, setQualityPreset: (value: string) => setField("qualityPreset", value),
+    activeQuality, steps,
     targetPixels, dimensionStep, resolvedDims,
-    enableAudio, setEnableAudio,
-    aspectPreset, setAspectPreset, width, setWidth, height, setHeight,
-    reference, setReference, generate, update, reset,
+    enableAudio, setEnableAudio: (value: boolean) => setField("enableAudio", value),
+    aspectPreset, setAspectPreset: (value: string) => setField("aspectPreset", value),
+    width, setWidth: (value: number) => setField("width", value),
+    height, setHeight: (value: number) => setField("height", value),
+    reference, loadingReference, setReference, referenceVersion: referenceRevision.current, generate, update, reset,
   };
 }

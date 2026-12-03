@@ -176,8 +176,20 @@ def apple_silicon() -> bool:
     return sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
 
 
+def _intel_mac_gguf_server() -> Path | None:
+    if sys.platform != "darwin" or platform.machine().lower() != "x86_64":
+        return None
+    configured = os.environ.get("FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER")
+    if not configured:
+        return None
+    executable = Path(configured)
+    if executable.is_absolute() and executable.is_file() and os.access(executable, os.X_OK):
+        return executable
+    return None
+
+
 def runtime_supported() -> bool:
-    return apple_silicon() or (
+    return apple_silicon() or _intel_mac_gguf_server() is not None or (
         sys.platform in ("win32", "linux") and platform.machine().lower() in ("amd64", "x86_64")
     )
 
@@ -214,12 +226,15 @@ def _runtime_ready(install: Path, backend: str, *, packaged_metal: bool = False)
 
 
 def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) -> Path:
-    if not runtime_supported():
-        raise RuntimeError(RUNTIME_PLATFORM_ERROR)
     windows = sys.platform == "win32"
     if sys.platform == "darwin":
+        intel_server = _intel_mac_gguf_server()
+        if intel_server is None and not apple_silicon():
+            raise RuntimeError(RUNTIME_PLATFORM_ERROR)
         if backend not in ("metal", "cpu"):
             raise ValueError("Choose Metal or CPU for GGUF inference on macOS.")
+        if intel_server is not None:
+            return intel_server
         if backend == "metal":
             packaged = Path(__file__).resolve().parents[1] / "runtime" / f"llama-{_BUILD}-macos-arm64-precompiled"
             if _runtime_ready(packaged, backend, packaged_metal=True):
@@ -227,6 +242,8 @@ def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) ->
         size, checksum = _MAC_ARM64_ASSET
         install = root / f"llama-{_BUILD}-macos-arm64"
         filename = f"llama-{_BUILD}-bin-macos-arm64.tar.gz"
+    elif not runtime_supported():
+        raise RuntimeError(RUNTIME_PLATFORM_ERROR)
     elif sys.platform == "linux":
         variant, size, checksum = _LINUX_ASSETS[backend]
         install = root / f"llama-{_BUILD}-linux-{backend}"
@@ -283,6 +300,7 @@ class _StartupLog:
     """Read timings and phases from the pinned llama-server's startup log."""
 
     _timestamp = re.compile(rb"^(\d+)\.(\d{2})\.(\d{3})\.(\d{3}) [A-Z] ")
+    _offloaded = re.compile(rb"offloaded (\d+)/(\d+) layers to GPU")
     _markers = (
         ("initializing", b"llama_server: initializing ...", None),
         ("fit", b"common_fit_a: fitting params to device memory ...", "Checking model memory…"),
@@ -298,6 +316,7 @@ class _StartupLog:
         self.on_phase = on_phase
         self.offset = 0
         self.marks: dict[str, float] = {}
+        self.model_placement: dict[str, int] | None = None
 
     def read(self, *, notify: bool = True) -> None:
         latest = None
@@ -308,6 +327,10 @@ class _StartupLog:
                     if not line.endswith(b"\n"):
                         break
                     self.offset += len(line)
+                    if match := self._offloaded.search(line):
+                        gpu_layers, total_layers = map(int, match.groups())
+                        if total_layers > 0 and gpu_layers <= total_layers:
+                            self.model_placement = {"gpuLayers": gpu_layers, "totalLayers": total_layers}
                     for key, marker, label in self._markers:
                         if key not in self.marks and marker in line and (time_match := self._timestamp.match(line)):
                             minutes, seconds, millis, micros = map(int, time_match.groups())
@@ -335,6 +358,8 @@ class _StartupLog:
 
 
 class GGUFServer:
+    model_placement: dict[str, int] | None = None
+
     def __init__(
         self, executable: Path, model: Path, projector: Path | None, device: str, backend: str,
         context_size: int = DEFAULT_CONTEXT_SIZE, *, gpu_projector: bool = False, load_options: dict[str, Any] | None = None,
@@ -408,9 +433,10 @@ class GGUFServer:
 
             has_draft = bool(self.load_options.get("draftModelPath"))
             command = build_command(include_draft=has_draft)
+            metal_device_label = "Metal GPU" if backend == "metal" and _intel_mac_gguf_server() else "Apple GPU"
             if on_phase is not None:
                 if backend == "metal":
-                    on_phase("selecting-device", "Preparing Apple GPU…")
+                    on_phase("selecting-device", f"Preparing {metal_device_label}…")
                 else:
                     on_phase("loading-model", "Loading model…")
             server_started = time.perf_counter()
@@ -442,17 +468,18 @@ class GGUFServer:
             self.startup_timing["serverReadyMs"] = (time.perf_counter() - server_started) * 1000
             startup.read(notify=False)
             self.startup_timing.update(startup.timings())
+            self.model_placement = startup.model_placement
             if gpu_projector or backend == "metal":
                 verification_started = time.perf_counter()
                 placement = self.log_path.read_text(encoding="utf-8", errors="replace")
-                layers = re.search(r"offloaded (\d+)/(\d+) layers to GPU", placement)
+                layers = self.model_placement
                 vision_offloaded = not gpu_projector or f"mtmd_backends: using {selected} backend" in placement
-                if not layers or layers[1] != layers[2] or not vision_offloaded:
+                if not layers or layers["gpuLayers"] != layers["totalLayers"] or not vision_offloaded:
                     projector_lines = [line.strip() for line in placement.splitlines() if "mtmd_backends:" in line]
-                    detail = f" Layers: {layers[1]}/{layers[2]}." if layers else ""
+                    detail = f" Layers: {layers['gpuLayers']}/{layers['totalLayers']}." if layers else ""
                     if projector_lines:
                         detail += f" {projector_lines[-1]}"
-                    accelerator = "Apple GPU" if backend == "metal" else "Intel GPU"
+                    accelerator = metal_device_label if backend == "metal" else "Intel GPU"
                     scope = "The chat model and vision projector" if gpu_projector else "The chat model"
                     raise RuntimeError(f"{scope} could not load fully on {accelerator}. Free GPU memory and retry." + detail)
                 self.startup_timing["placementVerificationMs"] = (time.perf_counter() - verification_started) * 1000
@@ -534,7 +561,8 @@ class GGUFServer:
             if self.process.poll() is not None:
                 detail = self.runtime_log_tail()
                 if self.backend == "metal" and f"invalid device: {_METAL_DEVICE}" in detail:
-                    raise RuntimeError("Metal could not find an Apple GPU for local chat.")
+                    accelerator = "a compatible GPU" if _intel_mac_gguf_server() else "an Apple GPU"
+                    raise RuntimeError(f"Metal could not find {accelerator} for local chat.")
                 message = f"Could not load the GGUF model on {self.backend} {self.device}. {detail[-1400:]}"
                 if has_memory_failure(detail):
                     raise TextRuntimeMemoryError(message)
@@ -854,6 +882,7 @@ class GGUFServer:
             "toolCalls": list(calls.values()),
             "maxNewTokens": max_tokens,
             "loadOptions": self.load_options,
+            **({"modelPlacement": self.model_placement} if self.model_placement is not None else {}),
             **({"documentSources": document_sources} if document_sources else {}),
             "context": {
                 "size": self.context_size, "compactedMessages": memory.dropped if memory else 0,

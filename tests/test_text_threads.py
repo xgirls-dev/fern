@@ -1293,7 +1293,12 @@ for line in sys.stdin:
                     with urllib.request.urlopen(f"{base}/job", timeout=2) as polled:
                         self.assertEqual(json.load(polled)["partialText"], "Start ☕ café")
                     api.run_text_generation(payload, job["id"], threading.Event())
-                    completed = read_frame(events)["job"]
+                    for _ in range(10):
+                        frame = read_frame(events)
+                        if frame != {"heartbeat": True}:
+                            break
+                    self.assertIn("job", frame)
+                    completed = frame["job"]
                     self.assertEqual((completed["status"], completed["partialText"]), ("complete", result["text"]))
                     self.assertEqual(events.read(), b"")
                 with urllib.request.urlopen(endpoint + job["threadId"], timeout=2) as finished:

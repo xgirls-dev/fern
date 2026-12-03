@@ -122,7 +122,7 @@ export const TitleBar = memo(function TitleBar({
               onClick={downloadPill.onClick}
               aria-label={`Model download in progress: ${downloadPill.label}${downloadPill.detail ? `, ${downloadPill.detail}` : ""}`}
             >
-              <CircleNotch size={12} className="spinner" aria-hidden="true" />
+              {!/%/.test(downloadPill.detail ?? "") && <CircleNotch size={12} className="spinner" aria-hidden="true" />}
               <span className="titlebar-runtime-name">{downloadPill.label}</span>
               {downloadPill.detail ? <span className="titlebar-runtime-detail">{downloadPill.detail}</span> : null}
             </button>
@@ -171,9 +171,7 @@ export const TitleBar = memo(function TitleBar({
                     : `Download update ${updateState.version ?? ""}`
               }
             >
-              {updateState.status === "downloading" ? (
-                <CircleNotch size={14} className="spinner" aria-hidden="true" />
-              ) : (
+              {updateState.status !== "downloading" && (
                 <ArrowCircleUp size={14} weight="fill" aria-hidden="true" />
               )}
               <span>

@@ -3514,6 +3514,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             job_snapshot = VIDEO_JOBS.start({
                 "model": model_id,
+                "threadId": payload.get("threadId"),
                 "prompt": prompt.strip(), "seed": seed, "reference": frame,
                 "frames": payload.get("frames", spec["frames"]),
                 "width": target_w, "height": target_h,

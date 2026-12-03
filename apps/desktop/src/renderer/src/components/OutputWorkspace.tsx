@@ -172,11 +172,8 @@ export function OutputWorkspace({
       {!gallery ? (
         <div className="output-preview-area">
           <div className="stage">
-            {running ? (
-              <div className="stage-shimmer-placeholder" role="status" aria-label="Generating image">
-                <div className="stage-shimmer-sweep" aria-hidden="true" />
-                <span className="stage-shimmer-label">Generating image…</span>
-              </div>
+            {running && (!url || failed) ? (
+              <div className="stage-render-placeholder" aria-hidden="true">Generating image…</div>
             ) : url && !failed ? (
               comparing && referenceImage ? (
                 <BeforeAfterSlider

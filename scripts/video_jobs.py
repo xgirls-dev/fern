@@ -12,7 +12,9 @@ from model_catalog import INTEL_MEDIA_CATALOG
 
 
 VIDEO_JOB_ID = re.compile(r"[0-9]{13}-[a-f0-9]{8}")
+VIDEO_THREAD_ID = re.compile(r"video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
 MAX_ACTIVITY_LINES = 120
+MAX_RUNTIME_LOG_BYTES = 128 * 1024
 
 
 class VideoJobs:
@@ -21,9 +23,10 @@ class VideoJobs:
         self.cache = cache
         self.metadata = data / "videos"
         self.posters = data / "references"
+        self.diagnostics = data / "video-diagnostics" / "last-failure.log"
         self.outputs = outputs
         self.lock = threading.Lock()
-        self.job = {"id": None, "status": "idle", "phase": None, "logs": [], "output": None, "error": None}
+        self.job = {"id": None, "threadId": None, "status": "idle", "phase": None, "logs": [], "output": None, "error": None}
         self.cancel = None
         self.worker = None
         self._recover_publications()
@@ -37,7 +40,7 @@ class VideoJobs:
 
     def clear(self):
         with self.lock:
-            self.job.update(id=None, status="idle", phase=None, logs=[], output=None, error=None)
+            self.job.update(id=None, threadId=None, status="idle", phase=None, logs=[], output=None, error=None)
 
     def _record_activity(self, message):
         logs = self.job["logs"]
@@ -67,6 +70,9 @@ class VideoJobs:
         from intel_media import VIDEO_ID, VIDEO_IDS
 
         model_id = request.get("model") or VIDEO_ID
+        thread_id = request.get("threadId")
+        if thread_id is not None and (not isinstance(thread_id, str) or not VIDEO_THREAD_ID.fullmatch(thread_id)):
+            raise ValueError("Choose a valid video thread.")
         if model_id not in VIDEO_IDS:
             raise ValueError("Choose a supported video model.")
         spec = INTEL_MEDIA_CATALOG[model_id]
@@ -99,7 +105,7 @@ class VideoJobs:
             identifier = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
             event = threading.Event()
             self.cancel = event
-            self.job.update(id=identifier, status="running", phase="Preparing video…", logs=["Preparing video…"], output=None, error=None)
+            self.job.update(id=identifier, threadId=thread_id, status="running", phase="Preparing video…", logs=["Preparing video…"], output=None, error=None)
             self.worker = threading.Thread(
                 target=self.run, args=(identifier, request, event, release_models), daemon=True,
             )
@@ -139,7 +145,22 @@ class VideoJobs:
             (self.metadata / f"{identifier}.json").unlink(missing_ok=True)
             (self.posters / f"wan-{identifier}.jpg").unlink(missing_ok=True)
             if self.job["id"] == identifier:
-                self.job.update(id=None, status="idle", phase=None, logs=[], output=None, error=None)
+                self.job.update(id=None, threadId=None, status="idle", phase=None, logs=[], output=None, error=None)
+
+    def _save_diagnostics(self, stage, request, error):
+        try:
+            with (stage / "runtime.log").open("rb") as stream:
+                size = stream.seek(0, 2)
+                stream.seek(max(0, size - MAX_RUNTIME_LOG_BYTES))
+                output = stream.read()
+            self.diagnostics.parent.mkdir(parents=True, exist_ok=True)
+            header = (
+                f"{request['model']} · {request['width']} × {request['height']} · "
+                f"{request['frames']} frames · {request['steps']} steps\n{error}\n\n"
+            )
+            self.diagnostics.write_bytes(header.encode("utf-8") + output)
+        except OSError:
+            pass
 
     def _recover_publications(self):
         for stage in self.cache.glob("video-*"):
@@ -209,6 +230,7 @@ class VideoJobs:
                 "id": identifier, "name": filename, "url": "/outputs/" + filename,
                 "posterUrl": "/references/" + poster_name,
                 "prompt": request["prompt"], "seed": request["seed"],
+                "threadId": request.get("threadId"),
                 "width": request["width"], "height": request["height"],
                 "fps": spec["fps"], "frames": request["frames"], "duration": request["frames"] / spec["fps"],
                 "steps": request["steps"], "enableAudio": bool(request.get("enableAudio", False)),
@@ -244,6 +266,8 @@ class VideoJobs:
                 self._record_activity("Video saved.")
                 self.job.update(status="complete", phase=None, error=None, output=record)
         except Exception as error:
+            if made_stage and not event.is_set():
+                self._save_diagnostics(stage, request, error)
             with self.lock:
                 cancelled = event.is_set() and not publishing
                 self._record_activity("Generation stopped." if cancelled else "Video generation failed.")

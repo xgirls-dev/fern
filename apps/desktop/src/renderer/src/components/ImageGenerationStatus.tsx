@@ -17,7 +17,8 @@ function renderProgress(logs: string[]) {
   let image = 1,
     count = 1,
     current = 0,
-    total = 0;
+    total = 0,
+    generating = false;
   for (const line of logs) {
     const batch = line.match(/Batch image (\d+)\/(\d+)/i);
     if (batch) {
@@ -26,14 +27,16 @@ function renderProgress(logs: string[]) {
       current = 0;
       total = 0;
     }
-    const step = line.match(/\bStep\s+(\d+)\s*\/\s*(\d+)/i);
+    if (/^generating\b/i.test(line)) generating = true;
+    const step = line.match(/\bStep\s+(\d+)\s*(?:\/\s*|of\s+)(\d+)/i);
     if (step) {
       current = Number(step[1]);
       total = Number(step[2]);
     }
   }
   return {
-    label: `Image ${image} of ${count} — ${total ? `step ${current} of ${total}` : "preparing…"}`,
+    label: `${count > 1 ? `Image ${image} of ${count} · ` : ""}${total ? `Step ${current} of ${total}` : "Generating image…"}`,
+    generating,
     percent: total || image > 1 ? Math.min(
       99,
       Math.round(((image - 1 + (total ? current / total : 0)) / count) * 100),
@@ -53,7 +56,7 @@ export function ImageGenerationStatus({ logs, phase, startedAt, stopping, onStop
   return <div className="generation-progress-strip">
     <div className="generation-progress-header">
       <span className="generation-phase" role="status">
-        {stopping ? "Stopping generation…" : progress.percent === null ? phase ?? "Preparing image…" : progress.label}
+        {stopping ? "Stopping generation…" : progress.generating || progress.percent !== null ? progress.label : phase ?? progress.label}
       </span>
       {elapsed != null && <span className="generation-elapsed" role="timer">{elapsed}s elapsed</span>}
       <Button className="generation-stop" variant="danger" disabled={stopping} aria-label="Stop generation" onClick={onStop}>

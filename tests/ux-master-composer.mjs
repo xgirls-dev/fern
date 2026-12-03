@@ -97,6 +97,13 @@ try {
   await button("Clear prompt").click();
   await expect(imageInput).toHaveValue("");
   await expect(imageInput).toBeFocused();
+  await imageInput.fill("Ceramic vase\nOak table\nWindow light");
+  const compactImage = await imageInput.boundingBox();
+  await button("Expand editor").click();
+  await expect(imageInput).toHaveCSS("field-sizing", "fixed");
+  await expect.poll(async () => (await imageInput.boundingBox()).height).toBeGreaterThan(compactImage.height + 40);
+  await button("Collapse editor").click();
+  await expect.poll(async () => (await imageInput.boundingBox()).height).toBe(compactImage.height);
 
   // 3. SPEECH MASTER COMPOSER
   await page.locator(".sidebar-new-button").click();
@@ -139,6 +146,13 @@ try {
 
   await button("Clear motion prompt").click();
   await expect(videoInput).toHaveValue("");
+  await videoInput.fill("Pan across the pines\nPause at the bridge\nFollow the river");
+  const compactVideo = await videoInput.boundingBox();
+  await button("Expand editor").click();
+  await expect(videoComposer).toHaveClass(/is-expanded/);
+  await expect.poll(async () => (await videoInput.boundingBox()).height).toBeGreaterThan(compactVideo.height + 40);
+  await button("Collapse editor").click();
+  await expect.poll(async () => (await videoInput.boundingBox()).height).toBe(compactVideo.height);
 
   assert.deepEqual(errors, []);
   console.log("Master Composer passed across Chat, Image, Speech, and Video (modifiers, telemetry, expand/collapse, clear, slash popover, and zero focus glare).");

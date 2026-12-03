@@ -190,7 +190,7 @@ try {
   }
   assert.match(
     await page.locator(".generation-progress-strip").innerText(),
-    /Image 2 of 4.*preparing/,
+    /Image 2 of 4.*Generating image/,
   );
   await expect(page.locator(".workspace-header").getByRole("button", { name: "Stop generation" })).toBeVisible();
   await expect(page.locator(".creation-canvas .generation-progress-strip")).toHaveCount(0);
@@ -202,6 +202,9 @@ try {
     await page.getByRole("progressbar").getAttribute("aria-valuenow"),
     "25",
   );
+  state.job.logs.push("Step 2/4");
+  await expect(page.locator(".generation-phase")).toHaveText("Image 2 of 4 · Step 2 of 4");
+  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "38");
   state.runtime = {
     status: "failed",
     message: "Device unavailable",

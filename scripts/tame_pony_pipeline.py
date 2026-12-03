@@ -5,6 +5,7 @@ import gc
 import os
 import time
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable
 
@@ -37,7 +38,7 @@ _PIPELINE_MODEL_KEY: str | None = None
 
 def _patch_openvino_vae_device_lookup() -> None:
     """Keep Diffusers' SDXL device helper compatible with Optimum's OVModelVae."""
-    import diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl as sdxl_pipeline
+    sdxl_pipeline = import_module("diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl")
 
     helper = getattr(sdxl_pipeline, "get_module_execution_device", None)
     # Diffusers 0.40 moved this logic to DiffusionPipeline._execution_device.

@@ -15,11 +15,12 @@ import { FolderIcon as Folder } from "@phosphor-icons/react/dist/csr/Folder";
 import { FolderOpenIcon as FolderOpen } from "@phosphor-icons/react/dist/csr/FolderOpen";
 import { FolderPlusIcon as FolderPlus } from "@phosphor-icons/react/dist/csr/FolderPlus";
 import { memo, useRef, useState, type DragEvent, type RefObject } from "react";
-import { Button, IconButton, Input, NavigationButton } from "./ui/controls";
+import { Button, IconButton, InlineConfirmation, Input, NavigationButton } from "./ui/controls";
 import { Dropdown, DropdownItem, DropdownSeparator, useDropdownActions } from "./ui/Dropdown";
 import { Tooltip, TooltipIconButton, TooltipScope } from "./ui/Tooltip";
 import type { ImageThread } from "../lib/threads";
 import { hasAudioThreadWork, type AudioThread } from "../lib/ttsThreads";
+import { PREVIOUS_VIDEO_THREAD, type VideoThread } from "../lib/videoThreads";
 import type { TextSidebarRow } from "../hooks/useTextChat";
 import type { TranscriptDestination } from "../lib/textTranscript";
 import { canMoveChatFolder, CHAT_NAV_DRAG, chatFolderPath, chatFolderRows, type ChatFolder, type ChatOrganizationAction } from "../lib/chatFolders";
@@ -45,7 +46,7 @@ function ThreadActions({
   onProjectSettings,
 }: {
   title: string;
-  kind: "image" | "text" | "audio" | "folder";
+  kind: "image" | "text" | "audio" | "video" | "folder";
   archived?: boolean;
   archiveDisabled?: boolean;
   deleteDisabled?: boolean;
@@ -95,6 +96,14 @@ interface StudioSidebarProps {
   onExpandForNew?: () => void;
   threads: Array<Pick<ImageThread, "id" | "title" | "archived"> & { hasWork: boolean }>;
   audioThreads: Array<Pick<AudioThread, "id" | "title" | "archived" | "outputs" | "text" | "renamed" | "designInstruction" | "instruction" | "referenceText">>;
+  videoThreads: VideoThread[];
+  activeVideoThreadId: string;
+  runningVideoThreadId: string | null;
+  videoPending: boolean;
+  hasPreviousVideoClips: boolean;
+  onSelectVideoThread: (id: string) => void;
+  onRenameVideoThread: (id: string, title: string) => void;
+  onDeleteVideoThread: (id: string) => void;
   textThreads: readonly TextSidebarRow[];
   chatFolders: readonly ChatFolder[];
   onOrganizeChats: (action: ChatOrganizationAction) => void;
@@ -124,7 +133,7 @@ interface StudioSidebarProps {
   onOpenSearch: () => void;
   submitting: boolean;
   collapsed: boolean;
-  onOpenVideo: () => void;
+  onNewVideoThread: () => void;
   onOpenModels: () => void;
   activeSection: "create" | "tts" | "text" | "video" | "library" | "models" | "settings";
   onOpenLibrary: () => void;
@@ -138,6 +147,14 @@ export const StudioSidebar = memo(function StudioSidebar({
   onExpandForNew,
   threads,
   audioThreads,
+  videoThreads,
+  activeVideoThreadId,
+  runningVideoThreadId,
+  videoPending,
+  hasPreviousVideoClips,
+  onSelectVideoThread,
+  onRenameVideoThread,
+  onDeleteVideoThread,
   textThreads,
   chatFolders,
   onOrganizeChats,
@@ -172,12 +189,13 @@ export const StudioSidebar = memo(function StudioSidebar({
   onOpenModels,
   onOpenSettings,
   developerServerRunning,
-  onOpenVideo,
+  onNewVideoThread,
 }: StudioSidebarProps) {
   const newThreadButton = useRef<HTMLButtonElement>(null);
   const pendingCreation = useRef<(() => void) | null>(null);
   const [limit, setLimit] = useState(60);
   const [audioLimit, setAudioLimit] = useState(30);
+  const [videoDeletingId, setVideoDeletingId] = useState<string | null>(null);
   const [textLimit, setTextLimit] = useState(30);
   const [textDeleteId, setTextDeleteId] = useState<string | null>(null);
   const [textDeletingBusy, setTextDeletingBusy] = useState(false);
@@ -194,6 +212,9 @@ export const StudioSidebar = memo(function StudioSidebar({
       thread.id === runningAudioThreadId || hasAudioThreadWork(thread)
     ))
   );
+  const visibleVideoThreads = videoThreads.filter((thread) => thread.id !== PREVIOUS_VIDEO_THREAD
+    || (activeSection === "video" && thread.id === activeVideoThreadId) || runningVideoThreadId === thread.id
+    || hasPreviousVideoClips || thread.renamed || thread.prompt.trim());
   const visibleTextThreads = textThreads.filter((thread) =>
     (activeSection === "text" && thread.id === activeTextThreadId)
     || (!thread.archived && (thread.id === runningTextThreadId || thread.hasWork))
@@ -320,7 +341,7 @@ export const StudioSidebar = memo(function StudioSidebar({
           {[
             { label: shortcuts.chat.label, Icon: MessageSquare, create: onNewTextThread },
             { label: shortcuts.image.label, Icon: Images, create: onNewThread },
-            { label: shortcuts.video.label, Icon: Clapperboard, create: onOpenVideo },
+            { label: shortcuts.video.label, Icon: Clapperboard, create: onNewVideoThread },
             { label: shortcuts.speech.label, Icon: AudioLines, create: onNewAudioThread },
           ].map(({ label, Icon, create }) => <DropdownItem key={label} onClick={() => { pendingCreation.current = create; }}>
             <Icon size={16} aria-hidden="true" /><span>{label}</span>
@@ -403,7 +424,7 @@ export const StudioSidebar = memo(function StudioSidebar({
                   draggable
                   onDragStart={(event) => startDrag(event, { type: "move-chat", id: thread.id, parentId: thread.folderId })}
                   onDragEnd={stopDrag} onClick={() => navigate(() => onSelectTextThread(thread.id))}>
-                  <MessageSquare size={14} aria-hidden="true" /><span>{thread.title}</span>{runningTextThreadId === thread.id ? <span className="thread-running-dot" aria-label="Chat response running" /> : null}
+                  <MessageSquare size={14} aria-hidden="true" /><span>{thread.title}</span>{runningTextThreadId === thread.id ? <span className="thread-running-spinner spinner" aria-label="Chat response running" /> : null}
                 </button>
                 <ThreadActions
                   kind="text"
@@ -496,7 +517,7 @@ export const StudioSidebar = memo(function StudioSidebar({
                     <span>{thread.title}</span>
                     {runningThreadId === thread.id ? (
                       <span
-                        className="thread-running-dot"
+                        className="thread-running-spinner spinner"
                         aria-label="Rendering"
                       />
                     ) : null}
@@ -594,13 +615,65 @@ export const StudioSidebar = memo(function StudioSidebar({
           ) : null}
         </section>}
 
+        {visibleVideoThreads.length > 0 && <section className="sidebar-threads" aria-label="Video threads">
+          <div className="sidebar-threads-heading">Video threads</div>
+          {visibleVideoThreads.map((thread) => {
+            const active = activeSection === "video" && thread.id === activeVideoThreadId;
+            const running = runningVideoThreadId === thread.id;
+            const deleteDisabled = videoPending || running;
+            const cancelDelete = () => { setVideoDeletingId(null); focusThread(thread.id); };
+            const commitRename = () => { onRenameVideoThread(thread.id, threadName); setRenamingId(null); };
+            return <div className={`sidebar-thread-row${active ? " is-active" : ""}`} key={thread.id}>
+              {renamingId === thread.id ? (
+                <Input className="thread-name-input" aria-label="Video thread name" autoFocus maxLength={80}
+                  value={threadName} onChange={(event) => setThreadName(event.target.value)}
+                  onFocus={(event) => event.target.select()}
+                  onBlur={() => { if (!cancelRename.current) commitRename(); }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" && event.key !== "Escape") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelRename.current = true;
+                    if (event.key === "Enter") commitRename();
+                    else setRenamingId(null);
+                    focusThread(thread.id);
+                  }} />
+              ) : <>
+                <button type="button" className="sidebar-thread-button" data-thread-id={thread.id}
+                  title={thread.title} aria-label={`Video thread: ${thread.title}`}
+                  aria-description={running ? "Video job running" : undefined} aria-current={active ? "page" : undefined}
+                  onClick={() => navigate(() => onSelectVideoThread(thread.id))}>
+                  <Clapperboard size={14} aria-hidden="true" /><span>{thread.title}</span>
+                  {running && <span className="thread-running-spinner spinner" aria-hidden="true" />}
+                </button>
+                <ThreadActions kind="video" title={thread.title} deleteDisabled={deleteDisabled}
+                  onRename={() => {
+                    cancelRename.current = false;
+                    setThreadName(thread.title);
+                    setRenamingId(thread.id);
+                  }}
+                  onDelete={() => setVideoDeletingId(thread.id)} />
+                {videoDeletingId === thread.id && <InlineConfirmation className="thread-delete-confirm"
+                  label={`Delete video thread ${thread.title}?`} confirmLabel="Delete thread" disabled={deleteDisabled}
+                  onCancel={cancelDelete} onConfirm={() => {
+                    onDeleteVideoThread(thread.id);
+                    setVideoDeletingId(null);
+                    focusThread();
+                  }}>
+                  Delete this draft? Its saved clips will still be in Library.
+                </InlineConfirmation>}
+              </>}
+            </div>;
+          })}
+        </section>}
+
         {visibleAudioThreads.length > 0 && <section className="sidebar-threads sidebar-audio-threads" aria-label="Speech threads">
           <div className="sidebar-threads-heading">Speech threads</div>
           {visibleAudioThreads.slice(0, audioLimit).map((thread) => (
             <div className={`sidebar-thread-row${activeSection === "tts" && thread.id === activeAudioThreadId ? " is-active" : ""}`} key={thread.id}>
               {renamingId === thread.id ? <Input className="thread-name-input" aria-label="Speech thread name" autoFocus maxLength={80} value={threadName} onChange={(event) => setThreadName(event.target.value)} onFocus={(event) => event.target.select()} onBlur={() => { if (!cancelRename.current) onRenameAudioThread(thread.id, threadName); setRenamingId(null); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); cancelRename.current = true; onRenameAudioThread(thread.id, threadName); setRenamingId(null); focusThread(thread.id); } if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename.current = true; setRenamingId(null); focusThread(thread.id); } }} /> : <>
                 <button type="button" className="sidebar-thread-button" data-thread-id={thread.id} title={thread.title} aria-label={`Speech thread: ${thread.title}${thread.archived ? " (archived)" : ""}`} aria-description={runningAudioThreadId === thread.id ? "Speech job running" : undefined} aria-current={activeSection === "tts" && thread.id === activeAudioThreadId ? "page" : undefined} onClick={() => navigate(() => onSelectAudioThread(thread.id))}>
-                  <AudioLines size={14} aria-hidden="true" /><span>{thread.title}</span>{runningAudioThreadId === thread.id ? <span className="thread-running-dot" aria-label="Speech job running" /> : null}
+                  <AudioLines size={14} aria-hidden="true" /><span>{thread.title}</span>{runningAudioThreadId === thread.id ? <span className="thread-running-spinner spinner" aria-label="Speech job running" /> : null}
                 </button>
                 <ThreadActions
                   kind="audio"

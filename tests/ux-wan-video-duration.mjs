@@ -14,8 +14,9 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 try {
   await page.route("**/api/video/status*", (route) => route.fulfill({ json: { job, model, clips: [] } }));
   await page.route("**/api/video/generate", (route) => {
-    requested.push(route.request().postDataJSON().frames);
-    job = { ...idle, id: "clip", status: "running", phase: "Generating frames on Intel GPU…" };
+    const { frames, threadId } = route.request().postDataJSON();
+    requested.push(frames);
+    job = { ...idle, id: "clip", threadId, status: "running", phase: "Generating frames on Intel GPU…" };
     return route.fulfill({ status: 202, json: { job } });
   });
   await page.route("**/api/video/stop", (route) => {

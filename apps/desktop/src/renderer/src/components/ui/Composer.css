@@ -159,8 +159,9 @@
 }
 
 .ui-composer.is-expanded .ui-composer-editor {
-  min-height: 180px !important;
-  max-height: min(420px, 52dvh) !important;
+  height: clamp(180px, 42dvh, 420px);
+  max-height: none;
+  field-sizing: fixed;
 }
 
 .ui-composer-editor::placeholder {

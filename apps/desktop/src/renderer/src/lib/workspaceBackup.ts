@@ -8,6 +8,7 @@ import {
   type SerializedTtsReference,
 } from "./ttsReferenceStorage";
 import { saveAudioThreads, type AudioThreadWorkspace } from "./ttsThreads";
+import { restoreVideoThreads, saveVideoThreads, type VideoThreadWorkspace } from "./videoThreads";
 import type { ReferenceAttachment } from "./reference";
 import type { StudioSettings } from "./types";
 
@@ -30,6 +31,7 @@ export interface WorkspaceBackupSnapshot {
   chats: TextThreadWorkspace;
   images: ThreadWorkspace;
   speech: AudioThreadWorkspace;
+  videos: VideoThreadWorkspace;
   settings: StudioSettings;
 }
 
@@ -39,7 +41,7 @@ export async function saveWorkspaceBackup(snapshot: WorkspaceBackupSnapshot): Pr
     return value === null ? [] : [[key, value]];
   }));
   const [imageReferences, ttsReferences] = await Promise.all([
-    readWorkspaceReferences(snapshot.images.threads.map(({ id }) => id)),
+    readWorkspaceReferences([...snapshot.images.threads, ...snapshot.videos.threads].map(({ id }) => id)),
     readAllTtsReferences(snapshot.speech.threads.map(({ id }) => id)),
   ]);
   return window.studio.saveWorkspaceBackup(JSON.stringify({
@@ -80,9 +82,11 @@ export async function restoreWorkspaceSeed(): Promise<void> {
   const chats = restoreTextThreads(backup.chats);
   const imageThreads = threadList(backup.images);
   const speechThreads = threadList(backup.speech);
+  const videos = restoreVideoThreads(backup.videos);
   if (!chats || chats.threads.length !== chatThreads?.length ||
     !imageThreads?.every(({ settings, imageNames }) => record(settings) && typeof settings.prompt === "string" &&
       Array.isArray(imageNames) && imageNames.every((name) => assetName(name, ".png"))) ||
+    (backup.videos !== undefined && !videos) ||
     !speechThreads?.every(({ text, outputs }) => typeof text === "string" &&
       Array.isArray(outputs) && outputs.every((output) => record(output) &&
         assetName(output.name, ".wav") &&
@@ -91,8 +95,10 @@ export async function restoreWorkspaceSeed(): Promise<void> {
   }
 
   const imageIds = new Set(imageThreads.map(({ id }) => id));
+  const videoIds = new Set(videos?.threads.map(({ id }) => id));
   const references = Object.entries(backup.imageReferences).map(([id, images]): [string, ReferenceAttachment[]] => {
-    if (!imageIds.has(id) || !Array.isArray(images) || images.length > 4 || !images.every((image) =>
+    if ((!imageIds.has(id) && !videoIds.has(id)) || !Array.isArray(images) ||
+      images.length > (videoIds.has(id) ? 1 : 4) || !images.every((image) =>
       record(image) && typeof image.label === "string" && typeof image.dataUrl === "string" &&
       /^data:image\/(?:png|jpeg|webp);base64,/i.test(image.dataUrl))) {
       throw new Error("This backup contains invalid image references.");
@@ -139,6 +145,7 @@ export async function restoreWorkspaceSeed(): Promise<void> {
   }
   saveThreadWorkspace(backup.images as ThreadWorkspace);
   saveAudioThreads(backup.speech as AudioThreadWorkspace);
+  if (videos) saveVideoThreads(videos);
   localStorage.setItem("fern-studio-settings:v3", JSON.stringify(backup.settings));
   for (const key of preferenceKeys) {
     const value = backup.preferences[key];

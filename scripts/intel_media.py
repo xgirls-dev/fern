@@ -50,6 +50,8 @@ VIDEO_ID = "wan22-turbo"
 VIDEO_IDS = ("wan22-turbo", "ltx23-distilled")
 Z_IMAGE_ID = "z-image-turbo"
 SANA_RUNTIME_RESERVE_BYTES = 4 * 1024**3
+SAMPLING_STEP = re.compile(r"(?:\|\s*|\bstep\s+)(\d+)\s*/\s*(\d+)(?=\s)", re.IGNORECASE)
+BACKEND_DEADLOCK = re.compile(r"^\[E\].*backend cleanup failed:.*resource deadlock would occur", re.IGNORECASE)
 
 
 def uses_intel_media(model):
@@ -75,6 +77,17 @@ def stop_process(process):
             process.wait(timeout=3)
 
 
+class IntelRuntimeExit(RuntimeError):
+    def __init__(self, code, output):
+        self.output = output
+        lines = output.strip().splitlines()
+        errors = [line for line in lines if line.startswith(("[E]", SANA_EVENT, "ERROR:"))]
+        self.cleanup_only = bool(errors) and all(BACKEND_DEADLOCK.match(line) for line in errors)
+        actionable = [line for line in errors if not BACKEND_DEADLOCK.match(line)]
+        detail = (actionable or errors or lines or [""])[-1][-480:]
+        super().__init__(f"Intel GPU runtime exited with code {code}. {detail}".strip())
+
+
 def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=None):
     check_cancel(event)
     with log_path.open("wb") as output:
@@ -94,11 +107,11 @@ def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=
         finally:
             stop_process(process)
     check_cancel(event)
+    if update:
+        update(log_path)
     result = log_path.read_text(encoding="utf-8", errors="replace")
     if process.returncode:
-        errors = [line for line in result.splitlines() if line.startswith(("[E]", SANA_EVENT, "ERROR:"))]
-        detail = (errors[-1] if errors else result.strip().splitlines()[-1] if result.strip() else "")[-480:]
-        raise RuntimeError(f"Intel GPU runtime exited with code {process.returncode}. {detail}".strip())
+        raise IntelRuntimeExit(process.returncode, result)
     return result
 
 
@@ -615,27 +628,32 @@ class IntelMedia:
                     stop_tail = threading.Event()
                     expected_steps = int(request.get("steps") or 0)
                     log_file = self.server_log
+                    pos = log_offset
+                    last_step = 0
+                    carry = ""
+
+                    def read_server_steps() -> None:
+                        nonlocal pos, last_step, carry
+                        if log_file is None:
+                            return
+                        try:
+                            with log_file.open("rb") as stream:
+                                stream.seek(pos)
+                                chunk = stream.read().decode("utf-8", errors="replace")
+                                pos = stream.tell()
+                        except OSError:
+                            return
+                        window = carry + chunk
+                        carry = window[-256:]
+                        for match in SAMPLING_STEP.finditer(window):
+                            cur, tot = map(int, match.groups())
+                            if (expected_steps <= 0 or tot == expected_steps) and last_step < cur <= tot:
+                                last_step = cur
+                                log(f"Step {cur}/{tot}")
 
                     def tail_server_steps() -> None:
-                        pos = log_offset
-                        last_step = 0
-                        step_re = re.compile(r"(?:\||\bstep\s+)(\d+)\s*/\s*(\d+)", re.IGNORECASE)
                         while not stop_tail.is_set() and not event.is_set():
-                            try:
-                                if log_file is not None and log_file.exists():
-                                    size = log_file.stat().st_size
-                                    if size > pos:
-                                        with log_file.open("rb") as stream:
-                                            stream.seek(pos)
-                                            chunk = stream.read(size - pos).decode("utf-8", errors="replace")
-                                        pos = size
-                                        for match in step_re.finditer(chunk):
-                                            cur, tot = int(match.group(1)), int(match.group(2))
-                                            if tot > 0 and (expected_steps <= 0 or tot == expected_steps) and cur > last_step and cur <= tot:
-                                                last_step = cur
-                                                log(f"Step {cur}/{tot}")
-                            except OSError:
-                                pass
+                            read_server_steps()
                             stop_tail.wait(0.15)
 
                     tail_thread = threading.Thread(target=tail_server_steps, daemon=True)
@@ -647,6 +665,8 @@ class IntelMedia:
                     finally:
                         stop_tail.set()
                         tail_thread.join(timeout=1.0)
+                    if not event.is_set() and not tail_thread.is_alive():
+                        read_server_steps()
                     if not self._residency_verified and self.server_log and self.server_log.exists():
                         verify_vulkan_residency(self.server_log.read_text(encoding="utf-8", errors="replace"))
                         self._residency_verified = True
@@ -702,7 +722,6 @@ class IntelMedia:
         step = 0
         steps = int(request.get("steps") or spec["defaultSteps"])
         guidance = str(spec.get("defaultGuidance", 1))
-        sampling_progress = re.compile(rf"\|\s+(\d+)/{steps}\s+-")
 
         last_offset = 0
         tail_carry = ""
@@ -748,7 +767,10 @@ class IntelMedia:
                     sample = window.rpartition("] sample ")[2]
                 elif "sampling started" in window:
                     sample = window.rpartition("sampling started")[2]
-                completed = max((int(value) for value in sampling_progress.findall(sample)), default=0)
+                completed = max(
+                    (int(value) for value, total in SAMPLING_STEP.findall(sample) if int(total) == steps),
+                    default=0,
+                )
                 if next_phase >= 2 and completed < steps and seen_sampling_done:
                     completed = steps
                 if step < completed <= steps:
@@ -769,7 +791,16 @@ class IntelMedia:
             "-W", str(width), "-H", str(height), "--video-frames", str(frames),
             "--fps", str(spec["fps"]), "-p", request["prompt"], "-o", str(output),
         ]
-        details = run_process(cmd, event, stage / "runtime.log", cwd=self.runtime, timeout=None, update=progress)
+        try:
+            details = run_process(cmd, event, stage / "runtime.log", cwd=self.runtime, timeout=None, update=progress)
+        except IntelRuntimeExit as error:
+            # The CLI emits this only after its WebM writer reports success.
+            completed_message = f"[I] save result video to '{output}'"
+            saved = any(line.rsplit(" --- ", 1)[0] == completed_message for line in error.output.splitlines())
+            if not error.cleanup_only or not saved or not output.is_file():
+                raise
+            details = error.output
+            log("Video saved before Intel GPU cleanup failed.")
         if not spec.get("preset", {}).get("offload_to_cpu"):
             verify_vulkan_residency(details)
         if not output.is_file():

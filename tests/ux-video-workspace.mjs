@@ -23,7 +23,7 @@ const clip = {
 };
 const idle = { id: null, status: "idle", phase: null, output: null, error: null };
 let job = idle;
-let clips = [];
+let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip." }];
 let installed = false;
 let generated;
 let generationCount = 0;
@@ -65,7 +65,7 @@ await page.route("**/fixture/backend-retry", (route) => {
 await page.route("**/api/video/generate", (route) => {
   generated = route.request().postDataJSON();
   const id = ["1760000000000-aabb1232", "1760000000000-aabb1233", clip.id][generationCount++];
-  job = { ...idle, id, status: "running", phase: "Generating frames on Intel GPU…",
+  job = { ...idle, id, threadId: generated.threadId, status: "running", phase: "Generating frames on Intel GPU…",
     logs: ["Preparing video…", "Loading Wan 2.2 on Intel GPU…", "Generating frames on Intel GPU…"] };
   return route.fulfill({ status: 202, json: { job } });
 });
@@ -92,18 +92,24 @@ try {
       return "export.webm";
     };
   });
-  const openVideo = async () => {
+  const newVideo = async () => {
     await page.locator(".sidebar-new-menu > button").click();
     await page.getByRole("menuitem", { name: "Video", exact: true }).click();
   };
-  await openVideo();
-  const heading = page.getByRole("heading", { name: "Video", exact: true });
+  const videoThread = (title) => page.getByRole("button", { name: `Video thread: ${title}`, exact: true });
+  await newVideo();
+  const heading = page.locator("#video-heading");
   await heading.waitFor();
+  await expect(heading).toHaveText("New video");
   assert(await heading.evaluate((element) => element === document.activeElement));
+  await videoThread("Previous clips").click();
+  await expect(page.locator(".video-clip-prompt")).toHaveText("An older clip.");
+  await videoThread("New video").click();
+  await expect(page.getByText("Generated clips appear here.")).toBeVisible();
   await page.getByRole("button", { name: "Open video models" }).click();
   await page.getByRole("heading", { name: "Video models" }).waitFor();
   installed = true;
-  await openVideo();
+  await videoThread("New video").click();
   const begin = page.getByRole("button", { name: "Generate video" });
   const actions = page.locator(".video-actions");
   const terminal = page.getByRole("region", { name: "Activity terminal" });
@@ -118,18 +124,30 @@ try {
   assert.equal(generated.prompt, clip.prompt);
   assert.equal(generated.seed, 42);
   assert(generated.referenceImage.startsWith("data:image/png;base64,"));
+  assert.match(generated.threadId, /^video-[a-f0-9-]{36}$/);
+  clip.threadId = generated.threadId;
+  const foxThread = videoThread(clip.prompt);
+  await expect(foxThread.locator(".thread-running-spinner")).toHaveCSS("width", "10px");
+  await newVideo();
+  const motion = page.getByRole("textbox", { name: "Motion prompt" });
+  await expect(motion).toHaveValue("");
+  await expect(page.getByText("Generated clips appear here.")).toBeVisible();
+  await motion.fill("A gentle breeze.");
+  await expect(page.getByRole("button", { name: "Replace first frame" })).toHaveCount(0);
+  await expect(begin).toBeDisabled();
+  await page.getByRole("button", { name: "View running video thread" }).click();
+  await expect(motion).toHaveValue(clip.prompt);
   await toggleActivity.click();
   await expect(scrollback).toContainText("Loading Wan 2.2 on Intel GPU…");
   await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   job = { ...job, phase: "Decoding the clip…", logs: [...job.logs, "Decoding the clip…"] };
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toContain("Decoding the clip…");
-  await openVideo();
+  await foxThread.click();
   await expect(scrollback).toContainText("Decoding the clip…");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(actions.getByText("Generation stopped.")).toBeVisible();
   await expect(scrollback).toContainText("Generation stopped.");
   const restart = page.getByRole("button", { name: "Restart local service", exact: true });
-  const motion = page.getByRole("textbox", { name: "Motion prompt" });
   const reportServiceExit = () => page.evaluate((message) => {
     window.dispatchEvent(new CustomEvent("fern-fixture-backend-error", { detail: { message, stage: "running" } }));
   }, outageMessage);
@@ -182,6 +200,19 @@ try {
     page.getByRole("button", { name: "Save WebM" }).click(),
   ]);
   assert.equal(exported, clip.name);
+  await videoThread("A gentle breeze.").click();
+  await expect(motion).toHaveValue("A gentle breeze.");
+  await expect(page.getByRole("button", { name: "Save WebM" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Actions for video thread A gentle breeze." }).click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await page.getByRole("textbox", { name: "Video thread name" }).fill("Wind study");
+  await page.getByRole("textbox", { name: "Video thread name" }).press("Enter");
+  await expect(heading).toHaveText("Wind study");
+  await page.getByRole("button", { name: "Actions for video thread Wind study" }).click();
+  await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Delete thread", exact: true }).click();
+  await expect(videoThread("Wind study")).toHaveCount(0);
+  await foxThread.click();
   const form = await page.locator(".video-form").boundingBox();
   const preview = await page.locator(".video-preview").boundingBox();
   assert(form.width >= 280 && preview.width >= 320 && preview.x > form.x + form.width);
@@ -205,6 +236,7 @@ try {
     .toBeLessThanOrEqual(0);
   await page.reload();
   await page.getByRole("button", { name: "Save WebM" }).waitFor();
+  await expect(heading).toHaveText(clip.prompt);
   await expect(scrollback).toContainText("Generation stopped.");
   await expect(scrollback).toContainText("Decoding the clip…");
   await expect(scrollback.locator(".activity-terminal-job")).toHaveCount(3);
@@ -226,7 +258,7 @@ try {
   await page.getByRole("button", { name: "Clear Local Data", exact: true }).click();
   await page.getByRole("group", { name: "Delete local data?" }).getByRole("button", { name: "Delete local data", exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem("fern-video-activity"))).toBeNull();
-  await openVideo();
+  await newVideo();
   await expect(toggleActivity).toHaveAttribute("aria-expanded", "false");
   await toggleActivity.click();
   await expect(scrollback).toContainText("No generation activity yet.");

@@ -100,14 +100,18 @@ class GGUFCompletionTests(unittest.TestCase):
             self.assertEqual(startup.timings(), {"engineInitializationMs": 890, "memoryFitMs": 990, "weightLoadMs": 1000})
             with path.open("ab") as output:
                 output.write(b"0.03.500.000 I cmn  common_init_: warming up the model with an empty run\n"
+                             b"0.04.000.000 I load_tensors: offloaded 25/25 layers to GPU\n"
+                             b"0.04.100.000 I load_tensors: offloaded 26/25 layers to GPU\n"
                              b"0.05.700.000 I srv  server_run_i: model loaded\n")
             startup.read(notify=False)
             self.assertEqual(on_phase.call_count, 2)
+            self.assertEqual(startup.model_placement, {"gpuLayers": 25, "totalLayers": 25})
             self.assertEqual(startup.timings(), {"engineInitializationMs": 890, "memoryFitMs": 990, "weightLoadMs": 1000,
                                                "contextSetupMs": 300, "postContextSetupMs": 2200})
 
     def test_image_context_names_match_the_encoded_model_request(self) -> None:
         server = GGUFServer.__new__(GGUFServer)
+        server.model_placement = {"gpuLayers": 25, "totalLayers": 25}
         server.context_size, server.device, server.backend = 4096, "GPU", "vulkan"
         server.history, server.load_options = {}, {}
         server._prompt_tokens = Mock(return_value=16)
@@ -132,6 +136,7 @@ class GGUFCompletionTests(unittest.TestCase):
         self.assertEqual([index for index, turn in enumerate(wire) if isinstance(turn["content"], list)], [2, 4])
         self.assertEqual(report["context"]["imageNames"], ["recent.png", "selected.png"])
         self.assertEqual(report["context"]["images"], 2)
+        self.assertEqual(report["modelPlacement"], {"gpuLayers": 25, "totalLayers": 25})
         self.assertIn(document["text"], wire[-1]["content"][1]["text"])
         source, = report["documentSources"]
         self.assertEqual(source["excerpt"], document["text"])
@@ -175,6 +180,7 @@ class GGUFCompletionTests(unittest.TestCase):
 
     def test_stream_result_retains_the_reported_finish_reason(self) -> None:
         server = GGUFServer.__new__(GGUFServer)
+        server.model_placement = None
         server.context_size = 4096
         server.load_options = {}
         server.device = "CPU"
@@ -205,6 +211,7 @@ class GGUFCompletionTests(unittest.TestCase):
 
     def test_stream_reports_engine_timings_without_counting_the_role_header_as_output(self) -> None:
         server = GGUFServer.__new__(GGUFServer)
+        server.model_placement = {"gpuLayers": 0, "totalLayers": 25}
         server.context_size, server.backend, server.device = 4096, "cpu", "CPU"
         server.history, server.load_options = {}, {}
         server._prompt_tokens = Mock(return_value=16)
@@ -744,6 +751,7 @@ class VulkanRuntimeTests(unittest.TestCase):
         server.backend, server.device, server.context_size = "vulkan", "GPU", 4096
         server.history, server.load_options = {}, {}
         server._prompt_tokens = Mock()
+        server.model_placement = None
         server._completion = Mock()
         request = {"messages": [{"role": "user", "content": "Hello."}],
                    "temperature": 0, "topP": 1, "seed": 0}
@@ -815,6 +823,30 @@ class VulkanRuntimeTests(unittest.TestCase):
                 self.assertEqual((executable.parent / "libggml-vulkan.so").read_bytes(), b"backend")
 
     @unittest.skipIf(os.name == "nt", "requires Unix executable permissions")
+    def test_intel_mac_uses_an_explicit_local_server_for_cpu_and_metal(self) -> None:
+        variable = "FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server = root / "intel-server"
+            server.write_bytes(b"fixture")
+            with (
+                patch("gguf_runtime.sys.platform", "darwin"),
+                patch("gguf_runtime.platform.machine", return_value="x86_64"),
+                patch.dict(os.environ, {variable: str(server)}),
+                patch("gguf_runtime.download_file") as fetch,
+            ):
+                self.assertFalse(runtime_supported())
+                server.chmod(0o700)
+                self.assertTrue(runtime_supported())
+                self.assertEqual(ensure_runtime(root, "metal", Mock()), server)
+                self.assertEqual(ensure_runtime(root, "cpu", Mock()), server)
+                with self.assertRaisesRegex(ValueError, "Choose Metal or CPU"):
+                    ensure_runtime(root, "vulkan", Mock())
+                fetch.assert_not_called()
+                with patch.dict(os.environ, {variable: server.name}):
+                    self.assertFalse(runtime_supported())
+
+    @unittest.skipIf(os.name == "nt", "requires Unix executable permissions")
     def test_mac_uses_one_verified_arm64_archive_for_metal_and_cpu(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -833,6 +865,7 @@ class VulkanRuntimeTests(unittest.TestCase):
             with (
                 patch("gguf_runtime.sys.platform", "darwin"),
                 patch("gguf_runtime.platform.machine", return_value="arm64") as machine,
+                patch.dict(os.environ, {"FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER": ""}),
                 patch("gguf_runtime.download_file", side_effect=download) as fetch,
             ):
                 executable = ensure_runtime(root, "metal", Mock())

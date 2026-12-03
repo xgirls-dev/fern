@@ -457,6 +457,7 @@ export async function deleteThreadAssets(
 
 export interface VideoClip {
   id: string;
+  threadId?: string | null;
   name: string;
   url: string;
   posterUrl: string;
@@ -478,6 +479,7 @@ export interface VideoClip {
 
 export interface VideoJob {
   id: string | null;
+  threadId?: string | null;
   status: "idle" | "running" | "stopping" | "complete" | "cancelled" | "failed";
   phase: string | null;
   logs?: string[];

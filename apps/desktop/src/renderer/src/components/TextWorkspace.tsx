@@ -550,7 +550,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const catalogNotice = reconnecting || modelNotice?.tone === "error" ? null : catalogError;
   const undoBlocked = responseHere;
   const startingLabel = replyPaused ? "Still starting the response…" : "Starting response…";
-  const reportingModelSetup = /^(Preparing Apple GPU|Checking model memory|Loading model weights|Preparing model context|Warming up model)…$/.test(phase);
+  const reportingModelSetup = /^(Preparing (?:Apple|Metal) GPU|Checking model memory|Loading model weights|Preparing model context|Warming up model)…$/.test(phase);
   const statusLabel = serviceUnavailable && responseHere ? "Response interrupted."
     : reconnecting ? stopping ? "Reconnecting to stop…" : "Reconnecting to the text runtime…"
     : stopping ? "Stopping…"

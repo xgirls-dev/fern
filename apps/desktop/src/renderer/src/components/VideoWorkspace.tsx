@@ -59,7 +59,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   onRestartBackend?: () => Promise<void>;
   activity: ReactNode;
 }) {
-  const { clips, model, models, modelId, setSelectedModelId, job, running, available, recovering, pending, interrupted, error, connectionError, reference, frames } = video;
+  const { activeClips: clips, activeJob: job, activeRunning: running, activeThread, model, models, modelId,
+    setSelectedModelId, available, recovering, pending, interrupted, error, connectionError, reference, frames, jobThreadId } = video;
   const format = model?.videoFormat;
   const requiresReference = format?.requiresReferenceImage !== false;
   const modelLabel = model?.label ?? (modelId === "ltx23-distilled" ? "LTX-2.3 Distilled · Light" : "Wan 2.2 Turbo");
@@ -77,10 +78,10 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const [heightDraft, setHeightDraft] = useState(() => String(video.height));
   useEffect(() => {
     setWidthDraft(String(video.width));
-  }, [video.width]);
+  }, [activeThread.id, video.width]);
   useEffect(() => {
     setHeightDraft(String(video.height));
-  }, [video.height]);
+  }, [activeThread.id, video.height]);
 
   async function installDefaultVideoModel() {
     if (installingModel) return;
@@ -105,7 +106,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const allClips = job?.output && !clips?.some((clip) => clip.id === job.output?.id)
     ? [job.output, ...(clips ?? [])] : clips ?? [];
   const clip = allClips.find((item) => item.id === selected) ?? allClips[0];
-  const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere && !pending;
+  const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
+    && !pending && !video.loadingReference;
   const serviceStatus = backendConnecting ? "Connecting to the local service…" : recovering ? "Checking for your last clip…" : null;
   useEffect(() => heading.current?.focus(), []);
 
@@ -114,7 +116,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
     setLoadingImage(true);
     video.setError("");
     try {
-      video.setReference({ dataUrl: await readReference(file), label: file.name });
+      video.setReference({ dataUrl: await readReference(file), label: file.name }, activeThread.id, video.referenceVersion);
     } catch (cause) {
       video.setError(cause instanceof Error ? cause.message : "The image could not be read.");
     } finally {
@@ -159,7 +161,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   return <section className="shell-page video-workspace" hidden={!active} aria-labelledby="video-heading" style={ratioStyle}>
     <header className="workspace-header video-workspace-header">
       <div className="workspace-heading">
-        <h2 id="video-heading" ref={heading} tabIndex={-1}>Video</h2>
+        <h2 id="video-heading" ref={heading} tabIndex={-1} title={activeThread.title}>{activeThread.title}</h2>
         <span className="workspace-heading-divider" aria-hidden="true">/</span>
         <span>{model?.label ?? "Local video"}</span>
       </div>
@@ -440,7 +442,11 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             <p>Video generation requires a GPU. Select GPU in Preferences.</p>
             <Button onClick={openCompute}>Open compute settings</Button>
           </div> : null}
-          {available && busyElsewhere && !running ? <p className="video-status">Finish or stop the active job to generate a video.</p> : null}
+          {available && busyElsewhere && !running ? (
+            video.running && jobThreadId && video.threads.some(({ id }) => id === jobThreadId)
+              ? <Button variant="ghost" onClick={() => video.selectThread(jobThreadId)}>View running video thread</Button>
+              : <p className="video-status">Finish or stop the active job to generate a video.</p>
+          ) : null}
           {!backendFailure && !serviceStatus && (error || connectionError || job?.error)
             ? <ErrorMessage>{error || connectionError || job?.error}</ErrorMessage> : null}
           <div className="video-actions">

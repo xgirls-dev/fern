@@ -18,6 +18,11 @@ export interface GgufLoadOptions {
 
 export type TextDevice = "AUTO" | "GPU" | "CPU";
 export type TextMode = "instant" | "reasoning";
+
+export function metalChatDeviceLabel(architecture?: string): string {
+  return architecture === "x64" ? "Metal GPU" : "Apple GPU";
+}
+
 export interface TextSamplingOverrides {
   topK?: number;
   minP?: number;

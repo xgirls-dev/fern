@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
+import { chooseSelectOption } from "../../../tests/select-option.mjs";
 
 // Observe the actual renderer stream and frame callbacks without replacing replies.
 export function observeChatReply(send, { measureStop = false } = {}) {
@@ -155,6 +156,108 @@ export async function verifyPromptDetails(reply, timing) {
   await reply.page().getByRole("menuitem", { name: "Response details", exact: true }).click();
   await expect(reply.getByRole("region", { name: "Response details" })).toContainText(expected);
   return expected;
+}
+
+export async function chatApi(page, base, route, body) {
+  const response = await page.evaluate(async ({ url, body }) => {
+    const response = await fetch(url, body === undefined ? {} : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  }, { url: base + route, body });
+  assert(response.status >= 200 && response.status < 300, `${route} returned HTTP ${response.status}`);
+  return response.data;
+}
+
+export async function measureCachedConversation(page, readJob, { modelId, backend, device, supportsReasoning, onTurn }) {
+  await page.getByRole("button", { name: "Chat settings", exact: true }).click();
+  await page.getByRole("spinbutton", { name: /^Context length/ }).fill("1536");
+  await page.getByRole("spinbutton", { name: /^Maximum output/ }).fill("24");
+  await page.getByLabel("Temperature value", { exact: true }).fill("0");
+  await page.getByRole("button", { name: "Close chat settings", exact: true }).click();
+  if (supportsReasoning) await chooseSelectOption(page.getByLabel("Response mode", { exact: true }), "Instant");
+
+  const pad = "The community center has a lobby with a welcome board, assorted brochures, and spare folding chairs. ";
+  const turns = [
+    {
+      name: "long-prompt",
+      prompt: pad.repeat(24) + "The workshop starts at 9:30 in Studio B. Later sessions are in Studio A. "
+        + "Which room is the workshop in? Answer with only the room name.",
+      answer: /^\s*(?:\*\*)?Studio B\.?(?:\*\*)?\.?\s*$/i,
+    },
+    {
+      name: "cached-follow-up",
+      prompt: "Which room is used for the later sessions? Answer with only the room name.",
+      answer: /^\s*(?:\*\*)?Studio A\.?(?:\*\*)?\.?\s*$/i,
+    },
+  ];
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  const send = page.getByRole("button", { name: "Send message", exact: true });
+  const replyFor = (requestId) => page.locator(`[data-chat-message=${JSON.stringify("response-" + requestId)}]`);
+  const report = [];
+  for (const { name, prompt, answer } of turns) {
+    await composer.fill(prompt);
+    const timing = await observeChatReply(send);
+    let renderer;
+    try {
+      const request = page.waitForRequest((entry) => entry.method() === "POST" &&
+        new URL(entry.url()).pathname === "/api/text/generate");
+      await send.click();
+      const { requestId } = (await request).postDataJSON();
+      let job;
+      await expect.poll(async () => {
+        job = await readJob();
+        return job.id === requestId && ["complete", "stopped", "failed"].includes(job.status);
+      }, { timeout }).toBe(true);
+      assert.equal(job.status, "complete", `${name} failed: ${job.error ?? job.status}`);
+      const result = job.result;
+      renderer = await readReplyTiming(timing);
+      const runtime = result?.runtimeTiming;
+      const placement = result?.modelPlacement;
+      const receipt = { name, requestId, threadId: job.threadId, modelId: job.modelId,
+        backend: result?.backend, device: result?.device, answer: result?.text,
+        inputTokens: result?.inputTokens, outputTokens: result?.outputTokens, placement, runtime, renderer };
+      report.push(receipt);
+      await onTurn?.(report);
+      assert.equal(job.modelId, modelId);
+      assert.equal(result.backend, backend, `${name} used an unexpected backend.`);
+      assert.equal(result.device, device);
+      assert.match(result.text, answer, `${name} returned an incorrect or malformed answer.`);
+      assert(result.outputTokens > 0 && result.inputTokens > 0, "The runtime should report token counts.");
+      for (const metric of ["firstOutputChunkMs", "prefillMs", "decodeMs"]) {
+        assert(Number.isFinite(runtime?.[metric]) && runtime[metric] >= 0, `${name} should time ${metric}.`);
+      }
+      if (device === "GPU" || placement) {
+        assert(Number.isSafeInteger(placement?.totalLayers) && placement.totalLayers > 0 &&
+          Number.isSafeInteger(placement.gpuLayers) && placement.gpuLayers >= 0 &&
+          placement.gpuLayers <= placement.totalLayers, "The engine should report valid layer placement.");
+        assert.equal(placement.gpuLayers > 0, device === "GPU", "Layer placement must match the requested device.");
+      }
+      if (name === "long-prompt") {
+        assert(Number.isSafeInteger(runtime.evaluatedPromptTokens) && runtime.evaluatedPromptTokens > 256,
+          "Evaluate a prompt that crosses a 256-token boundary.");
+        for (const metric of ["runtimeSetupMs", "modelReadyMs", "serverReadyMs"]) {
+          assert(Number.isFinite(runtime[metric]) && runtime[metric] >= 0, `The cold reply should time ${metric}.`);
+        }
+      } else {
+        assert.equal(job.threadId, report[0].threadId);
+        assert.deepEqual(placement, report[0].placement);
+        assert(Number.isSafeInteger(runtime.cachedPromptTokens) && runtime.cachedPromptTokens > 256,
+          "The follow-up should reuse a prefix longer than 256 tokens.");
+        assert(!Object.hasOwn(runtime, "modelReadyMs"), "The follow-up should reuse the loaded model.");
+      }
+      await expect(replyFor(requestId).locator(".text-message-content")).toHaveText(answer);
+    } finally {
+      if (!renderer) await timing.dispose().catch(() => {});
+    }
+  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  for (const [index, receipt] of report.entries()) {
+    await expect(replyFor(receipt.requestId).locator(".text-message-content")).toHaveText(turns[index].answer);
+  }
+  return report;
 }
 
 export async function measureWarmStop(page, readJob, modelId) {
