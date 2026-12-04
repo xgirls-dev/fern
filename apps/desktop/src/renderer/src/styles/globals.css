@@ -3904,6 +3904,7 @@ textarea:focus {
 .tts-submit--setup { align-items: flex-end; }
 .tts-submit--setup .speech-model-requirements { flex: 1 1 220px; }
 .tts-submit .ui-button { margin-left: auto; }
+.tts-submit .tts-replace-reference { margin-left: 0; }
 .tts-submit > span { flex: 1 1 160px; color: var(--muted-2); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .tts-result-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 7%, var(--card)); color: var(--foreground); font-size: 11px; }
 .tts-result-note button { border: 0; background: none; color: var(--accent); cursor: pointer; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }

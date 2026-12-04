@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { _electron as electron, expect } from "@playwright/test";
 import { chooseSelectOption } from "../../../tests/select-option.mjs";
-import { chooseMessageAction, savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
+import { chooseMessageAction, savedTextWorkspace, silentWav } from "../../../tests/ui-fixture.mjs";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-backup-test-"));
@@ -25,6 +25,9 @@ const archivedReply = "earlier image was charcoal";
 const chatId = "text-thread-portable";
 const imageId = "thread-portable-image";
 const audioId = "audio-thread-portable";
+const missingAudioId = "audio-thread-missing-reference";
+const audioReference = { name: "portable-voice.wav", type: "audio/wav", lastModified: 1,
+  dataBase64: silentWav(16_000, 1).toString("base64") };
 const videoId = "video-12345678-1234-1234-1234-123456789abc";
 const videoDraft = { id: videoId, title: "Video workshop", prompt: "Unsent video draft", seed: "12",
   selectedModelId: "wan22-turbo", selectedFrames: 65, stepOverride: "7", qualityPreset: "balanced", enableAudio: true,
@@ -178,7 +181,7 @@ try {
   } else {
     await savedTextWorkspace(page, chat);
   }
-  await page.evaluate(async ({ imageId, audioId, reference, imageReferences, videoDraft }) => {
+  await page.evaluate(async ({ imageId, audioId, missingAudioId, audioReference, reference, imageReferences, videoDraft }) => {
     localStorage.setItem("fern-last-workspace:v1", "text");
     localStorage.setItem("fern-sidebar-collapsed", "false");
     localStorage.setItem("fern-studio-settings:v3", JSON.stringify({ theme: "dark", model: "4b" }));
@@ -189,7 +192,9 @@ try {
     }] }));
     localStorage.setItem("fern-qwen3-tts-threads:v1", JSON.stringify({ activeId: audioId, threads: [{
       id: audioId, title: "Speech workshop", text: "Unsent speech draft", outputs: [], updatedAt: 30,
-    }] }));
+      ...(audioReference && { model: "base-0.6b", referenceFileName: audioReference.name }),
+    }, ...(audioReference ? [{ id: missingAudioId, title: "Voice to repair", text: "Keep this draft too.", updatedAt: 29,
+      model: "base-0.6b", referenceFileName: "original-voice.wav", outputs: [] }] : [])] }));
     if (videoDraft) {
       localStorage.setItem("fern-video-threads:v1", JSON.stringify({ activeId: videoDraft.id, threads: [videoDraft] }));
     }
@@ -206,7 +211,22 @@ try {
         transaction.onabort = () => { db.close(); reject(transaction.error); };
       };
     });
-  }, { imageId, audioId, reference, imageReferences, videoDraft: testUpgrade ? null : videoDraft });
+    if (audioReference) await new Promise((resolve, reject) => {
+      const request = indexedDB.open("fern-tts-references:v1", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("clips");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const tx = db.transaction("clips", "readwrite");
+        const { name, type, lastModified, dataBase64 } = audioReference;
+        const blob = new Blob([Uint8Array.from(atob(dataBase64), (character) => character.charCodeAt(0))], { type });
+        tx.objectStore("clips").put({ name, type, lastModified, blob }, audioId);
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    });
+  }, { imageId, audioId, missingAudioId, audioReference: testUpgrade ? null : audioReference,
+    reference, imageReferences, videoDraft: testUpgrade ? null : videoDraft });
 
   await page.reload();
   if (usesLegacyStorage) {
@@ -255,6 +275,8 @@ try {
   if (!testUpgrade) {
     assert.deepEqual(snapshot.videos, { activeId: videoId, threads: [videoDraft] });
     assert.deepEqual(snapshot.imageReferences[videoId], [reference]);
+    assert.deepEqual(snapshot.ttsReferences, { [audioId]: audioReference });
+    assert.equal(snapshot.speech.threads[1].referenceFileName, "original-voice.wav");
   }
   assert.equal(snapshot.settings.theme, "dark");
   assert.equal(snapshot.preferences["fern-sidebar-collapsed"], "false");
@@ -336,6 +358,11 @@ try {
     await expect(page.getByRole("textbox", { name: "Image prompt" })).toHaveValue("Unsent image draft");
     await expect(page.locator(".composer-reference").nth(1)).toContainText("Missing source.png");
     await expect(page.getByRole("button", { name: "Replace reference 2" })).toBeVisible();
+    await page.getByRole("button", { name: "Speech thread: Speech workshop", exact: true }).click();
+    await expect.poll(() => page.getByLabel("Reference clip preview").evaluate((audio) => audio.duration)).toBe(1);
+    await page.getByRole("button", { name: "Speech thread: Voice to repair", exact: true }).click();
+    await expect(page.getByText("original-voice.wav · unavailable", { exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Text to speak" })).toHaveValue("Keep this draft too.");
     const thread = page.getByRole("button", { name: "Video thread: Video workshop", exact: true });
     await thread.click();
     await expect(page.getByRole("textbox", { name: "Motion prompt" })).toHaveValue(videoDraft.prompt);

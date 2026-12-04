@@ -1,5 +1,6 @@
 const DB_NAME = "fern-tts-references:v1";
 const STORE_NAME = "clips";
+let referenceWrites: Promise<void> = Promise.resolve();
 
 interface StoredClip {
   name: string;
@@ -40,7 +41,7 @@ function openDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (db: IDBDatabase | null) => {
-      if (settled) return;
+      if (settled) { db?.close(); return; }
       settled = true;
       resolve(db);
     };
@@ -69,6 +70,7 @@ function openDb(): Promise<IDBDatabase | null> {
 }
 
 export async function readTtsReference(threadId: string): Promise<File | null> {
+  await referenceWrites.catch(() => undefined);
   const db = await openDb();
   if (!db) return null;
   return new Promise((resolve) => {
@@ -77,7 +79,7 @@ export async function readTtsReference(threadId: string): Promise<File | null> {
       const req = tx.objectStore(STORE_NAME).get(threadId);
       req.onsuccess = () => {
         const stored = req.result as StoredClip | undefined;
-        if (!stored?.blob || typeof stored.name !== "string") {
+        if (!(stored?.blob instanceof Blob) || typeof stored.name !== "string") {
           resolve(null);
           return;
         }
@@ -90,7 +92,7 @@ export async function readTtsReference(threadId: string): Promise<File | null> {
       };
       req.onerror = () => resolve(null);
       tx.oncomplete = () => db.close();
-      tx.onabort = () => db.close();
+      tx.onabort = () => { db.close(); resolve(null); };
     } catch {
       db.close();
       resolve(null);
@@ -98,41 +100,67 @@ export async function readTtsReference(threadId: string): Promise<File | null> {
   });
 }
 
-export async function writeTtsReference(threadId: string, file: File | null): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  return new Promise((resolve) => {
+function editReferenceStorage(edit: (store: IDBObjectStore) => void): Promise<void> {
+  const write = referenceWrites.catch(() => undefined).then(async () => {
+    const db = await openDb();
+    if (!db) throw new Error("Fern could not open its saved voice clips.");
     try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      if (file) {
-        const entry: StoredClip = {
-          name: file.name,
-          type: file.type || "audio/wav",
-          lastModified: file.lastModified || Date.now(),
-          blob: file,
-        };
-        store.put(entry, threadId);
-      } else {
-        store.delete(threadId);
-      }
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
-    } catch {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error("Fern could not save the reference clip."));
+        try {
+          edit(tx.objectStore(STORE_NAME));
+        } catch (error) {
+          tx.abort();
+          reject(error);
+        }
+      });
+    } finally {
       db.close();
-      resolve();
     }
   });
+  referenceWrites = write;
+  return write;
+}
+
+export function writeTtsReference(threadId: string, file: File | null): Promise<void> {
+  return editReferenceStorage((store) => {
+    if (file) {
+      const entry: StoredClip = { name: file.name, type: file.type || "audio/wav", lastModified: file.lastModified, blob: file };
+      store.put(entry, threadId);
+    } else store.delete(threadId);
+  });
+}
+
+export async function validateTtsReference(file: File): Promise<void> {
+  if (!file.size) throw new Error("This clip is empty. Choose a WAV or FLAC with recorded speech.");
+  if (!/\.(wav|flac)$/i.test(file.name)) throw new Error("Choose a WAV or FLAC audio file.");
+  if (file.size > 12_000_000) throw new Error("Reference audio must be smaller than 12 MB.");
+
+  const preview = new Audio();
+  const url = URL.createObjectURL(file);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const finish = (message?: string) => {
+        clearTimeout(timeout);
+        preview.onloadeddata = null;
+        preview.onerror = null;
+        if (message) reject(new Error(message));
+        else resolve();
+      };
+      const timeout = setTimeout(() => finish("Fern could not load this clip. Choose another WAV or FLAC."), 8_000);
+      preview.preload = "auto";
+      preview.onloadeddata = () => finish(Number.isFinite(preview.duration) && preview.duration > 0
+        ? undefined : "This clip contains no playable audio. Choose another recording.");
+      preview.onerror = () => finish("This clip could not be decoded. Choose a playable WAV or FLAC.");
+      preview.src = url;
+    });
+  } finally {
+    preview.removeAttribute("src");
+    preview.load();
+    URL.revokeObjectURL(url);
+  }
 }
 
 export async function readAllTtsReferences(
@@ -157,70 +185,23 @@ export async function readAllTtsReferences(
   return results;
 }
 
-export async function writeAllTtsReferences(
+export function writeAllTtsReferences(
   entries: ReadonlyMap<string, SerializedTtsReference>,
 ): Promise<void> {
-  await clearTtsReferences();
-  if (entries.size === 0) return;
-  const db = await openDb();
-  if (!db) return;
-  await new Promise<void>((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      const store = tx.objectStore(STORE_NAME);
-      for (const [threadId, item] of entries) {
-        const bytes = base64ToBytes(item.dataBase64);
-        const entry: StoredClip = {
-          name: item.name,
-          type: item.type || "audio/wav",
-          lastModified: item.lastModified || Date.now(),
-          blob: new Blob([bytes], { type: item.type || "audio/wav" }),
-        };
-        store.put(entry, threadId);
-      }
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
+  return editReferenceStorage((store) => {
+    store.clear();
+    for (const [threadId, item] of entries) {
+      const entry: StoredClip = {
+        name: item.name,
+        type: item.type || "audio/wav",
+        lastModified: item.lastModified,
+        blob: new Blob([base64ToBytes(item.dataBase64)], { type: item.type || "audio/wav" }),
       };
-      tx.onerror = () => {
-        console.warn("Could not restore TTS reference clips:", tx.error);
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
-    } catch (error) {
-      console.warn("Could not write TTS reference clips:", error);
-      db.close();
-      resolve();
+      store.put(entry, threadId);
     }
   });
 }
 
-export async function clearTtsReferences(): Promise<void> {
-  const db = await openDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).clear();
-      tx.oncomplete = () => {
-        db.close();
-        resolve();
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve();
-      };
-      tx.onabort = () => {
-        db.close();
-        resolve();
-      };
-    } catch {
-      db.close();
-      resolve();
-    }
-  });
+export function clearTtsReferences(): Promise<void> {
+  return editReferenceStorage((store) => { store.clear(); });
 }

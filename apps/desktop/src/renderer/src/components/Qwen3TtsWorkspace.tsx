@@ -64,7 +64,8 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
   const scriptCountId = useId();
   const setupFocusThread = useRef<string | undefined>(undefined);
   const script = useRef<HTMLTextAreaElement>(null);
-  const [pickerError, setPickerError] = useState<string | null>(null);
+  const referencePicker = useRef<HTMLInputElement>(null);
+  const referenceErrorId = useId();
   const model = models.find((item) => item.id === activeThread.model) ?? models[0];
   const selectedModel = status.models.find((item) => item.id === model.id);
   const modelReady = selectedModel?.ready ?? selectedModel?.installed ?? false;
@@ -81,13 +82,14 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     : modelReady ? "Ready"
     : setupUnavailable ? "Setup unavailable" : "Setup needed";
   const [revealTake, setRevealTake] = useState<{ name: string; token: number } | null>(null);
-  const referenceFile = studio.referenceFiles[activeThread.id];
+  const { referenceFile, missingReferenceName, referenceSaving } = studio;
   const [referencePreview, setReferencePreview] = useState<{ file: File; url: string }>();
   const [referenceMetadata, setReferenceMetadata] = useState<{ url: string; error: string | null }>();
   const referenceUrl = referencePreview?.file === referenceFile ? referencePreview?.url : undefined;
   const metadata = referenceMetadata?.url === referenceUrl ? referenceMetadata : undefined;
   const referenceReady = metadata?.error === null;
-  const fileError = pickerError ?? metadata?.error;
+  const needsReferenceRepair = model.mode === "clone" && !!(missingReferenceName || metadata?.error);
+  const fileError = studio.referenceError ?? metadata?.error ?? (missingReferenceName ? "The saved clip could not be opened." : null);
   const [dismissedCompletion, setDismissedCompletion] = useState<string | null>(null);
   const [retryingStatus, setRetryingStatus] = useState(false);
   useEffect(() => {
@@ -99,9 +101,22 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     setReferencePreview({ file: referenceFile, url });
     return () => URL.revokeObjectURL(url);
   }, [referenceFile]);
-  const canGenerate = studio.statusLoaded && !studio.statusError && modelReady && !busy && !working && !!activeThread.text.trim() && (model.mode !== "clone" || (!!referenceFile && referenceReady)) && (model.mode !== "design" || !!activeThread.designInstruction.trim());
-
-  useEffect(() => { setPickerError(null); }, [activeThread.id]);
+  const canGenerate = studio.statusLoaded && !studio.statusError && modelReady && !busy && !working && !!activeThread.text.trim() &&
+    (model.mode !== "clone" || (!!referenceFile && referenceReady && !referenceSaving)) &&
+    (model.mode !== "design" || !!activeThread.designInstruction.trim());
+  const submitHint = stopping ? "Stopping the current audio job"
+    : working ? workingHere ? "This take is in progress" : "Another audio thread is busy"
+    : studio.statusError ? "Audio service unavailable · retry above"
+    : !studio.statusLoaded ? "Checking audio models…"
+    : setupUnavailable ? setupUnavailable
+    : !modelReady ? "Set up this model to continue"
+    : !activeThread.text.trim() ? "Add a script to continue"
+    : model.mode === "clone" && referenceSaving ? "Checking and saving the reference clip…"
+    : model.mode === "clone" && studio.referenceLoading ? "Restoring reference clip…"
+    : model.mode === "clone" && !referenceFile ? "Add a reference clip to continue"
+    : model.mode === "clone" && !referenceReady ? "Checking the reference clip…"
+    : model.mode === "design" && !activeThread.designInstruction.trim() ? "Describe the voice to continue"
+    : `${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"} + Enter to generate`;
   useEffect(() => {
     if (busy || !setupFocusThread.current) return;
     const finishedHere = status.operation === "setup" && status.status === "complete" &&
@@ -116,22 +131,6 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     const next = options.find((item) => status.models.some((available) => available.id === item.id && available.installed)) ?? options[0];
     updateThread(activeThread.id, { model: next.id });
   };
-  const chooseReference = (file: File) => {
-    if (!file.size) {
-      setPickerError("This clip is empty. Choose a WAV or FLAC with recorded speech.");
-      return;
-    }
-    if (!/\.(wav|flac)$/i.test(file.name)) {
-      setPickerError("Choose a WAV or FLAC audio file.");
-      return;
-    }
-    if (file.size > 12_000_000) {
-      setPickerError("Reference audio must be smaller than 12 MB.");
-      return;
-    }
-    setPickerError(null);
-    studio.setReferenceFile(activeThread.id, file);
-  };
   const focusScript = () => window.setTimeout(() => document.getElementById("tts-script")?.focus(), 0);
   const viewTake = (name: string) => {
     setRevealTake((previous) => ({ name, token: (previous?.token ?? 0) + 1 }));
@@ -144,6 +143,8 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
   const showCompletion = completion && dismissedCompletion !== completion.jobId
     && activeThread.outputs.some((output) => output.name === completion.name);
   const reuseSetup = (output: AudioOutput) => {
+    const cloneSetup = output.model?.startsWith("base-");
+    if (cloneSetup && referenceSaving) return "Wait for the reference clip to finish saving, then load this take’s setup.";
     const patch: Partial<typeof activeThread> = { text: output.prompt };
     if (output.model) patch.model = output.model;
     if (output.language) patch.language = output.language;
@@ -152,12 +153,13 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     if (output.designInstruction !== undefined) patch.designInstruction = output.designInstruction;
     if (output.referenceText !== undefined) patch.referenceText = output.referenceText;
     if (output.device) patch.device = output.device === "CPU" ? "AUTO" : output.device;
+    const keepReference = referenceReady && referenceFile?.name === output.referenceFileName;
+    if (cloneSetup && !keepReference) patch.referenceFileName = output.referenceFileName ?? null;
     updateThread(activeThread.id, patch);
     focusScript();
-    if (output.model?.startsWith("base-")) {
-      if (referenceFile && referenceFile.name === output.referenceFileName) return "Script and settings loaded. The matching reference clip is still selected.";
-      studio.setReferenceFile(activeThread.id, null);
-      setPickerError(null);
+    if (cloneSetup) {
+      if (keepReference) return "Script and settings loaded. The matching reference clip is still selected.";
+      void studio.setReferenceFile(activeThread.id, null, output.referenceFileName);
       return "Script and settings loaded. Choose the reference voice clip again.";
     }
     return output.model ? "Script and voice settings loaded into the composer." : "Script and available settings loaded into the composer.";
@@ -311,19 +313,20 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
             <div className="tts-reference">
               <label className="tts-reference-picker" htmlFor="tts-reference-file">
                 <Upload size={16} aria-hidden="true" />
-                <span>{referenceFile ? "Replace reference clip" : "Choose a reference clip"}</span>
+                <span>{referenceFile || missingReferenceName ? "Replace reference clip" : "Choose a reference clip"}</span>
               </label>
-              <input key={activeThread.id} id="tts-reference-file" type="file" accept=".wav,.flac,audio/wav,audio/flac" onChange={(event) => {
+              <input key={activeThread.id} ref={referencePicker} id="tts-reference-file" type="file" accept=".wav,.flac,audio/wav,audio/flac"
+                disabled={referenceSaving} aria-describedby={fileError ? referenceErrorId : undefined} onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
-                if (file) chooseReference(file);
+                if (file) void studio.setReferenceFile(activeThread.id, file);
                 event.currentTarget.value = "";
               }} />
-              {referenceFile ? <div className="tts-reference-selected">
-                <span>{referenceFile.name} · {(referenceFile.size / 1_000_000).toFixed(1)} MB</span>
-                <IconButton aria-label="Remove reference clip" onClick={() => {
-                  setPickerError(null);
-                  studio.setReferenceFile(activeThread.id, null);
-                }}><X size={16} aria-hidden="true" /></IconButton>
+              {referenceFile || missingReferenceName ? <div className="tts-reference-selected">
+                <span title={referenceFile?.name ?? missingReferenceName ?? undefined}>{referenceFile
+                  ? `${referenceFile.name} · ${(referenceFile.size / 1_000_000).toFixed(1)} MB`
+                  : `${missingReferenceName} · unavailable`}</span>
+                <IconButton disabled={referenceSaving} aria-label="Remove reference clip"
+                  onClick={() => void studio.setReferenceFile(activeThread.id, null)}><X size={16} aria-hidden="true" /></IconButton>
               </div> : null}
               {referenceUrl ? <audio key={referenceUrl} className="tts-reference-preview" controls preload="metadata" src={referenceUrl}
                 aria-label="Reference clip preview" onLoadedMetadata={(event) => {
@@ -332,7 +335,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
                   setReferenceMetadata({ url: referenceUrl, error: valid ? null : "This clip contains no playable audio. Choose another recording." });
                 }} onError={() => setReferenceMetadata({ url: referenceUrl, error: "This clip could not be decoded. Choose a playable WAV or FLAC." })} /> : null}
               <small>WAV or FLAC, under 12 MB. Saved locally with this speech thread across restarts.</small>
-              {fileError ? <small className="tts-error" role="alert">{fileError}</small> : null}
+              {fileError ? <small id={referenceErrorId} className="tts-error" role="alert">{fileError}</small> : null}
             </div>
             <label className="tts-field">Words spoken in the clip <span className="tts-optional">Optional</span>
               <Textarea value={activeThread.referenceText} maxLength={5000} rows={2} placeholder="Transcribe the reference clip for closer cloning" onChange={(event) => updateThread(activeThread.id, { referenceText: event.target.value })} />
@@ -357,7 +360,10 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
             <Button variant="primary" className="tts-generate-button" disabled={busy} aria-describedby={setupRequirementsId}
               onClick={() => { setupFocusThread.current = activeThread.id; void studio.setupModel(model.id); }}>Set up model</Button>
           </div> : <div className="tts-submit">
-            <span>{stopping ? "Stopping the current audio job" : working ? workingHere ? "This take is in progress" : "Another audio thread is busy" : studio.statusError ? "Audio service unavailable · retry above" : !studio.statusLoaded ? "Checking audio models…" : setupUnavailable ? setupUnavailable : !modelReady ? "Set up this model to continue" : !activeThread.text.trim() ? "Add a script to continue" : model.mode === "clone" && studio.referenceLoading ? "Restoring reference clip…" : model.mode === "clone" && !referenceFile ? "Add a reference clip to continue" : model.mode === "clone" && metadata?.error ? "Replace the reference clip to continue" : model.mode === "clone" && !referenceReady ? "Checking the reference clip…" : model.mode === "design" && !activeThread.designInstruction.trim() ? "Describe the voice to continue" : `${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"} + Enter to generate`}</span>
+            {needsReferenceRepair && modelReady && !working && !studio.statusError && !referenceSaving ? (
+              <Button variant="secondary" className="tts-replace-reference" aria-label="Replace unavailable reference clip"
+                onClick={() => referencePicker.current?.click()}>Replace reference clip</Button>
+            ) : <span>{submitHint}</span>}
             <Button variant="primary" className="tts-generate-button" disabled={!canGenerate} onClick={() => void studio.generate()}>{workingHere && status.operation === "generate" ? "Generating…" : "Generate speech"}</Button>
           </div>}
         </div>

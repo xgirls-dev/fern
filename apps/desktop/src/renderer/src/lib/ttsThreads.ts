@@ -42,13 +42,14 @@ export interface AudioThread {
   instruction: string;
   designInstruction: string;
   referenceText: string;
+  referenceFileName?: string | null;
   outputs: AudioOutput[];
 }
 
 export function hasAudioThreadWork(thread: Pick<AudioThread,
-  "renamed" | "title" | "text" | "outputs" | "instruction" | "designInstruction" | "referenceText">) {
+  "renamed" | "title" | "text" | "outputs" | "instruction" | "designInstruction" | "referenceText" | "referenceFileName">) {
   return Boolean(thread.renamed || thread.title !== "New audio thread" || thread.text.trim()
-    || thread.outputs.length || thread.instruction || thread.designInstruction || thread.referenceText);
+    || thread.outputs.length || thread.instruction || thread.designInstruction || thread.referenceText || thread.referenceFileName);
 }
 
 export interface AudioThreadWorkspace {
@@ -84,6 +85,7 @@ export function loadAudioThreads(): AudioThreadWorkspace {
         .map((thread) => ({
           ...createAudioThread(),
           ...thread,
+          referenceFileName: thread.referenceFileName === null ? null : typeof thread.referenceFileName === "string" ? thread.referenceFileName || undefined : undefined,
           model: ["custom-0.6b", "custom-1.7b", "base-0.6b", "base-1.7b", "voice-design-1.7b"].includes(thread.model) ? thread.model : "custom-0.6b",
           device: (migrateCpuDefault && thread.device === "CPU" ? "AUTO" : ["AUTO", "CPU", "GPU"].includes(thread.device) ? thread.device : "AUTO") as AudioThread["device"],
           outputs: thread.outputs.filter((output) => output && typeof output.name === "string" && typeof output.url === "string" && typeof output.prompt === "string" && typeof output.createdAt === "number"),
