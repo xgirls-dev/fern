@@ -114,18 +114,26 @@ class CrossPlatformReleaseAuditTests(unittest.TestCase):
 
         workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
         jobs = workflow.get("jobs", {})
-        for expected in (
-            "windows-installer",
-            "omarchy-package",
-            "linux-appimage-package",
-            "macos-arm64-package",
-            "publish-omarchy",
-            "publish-linux-appimage",
-            "publish-macos",
-            "publish-tested-release",
-        ):
-            self.assertIn(expected, jobs, f"release.yml missing job {expected!r}")
-        mac_env = jobs["macos-arm64-package"]["steps"][5].get("env", {})
+        packages = {
+            "windows-installer": "fern-windows",
+            "omarchy-package": "fern-omarchy",
+            "linux-appimage-package": "fern-linux-appimage",
+            "macos-arm64-package": "fern-macos-arm64",
+        }
+        for job_name, artifact_name in packages.items():
+            with self.subTest(job=job_name):
+                self.assertIn(job_name, jobs)
+                job = jobs[job_name]
+                checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+                upload = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
+                self.assertEqual(checkout["with"]["ref"], "${{ needs.prepare.outputs.source }}")
+                self.assertEqual(upload["with"]["name"], artifact_name)
+        publisher = jobs["publish-packages"]
+        self.assertEqual(set(publisher["needs"]), {"prepare", *packages})
+        self.assertIn("needs.prepare.outputs.mode != 'verify'", publisher["if"])
+        self.assertEqual(jobs["publish-tested-release"]["concurrency"]["group"], publisher["concurrency"]["group"])
+        mac_build = next(step for step in jobs["macos-arm64-package"]["steps"] if step.get("run") == "npm run package:macos")
+        mac_env = mac_build.get("env", {})
         self.assertEqual(mac_env.get("FERN_MAC_PRECOMPILE_GGUF"), True)
 
 
