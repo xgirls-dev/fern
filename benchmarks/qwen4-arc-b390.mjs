@@ -47,6 +47,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 const threadId = `text-thread-qwen4-benchmark-${randomUUID()}`;
 const report = { backend, modelRepo: model.repo, modelRevision: model.revision, contextTokens: 4096, samples: [] };
 if (openvino) report.contextPolicy = "Fern request context. The OpenVINO scheduler batches up to 4096 tokens.";
+const saveReport = () => writeFile(artifact, JSON.stringify(report, null, 2) + "\n");
 
 async function sha256(file) {
   const digest = createHash("sha256");
@@ -89,7 +90,12 @@ try {
     return result;
   }, { base, route, body });
   const hardware = await api("hardware?refresh=1&openvino=0");
-  report.system = { gpu: hardware.primaryGpu?.name, ramBytes: hardware.memory?.totalBytes };
+  report.system = {
+    gpu: hardware.primaryGpu?.name, driverVersion: hardware.primaryGpu?.driverVersion,
+    intelAdapters: hardware.gpus?.filter(adapter => adapter.vendor === "intel").map(adapter => adapter.name),
+    ramBytes: hardware.memory?.totalBytes,
+  };
+  assert(/\bb390\b/i.test(report.system.gpu ?? ""), "The Arc B390 benchmark requires an Arc B390 as the primary GPU.");
   const before = await api("text/status");
   const entry = before.recommendedModels.find(model => model.id === modelId);
   assert(entry && !entry.installed && entry.bytes === model.files.reduce((total, file) => total + file.size, 0));
@@ -106,6 +112,7 @@ try {
   report.downloadBytes = entry.bytes;
   report.setupSeconds = (performance.now() - installStart) / 1000;
   report.setupTimings = installation.modelInstall.timings;
+  await saveReport();
 
   async function run(name, content, verify, image) {
     const begin = performance.now();
@@ -125,7 +132,14 @@ try {
     const resident = job.residentModel;
     assert.equal(resident.backend, backend);
     assert.equal(resident.device, "GPU");
-    if (!openvino) assert.deepEqual(resident.modelPlacement, { gpuLayers: 41, totalLayers: 41 });
+    if (openvino) {
+      const target = resident.openvinoTarget;
+      assert(target?.name && target.runtimeVersion, "The OpenVINO worker did not identify its GPU target and runtime build.");
+      if (report.openvinoTarget) assert.deepEqual(target, report.openvinoTarget);
+      report.openvinoTarget = target;
+    } else {
+      assert.deepEqual(resident.modelPlacement, { gpuLayers: 41, totalLayers: 41 });
+    }
     const timing = job.result.runtimeTiming;
     const sample = {
       name, seconds: (performance.now() - begin) / 1000,
@@ -134,7 +148,7 @@ try {
       ...(resident.projectorDevice && { projectorDevice: resident.projectorDevice }),
     };
     report.samples.push(sample);
-    await writeFile(artifact, JSON.stringify(report, null, 2) + "\n");
+    await saveReport();
     console.log(JSON.stringify(sample));
     return sample;
   }
@@ -163,7 +177,12 @@ try {
     await run(`vision ${color}`, "What color is the circle? Give only one color.", answer => new RegExp(`\\b${color}\\b`, "i").test(answer), image);
   }
   report.complete = true;
-  await writeFile(artifact, JSON.stringify(report, null, 2) + "\n");
+  await saveReport();
+} catch (error) {
+  report.complete = false;
+  report.error = error.message;
+  await saveReport();
+  throw error;
 } finally {
   await app?.close();
 }

@@ -85,6 +85,9 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
                              "includedImage": selected, "imageThreadId": source_thread})
             mixed = generate(messages)
             assert mixed["status"] == "complete" and mixed["result"]["outputTokens"] > 0, mixed
+            target = mixed["residentModel"]["openvinoTarget"]
+            assert mixed["residentModel"]["device"] == "CPU" and target.get("name"), mixed
+            assert target["runtimeVersion"].startswith("2027.0.0"), target
             assert mixed["result"]["context"] == {
                 "images": 4, "imageNames": [*good[1:], selected],
                 "omittedImages": 1, "unavailableImages": 2, "reusedImageName": selected,

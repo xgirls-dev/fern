@@ -300,8 +300,11 @@ os._exit(0)
         pipeline.generate.side_effect = generate
         module = SimpleNamespace(VLMPipeline=load, ChatHistory=history, SchedulerConfig=SimpleNamespace,
                                  StreamingStatus=SimpleNamespace(RUNNING="running"))
+        core = Mock()
+        core.get_property.return_value = "Intel Arc B390"
+        runtime = SimpleNamespace(Tensor=lambda pixels: pixels, Core=lambda: core, get_version=lambda: "2027.0.0-test")
         with (
-            patch.dict(sys.modules, {"openvino_genai": module, "openvino": SimpleNamespace(Tensor=lambda pixels: pixels)}),
+            patch.dict(sys.modules, {"openvino_genai": module, "openvino": runtime}),
             patch("qwen4_openvino.ensure_runtime", return_value=self.root),
             patch("text_generation_worker.resolve_text_device", return_value="GPU"),
             patch("text_generation_worker.sys.path", list(sys.path)),
@@ -311,6 +314,9 @@ os._exit(0)
             self.assertEqual(run_text_worker(str(self.folder), "GPU", "--qwen4-openvino"), 0)
         load.assert_called_once()
         self.assertEqual(load.call_args.args, (str(self.folder.resolve()), "GPU"))
+        core.get_property.assert_called_once_with("GPU", "FULL_DEVICE_NAME")
+        emit.assert_any_call({"type": "residency", "model": {"backend": "openvino", "device": "GPU",
+                             "openvinoTarget": {"name": "Intel Arc B390", "runtimeVersion": "2027.0.0-test"}}})
         self.assertEqual(pipeline.finish_chat.call_count, 2)
         a, b = pipeline.generate.call_args_list
         self.assertEqual(a.args[0].turns, [

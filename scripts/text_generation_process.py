@@ -189,6 +189,7 @@ class TextGenerationProcess:
         model, _ = live
         return {key: model[key] for key in (
             "modelId", "backend", "device", "gguf", "modelPlacement", "projectorDevice", "runtimeContext",
+            "openvinoTarget",
         ) if key in model}
 
     def residency_revision(self) -> int:

@@ -445,7 +445,17 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                     pipeline = genai.LLMPipeline(str(folder), device)
                     tokenizer = pipeline.get_tokenizer()
                 runtime_timing["modelReadyMs"] = (time.perf_counter() - load_started) * 1000
-                emit({"type": "residency", "model": {"backend": "openvino", "device": device}})
+                resident = {"backend": "openvino", "device": device}
+                if vlm:
+                    import openvino as ov
+
+                    target = {"runtimeVersion": ov.get_version()}
+                    try:
+                        target["name"] = str(ov.Core().get_property(device, "FULL_DEVICE_NAME"))
+                    except RuntimeError:
+                        pass  # A plugin can load the model without exposing its device name.
+                    resident["openvinoTarget"] = target
+                emit({"type": "residency", "model": resident})
 
             if load_only:
                 emit({"type": "result", "backend": "openvino", "device": device, "runtimeTiming": runtime_timing})
