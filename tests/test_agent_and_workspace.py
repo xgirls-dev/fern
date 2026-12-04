@@ -372,7 +372,7 @@ for line in sys.stdin:
                 models_dir=p,
                 video_jobs=None,
                 intel_media=None,
-                video_id="wan",
+                model_manager=None,
             )
             self.assertTrue(handled)
             self.assertEqual(responses[0], (200, {"ok": True, "service": "fern"}))
@@ -387,7 +387,7 @@ for line in sys.stdin:
                 models_dir=p,
                 video_jobs=None,
                 intel_media=None,
-                video_id="wan",
+                model_manager=None,
             )
             self.assertTrue(handled_bad)
             self.assertEqual(errors, [404])

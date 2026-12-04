@@ -25,7 +25,7 @@ def handle_media_get(
     models_dir: Path,
     video_jobs: Any,
     intel_media: Any,
-    video_id: str,
+    model_manager: Any,
 ) -> bool:
     path = parsed.path
 
@@ -35,10 +35,11 @@ def handle_media_get(
 
     if path == "/api/video/status":
         from intel_media import VIDEO_IDS
-        models = [
-            {**intel_media.status(mid, "AUTO"), "id": mid}
-            for mid in VIDEO_IDS
-        ]
+        models = []
+        for model_id in VIDEO_IDS:
+            status = intel_media.status(model_id, "AUTO")
+            models.append({**status, "id": model_id,
+                           "download": model_manager.download_status(model_id, is_installed=status["installed"])})
         primary = next((m for m in models if m.get("runtimeReady")), models[0])
         handler.send_json(200, {
             "job": video_jobs.snapshot(),

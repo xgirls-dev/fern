@@ -203,6 +203,7 @@ export function App() {
   const [chatFindRequest, setChatFindRequest] = useState<{ threadId: string; query: string } | null>(null);
   const clearChatFindRequest = useCallback(() => setChatFindRequest(null), []);
   const [computeFocusRequest, setComputeFocusRequest] = useState(0);
+  const [computeReturnSection, setComputeReturnSection] = useState<"text" | "video">("text");
   useEffect(() => { saveLastWorkspace(activeSection); }, [activeSection]);
   useEffect(() => scheduleIdleRouteWarmup(), []);
   const textRef = useRef(text);
@@ -383,7 +384,8 @@ export function App() {
   }, [failedLoadModelId, loadModelId, loadThreadId, openChatModelLoader, text.threads]);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
-  const openComputePreferences = () => {
+  const openComputePreferences = (returnSection: "text" | "video" = "text") => {
+    setComputeReturnSection(returnSection);
     setComputeFocusRequest((value) => value + 1);
     openSettings("general");
   };
@@ -1074,7 +1076,12 @@ export function App() {
                       <PreferencesView
                         active={tabActive}
                         computeFocusRequest={computeFocusRequest}
-                        onReturnToChat={computeFocusRequest ? () => { setComputeFocusRequest(0); resumeChat(); } : undefined}
+                        onReturnFromCompute={computeFocusRequest ? () => {
+                          setComputeFocusRequest(0);
+                          if (computeReturnSection === "video") setActiveSection("video");
+                          else resumeChat();
+                        } : undefined}
+                        returnFromComputeLabel={computeReturnSection === "video" ? "Return to video" : "Return to chat"}
                         theme={studio.settings.theme}
                         uiFont={uiFont.font}
                         onUiFontChange={uiFont.updateFont}
@@ -1173,7 +1180,7 @@ export function App() {
               <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening video workspace…</div></section>}>
                 <VideoWorkspace active video={video} device={compute.device} busyElsewhere={studio.running || studio.submitting || audioBusy || text.busy || (video.running && !video.activeRunning)}
                   backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
-                  openModels={openVideoModels} openCompute={openComputePreferences}
+                  openModels={openVideoModels} openCompute={() => openComputePreferences("video")}
                   activity={<ActivityTerminal jobs={videoActivity} running={video.available && video.running} scrollbackLabel="Video activity scrollback" />} />
               </Suspense>
             </ErrorBoundary>

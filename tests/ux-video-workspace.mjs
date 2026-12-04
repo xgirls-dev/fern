@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
+import { chooseSelectOption } from "./select-option.mjs";
 
 const { page, errors, dir, close } = await fixture();
 const frame = Buffer.from(
@@ -25,6 +26,8 @@ const idle = { id: null, status: "idle", phase: null, output: null, error: null 
 let job = idle;
 let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip." }];
 let installed = true;
+let downloading = false;
+const installs = [];
 let driverUnavailable = true;
 let firstFrameOptional = false;
 const driverReason = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry.";
@@ -59,9 +62,16 @@ await page.route("**/api/video/status*", (route) => {
       model: { installed, runtimeReady: installed && !driverUnavailable, platformSupported: true,
         runtimeNote: driverUnavailable ? driverReason : "Install Wan 2.2 Turbo in Models before generating.",
         setupUnavailableReason: driverUnavailable ? driverReason : null,
+        download: { bytes: 8_098_443_968, minimumFreeBytes: 10_245_927_616, downloadIncludes: ["UMT5 text encoder", "VAE"],
+          state: installed ? "installed" : downloading ? "downloading" : "not-installed", downloaded: downloading ? 809_844_396 : 0 },
         ...(firstFrameOptional ? { videoFormat: { width: 544, height: 704, fps: 16, frameOptions: [21],
           defaultFrames: 21, requiresReferenceImage: false } } : {}) } },
   });
+});
+await page.route("**/api/models/install", (route) => {
+  installs.push(route.request().postDataJSON().model);
+  downloading = true;
+  return route.fulfill({ status: 202, json: {} });
 });
 await page.route("**/fixture/backend-retry", (route) => {
   restartCount++;
@@ -119,10 +129,34 @@ try {
   await expect(page.getByRole("button", { name: "Generate video" })).toBeDisabled();
   driverUnavailable = false;
   installed = false;
+  const setupDraft = "Preserve the original video draft.";
+  await page.getByRole("textbox", { name: "Motion prompt" }).fill(setupDraft);
+  await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-rail").getByRole("button", { name: "General", exact: true }).click();
+  const device = page.getByLabel("Generation device", { exact: true });
+  await chooseSelectOption(device, "CPU");
+  const expandSidebar = page.getByRole("button", { name: "Expand sidebar", exact: true });
+  if (await expandSidebar.isVisible()) await expandSidebar.click();
+  await videoThread(setupDraft).click();
+  await expect(heading).toHaveText(setupDraft);
+  await expect(page.getByText("Video generation requires a GPU. Select GPU in Preferences.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Download Wan/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Open compute settings" }).click();
+  await expect(device).toBeFocused();
+  await chooseSelectOption(device, "Available GPU");
+  await page.getByRole("button", { name: "Return to video", exact: true }).click();
+  await expect(heading).toHaveText(setupDraft);
+  await expect(page.getByRole("textbox", { name: "Motion prompt" })).toHaveValue(setupDraft);
+  const download = page.getByRole("button", { name: "Download Wan 2.2 Turbo", exact: true });
+  await expect(download).toHaveAccessibleDescription(/Download\s+8\.10 GB\s+Device\s+Intel GPU · Vulkan\s+Free space\s+At least 10\.25 GB.*Includes\s+UMT5 text encoder, VAE/);
+  await download.click();
+  await expect(page.getByRole("progressbar", { name: "Wan 2.2 Turbo download" })).toBeVisible();
+  assert.deepEqual(installs, ["wan22-turbo"]);
+  await expect(download).toHaveCount(0);
   await page.getByRole("button", { name: "Open video models" }).click();
   await page.getByRole("heading", { name: "Video models" }).waitFor();
   installed = true;
-  await videoThread("New video").click();
+  await videoThread(setupDraft).click();
   const begin = page.getByRole("button", { name: "Generate video" });
   const actions = page.locator(".video-actions");
   const terminal = page.getByRole("region", { name: "Activity terminal" });

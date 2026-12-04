@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { FilmSlateIcon as Clapperboard } from "@phosphor-icons/react/dist/csr/FilmSlate";
 import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
@@ -13,7 +13,7 @@ import { alignVideoDimension, dimensionsForAspect, MAX_VIDEO_STEPS, MIN_VIDEO_ST
 import { isComposingKey } from "../lib/keyboard";
 import { ClipThumbnail, ClipVideo } from "./ClipVideo";
 import { GenerationTimer } from "./GenerationTimer";
-import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, Select } from "./ui/controls";
+import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, ProgressBar, Select } from "./ui/controls";
 import {
   ComposerClearButton,
   ComposerEditor,
@@ -67,6 +67,12 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const requiresReference = format?.requiresReferenceImage !== false;
   const referenceLabel = reference?.label ?? activeThread.referenceLabel;
   const modelLabel = model?.label ?? (modelId === "ltx23-distilled" ? "LTX-2.3 Distilled · Light" : "Wan 2.2 Turbo");
+  const download = model?.download;
+  const downloadInProgress = !!download && ["downloading", "verifying", "preparing"].includes(download.state);
+  const needsGpu = device === "CPU" && model?.platformSupported && !model.setupUnavailableReason;
+  const canDownload = !needsGpu && !model?.installed && model?.platformSupported && !model.setupUnavailableReason &&
+    download?.state !== "repair-needed" && download?.state !== "removing";
+  const downloadDetailsId = useId();
   const [selected, setSelected] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
@@ -87,8 +93,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
     setHeightDraft(String(video.height));
   }, [activeThread.id, video.height]);
 
-  async function installDefaultVideoModel() {
-    if (installingModel) return;
+  async function installVideoModel() {
+    if (!canDownload || installingModel || downloadInProgress || busyElsewhere) return;
     setInstallingModel(true);
     video.setError("");
     try {
@@ -445,21 +451,35 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
               : (backendFailure.stage === "running" ? "Restart local service" : "Retry starting Fern")}</Button>}
           </div> : serviceStatus ? <p role="status" className="video-status">{connectionError || serviceStatus}</p>
             : !model && !connectionError ? <p role="status" className="video-status">Checking local video model…</p> : null}
-          {available && model && !model.runtimeReady ? <div className="video-setup">
-            <p>{model.runtimeNote}</p>
+          {available && needsGpu ? <div className="video-setup">
+            <p>Video generation requires a GPU. Select GPU in Preferences.</p>
+            <Button onClick={openCompute}>Open compute settings</Button>
+          </div> : available && model && !model.runtimeReady ? <div className="video-setup">
+            {!downloadInProgress && <p>{model.runtimeNote}</p>}
+            {canDownload && download && <dl className="model-download-requirements" id={downloadDetailsId}>
+              <dt>Download</dt><dd>{(download.bytes / 1e9).toFixed(2)} GB</dd>
+              <dt>Device</dt><dd>Intel GPU · Vulkan</dd>
+              <dt>Free space</dt><dd>At least {(Math.ceil(download.minimumFreeBytes / 1e7) / 100).toFixed(2)} GB for a fresh install</dd>
+              {download.downloadIncludes.length > 0 && <><dt>Includes</dt><dd>{download.downloadIncludes.join(", ")}</dd></>}
+            </dl>}
+            {downloadInProgress && download ? (
+              <div role="status">
+                <p>{download.phase || `Downloading ${modelLabel}…`}</p>
+                <ProgressBar aria-label={`${modelLabel} download`} max={download.bytes}
+                  value={download.state === "downloading" ? download.downloaded : null} />
+              </div>
+            ) : null}
+            {download?.state === "failed" && download.error ? <ErrorMessage>{download.error}</ErrorMessage> : null}
             {model.platformSupported && !model.installed && !model.setupUnavailableReason ? (
               <div className="video-setup-actions">
-                <Button variant="primary" disabled={installingModel || busyElsewhere} onClick={() => void installDefaultVideoModel()}>
+                {canDownload && !downloadInProgress ? <Button variant="primary" disabled={installingModel || busyElsewhere}
+                  aria-describedby={download ? downloadDetailsId : undefined} onClick={() => void installVideoModel()}>
                   <Download size={14} aria-hidden="true" />
-                  {installingModel ? "Starting download…" : `Download ${modelLabel}`}
-                </Button>
+                  {installingModel ? "Starting download…" : download?.state === "paused" ? "Resume download" : `Download ${modelLabel}`}
+                </Button> : null}
                 <Button variant="secondary" onClick={openModels}>Open video models</Button>
               </div>
             ) : null}
-          </div> : null}
-          {available && model?.runtimeReady && device === "CPU" ? <div className="video-setup">
-            <p>Video generation requires a GPU. Select GPU in Preferences.</p>
-            <Button onClick={openCompute}>Open compute settings</Button>
           </div> : null}
           {available && busyElsewhere && !running ? (
             video.running && jobThreadId && video.threads.some(({ id }) => id === jobThreadId)

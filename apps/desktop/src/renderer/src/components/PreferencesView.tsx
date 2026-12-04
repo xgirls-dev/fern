@@ -19,7 +19,8 @@ import { chatModelShortcut, chatUndoShortcut, shortcutLabel, shortcuts } from ".
 interface PreferencesViewProps {
   active: boolean;
   computeFocusRequest: number;
-  onReturnToChat?: () => void;
+  onReturnFromCompute?: () => void;
+  returnFromComputeLabel?: string;
   theme: "light" | "dark";
   uiFont: UiFontPreference;
   onUiFontChange: (font: UiFontPreference) => void;
@@ -68,7 +69,8 @@ function chatEngineLabel(resident: NonNullable<TextRuntimeStatus["residentModel"
 export function PreferencesView({
   active,
   computeFocusRequest,
-  onReturnToChat,
+  onReturnFromCompute,
+  returnFromComputeLabel = "Return to chat",
   theme,
   uiFont,
   onUiFontChange,
@@ -388,7 +390,7 @@ export function PreferencesView({
               onChange={onComputeDeviceChange} />
           </label>
           {computeDevice === "CPU" ? <p className="model-library-note">Image creation in chat is unavailable with CPU selected.</p> : null}
-          {onReturnToChat && <Button variant="ghost" onClick={onReturnToChat}>Return to chat</Button>}
+          {onReturnFromCompute && <Button variant="ghost" onClick={onReturnFromCompute}>{returnFromComputeLabel}</Button>}
           <section aria-labelledby="preferences-chat-runtime">
             <h4 id="preferences-chat-runtime">Chat runtime</h4>
             <div className="preferences-runtime-grid">

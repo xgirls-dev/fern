@@ -3193,7 +3193,7 @@ class Handler(BaseHTTPRequestHandler):
             models_dir=MODELS_DIR,
             video_jobs=VIDEO_JOBS,
             intel_media=INTEL_MEDIA,
-            video_id=VIDEO_ID,
+            model_manager=MODEL_MANAGER,
         ):
             return
 

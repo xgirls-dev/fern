@@ -501,6 +501,15 @@ export interface VideoModelStatus {
   runtimeNote: string;
   platformSupported: boolean;
   setupUnavailableReason?: string | null;
+  download?: {
+    bytes: number;
+    minimumFreeBytes: number;
+    downloadIncludes: string[];
+    state: string;
+    downloaded: number;
+    phase?: string | null;
+    error?: string | null;
+  };
   videoFormat?: {
     width: number;
     height: number;

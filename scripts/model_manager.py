@@ -50,36 +50,34 @@ class ModelManager:
 
     def snapshot(self):
         with self.lock:
-            result = []
-            for key, spec in MODEL_CATALOG.items():
-                is_installed = installed(self.root, key)
-                download_bytes = sum(f["size"] for f in spec["files"])
-                result.append({
-                    **{k: v for k, v in spec.items() if k != "files"},
-                    "bytes": download_bytes,
-                    "minimumFreeBytes": download_bytes + DOWNLOAD_RESERVE_BYTES,
-                    "installed": is_installed,
-                    **self.jobs.get(
-                        key,
-                        {
-                            "state": (
-                                "installed"
-                                if is_installed
-                                else (
-                                    "repair-needed"
-                                    if self.folder(key).exists()
-                                    else (
-                                        "paused"
-                                        if self.folder(key, True).exists()
-                                        else "not-installed"
-                                    )
-                                )
-                            ),
-                            "downloaded": 0,
-                        },
-                    ),
-                })
-            return result
+            return [
+                {**{k: v for k, v in spec.items() if k != "files"},
+                 **self.download_status(key, is_installed=installed(self.root, key))}
+                for key, spec in MODEL_CATALOG.items()
+            ]
+
+    def download_status(self, model, *, is_installed):
+        spec = model_spec(model)
+        download_bytes = sum(file["size"] for file in spec["files"])
+        with self.lock:
+            job = self.jobs.get(model)
+            if job is None:
+                if is_installed:
+                    state = "installed"
+                elif self.folder(model).exists():
+                    state = "repair-needed"
+                elif self.folder(model, True).exists():
+                    state = "paused"
+                else:
+                    state = "not-installed"
+                job = {"state": state, "downloaded": 0}
+            return {
+                "bytes": download_bytes,
+                "minimumFreeBytes": download_bytes + DOWNLOAD_RESERVE_BYTES,
+                "installed": is_installed,
+                "downloadIncludes": spec.get("downloadIncludes", []),
+                **job,
+            }
 
     def start(self, model):
         model_spec(model)
