@@ -18,6 +18,13 @@ class TextRuntimeMemoryError(RuntimeError):
     code = OUT_OF_MEMORY
 
 
+class ChatImageReadError(ValueError):
+    code = INVALID_CHAT_IMAGE
+
+    def __init__(self) -> None:
+        super().__init__("The image for this message could not be opened. Attach it again or remove it.")
+
+
 def has_memory_failure(detail: str) -> bool:
     return bool(_MEMORY_FAILURE.search(detail))
 

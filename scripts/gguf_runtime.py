@@ -26,9 +26,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from PIL import Image
+
+from chat_context import (
+    DEFAULT_CONTEXT_SIZE, MAX_CHAT_IMAGE_PIXELS, MAX_IMAGE_TOKENS, CompactedHistory,
+    ContextBudgetError, fit_context, recent_images,
+)
 from text_model_download import download_file
-from text_runtime_errors import TextRuntimeMemoryError, has_memory_failure
-from chat_context import DEFAULT_CONTEXT_SIZE, MAX_IMAGE_TOKENS, CompactedHistory, ContextBudgetError, fit_context, recent_images
+from text_runtime_errors import (
+    ChatImageReadError, OUT_OF_MEMORY, TextRuntimeMemoryError, has_memory_failure, text_runtime_error_code,
+)
 from chat_documents import add_document_context
 
 
@@ -173,6 +180,35 @@ def _prefill_percent(progress: dict) -> int | None:
     # Show the uncached part the engine has to compute. Group updates so the
     # composer and screen reader share a stable status while batches finish.
     return 5 * (20 * (processed - cached) // (total - cached))
+
+
+def _prepare_chat_images(
+    messages: list[dict[str, Any]], cancellation: CompletionCancellation,
+) -> tuple[list[dict[str, Any]], dict[str, bytes], list[str]]:
+    history = recent_images(messages)
+    images = {}
+    unavailable = []
+    for index, turn in enumerate(history):
+        if not (image_path := turn.get("imagePath")):
+            continue
+        cancellation.check()
+        path = Path(image_path)
+        try:
+            data = path.read_bytes()
+            with Image.open(io.BytesIO(data)) as image:
+                if image.width * image.height > MAX_CHAT_IMAGE_PIXELS:
+                    raise ValueError("Chat image exceeds the decoder's pixel limit.")
+                image.verify()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+            if text_runtime_error_code(error) == OUT_OF_MEMORY:
+                raise
+            if index == len(history) - 1:
+                raise ChatImageReadError() from error
+            unavailable.append(path.name)
+            history[index] = {key: value for key, value in turn.items() if key != "imagePath"}
+        else:
+            images[image_path] = data
+    return history, images, unavailable
 
 
 def apple_silicon() -> bool:
@@ -774,7 +810,7 @@ class GGUFServer:
         # remaining window once the prompt and any image overhead are measured.
         reserved_tokens = min(1024, context_window // 4) if unlimited_output else min(requested_tokens, context_window // 2)
         context_budget = context_window - 256
-        history = recent_images(request["messages"])
+        history, image_bytes, unavailable_images = _prepare_chat_images(request["messages"], cancellation)
         if system := (request.get("systemPrompt") or "").strip():
             history = [{"role": "system", "content": system}, *history]
         thread = request.get("threadId", "")
@@ -833,7 +869,7 @@ class GGUFServer:
             cancellation.check()
             content = message["content"]
             if image_path := message.get("imagePath"):
-                url = "data:image/png;base64," + base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
+                url = "data:image/png;base64," + base64.b64encode(image_bytes[image_path]).decode("ascii")
                 content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": content}]
             turn = {key: value for key, value in message.items() if key != "imagePath"}
             messages.append({**turn, "content": content})
@@ -923,6 +959,7 @@ class GGUFServer:
                 "size": self.context_size, "compactedMessages": memory.dropped if memory else 0,
                 "images": sum(bool(turn.get("imagePath")) for turn in history),
                 "imageNames": [Path(turn["imagePath"]).name for turn in history if turn.get("imagePath")],
+                **({"unavailableImageNames": unavailable_images} if unavailable_images else {}),
             },
             "inputTokens": usage.get("prompt_tokens", 0), "outputTokens": output_tokens,
             "finishReason": finish_reason,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -16,9 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from gguf_runtime import CompletionCancellation, GGUFServer, VulkanDriverError, _StartupLog, ensure_runtime, runtime_supported
-from text_runtime_errors import OUT_OF_MEMORY, TextRuntimeMemoryError, text_runtime_error_code
+from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, TextRuntimeMemoryError, text_runtime_error_code
 
 
 class GGUFCompletionTests(unittest.TestCase):
@@ -140,8 +143,8 @@ class GGUFCompletionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             paths = [Path(directory) / name for name in ("older.png", "recent.png", "selected.png")]
-            for path in paths:
-                path.write_bytes(path.name.encode())
+            for path, color in zip(paths, ("red", "blue", "green"), strict=True):
+                Image.new("RGB", (8, 8), color).save(path)
             history = [
                 {"role": "user", "content": "Previous image.", "imagePath": str(paths[0])},
                 {"role": "assistant", "content": "Previous reply.", "imagePath": str(paths[2])},
@@ -151,9 +154,25 @@ class GGUFCompletionTests(unittest.TestCase):
             ]
             document = {"name": "Poster notes.txt", "location": "Section 1", "text": "The print border is coral.",
                         "documentId": "doc-" + "a" * 64, "passageIndex": 0}
-            report = server.generate({"messages": history, "maxNewTokens": 16, "temperature": 0,
-                                      "topP": 1, "seed": 0, "documentPassages": [document]}, Mock())
-        wire = server._completion.call_args.args[0]["messages"]
+            payload = {"messages": history, "maxNewTokens": 16, "temperature": 0,
+                       "topP": 1, "seed": 0, "documentPassages": [document]}
+            report = server.generate(payload, Mock())
+            wire = server._completion.call_args.args[0]["messages"]
+            encoded = wire[-1]["content"][0]["image_url"]["url"].split(",", 1)[1]
+            self.assertEqual(base64.b64decode(encoded), paths[2].read_bytes())
+
+            paths[1].write_bytes(b"corrupted bytes")
+            server._completion.return_value = io.BytesIO(b"data: [DONE]\n")
+            recovered = server.generate(payload, Mock())
+            recovered_wire = server._completion.call_args.args[0]["messages"]
+            self.assertEqual(recovered_wire[2]["content"], "Recent image.")
+            self.assertEqual(recovered["context"]["imageNames"], ["selected.png"])
+            self.assertEqual(recovered["context"]["unavailableImageNames"], ["recent.png"])
+
+            paths[2].unlink()
+            with self.assertRaisesRegex(ChatImageReadError, "image for this message"):
+                server.generate(payload, Mock())
+            self.assertEqual(server._completion.call_count, 2)
         self.assertEqual([index for index, turn in enumerate(wire) if isinstance(turn["content"], list)], [2, 4])
         self.assertEqual(report["context"]["imageNames"], ["recent.png", "selected.png"])
         self.assertEqual(report["context"]["images"], 2)

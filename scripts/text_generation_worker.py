@@ -13,7 +13,8 @@ from queue import SimpleQueue
 from typing import Any
 
 from chat_documents import add_document_context
-from text_runtime_errors import INVALID_CHAT_IMAGE, OUT_OF_MEMORY, has_memory_failure, text_runtime_error_code
+from chat_context import MAX_CHAT_IMAGE_PIXELS
+from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, has_memory_failure, text_runtime_error_code
 
 
 PREFIX = "FERN_TEXT_EVENT:"
@@ -326,10 +327,6 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
             server.close()
 
 
-class ChatImageReadError(ValueError):
-    code = INVALID_CHAT_IMAGE
-
-
 def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list[Any], list[str], list[str]]:
     import numpy as np
     import openvino as ov
@@ -344,7 +341,7 @@ def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list
         path = Path(image_path)
         try:
             with Image.open(path) as image:
-                if image.width * image.height > 32 * 1024**2:
+                if image.width * image.height > MAX_CHAT_IMAGE_PIXELS:
                     raise ValueError("Chat image exceeds the decoder's pixel limit.")
                 rgb = ImageOps.exif_transpose(image).convert("RGB")
                 rgb.thumbnail((1024, 1024))
@@ -353,7 +350,7 @@ def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list
             if text_runtime_error_code(error) == OUT_OF_MEMORY:
                 raise
             if index == len(messages) - 1:
-                raise ChatImageReadError("The image for this message could not be opened. Attach it again or remove it.") from error
+                raise ChatImageReadError() from error
             unavailable.append(path.name)
             continue
         recent_images[index] = (path.name, pixels)
