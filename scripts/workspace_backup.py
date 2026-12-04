@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ MANIFEST = "manifest.json"
 WORKSPACE = "workspace.json"
 CHUNK_SIZE = 1024 * 1024
 MAX_MANIFEST_SIZE = 32 * 1024 * 1024
+MAX_MCP_CONFIG_SIZE = 4 * 1024 * 1024
 
 # Keep this list independent of the runtime, model registries, and caches.
 FILE_TYPES = {
@@ -115,6 +117,33 @@ def copy_member(source, target, expected_size):
     return digest.hexdigest()
 
 
+def portable_mcp_config(source, size):
+    if size > MAX_MCP_CONFIG_SIZE:
+        raise ValueError("The MCP server configuration is too large to include in a workspace backup.")
+    contents = BytesIO()
+    signature = copy_member(source, contents, size)
+    try:
+        data = json.loads(contents.getvalue())
+    except (ValueError, UnicodeError, RecursionError):
+        data = None
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    portable = {}
+    for name, config in servers.items() if isinstance(servers, dict) else ():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name) or not isinstance(config, dict):
+            continue
+        command = config.get("command")
+        if not isinstance(command, str) or not command.strip() or any(ch in command for ch in "\r\n\0"):
+            continue
+        args = config.get("args")
+        portable[name] = {
+            "command": command.strip(),
+            "args": [arg for arg in args if isinstance(arg, str) and "\0" not in arg] if isinstance(args, list) else [],
+            "enabled": False,
+            "requiresReview": True,
+        }
+    return json.dumps({"mcpServers": portable}, ensure_ascii=True).encode("utf-8"), len(portable), signature
+
+
 def file_signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
@@ -136,6 +165,7 @@ def create_backup(root, state, destination):
         records = []
         observed = []
         seen = set()
+        mcp_server_count = 0
         with ZipFile(staged, "w", allowZip64=True) as archive:
             for name, path in exact_files:
                 info = regular_file(path)
@@ -157,11 +187,17 @@ def create_backup(root, state, destination):
                     if (linked(opened) or not stat.S_ISREG(opened.st_mode)
                             or file_signature(info) != file_signature(opened)):
                         raise ValueError(f"Workspace file changed while backing up: {path.name}.")
-                    with archive.open(entry, "w", force_zip64=True) as target:
-                        signature = copy_member(source, target, info.st_size)
+                    size = info.st_size
+                    if name == MCP_CONFIG:
+                        payload, mcp_server_count, _ = portable_mcp_config(source, size)
+                        archive.writestr(entry, payload)
+                        size, signature = len(payload), sha256(payload).hexdigest()
+                    else:
+                        with archive.open(entry, "w", force_zip64=True) as target:
+                            signature = copy_member(source, target, size)
                     if not unchanged(opened, os.fstat(descriptor)):
                         raise ValueError(f"Workspace file changed while backing up: {path.name}.")
-                records.append({"path": name, "size": info.st_size, "sha256": signature, "mtimeNs": info.st_mtime_ns})
+                records.append({"path": name, "size": size, "sha256": signature, "mtimeNs": info.st_mtime_ns})
                 observed.append((path, info))
 
             if list(sources(root, state)) != exact_files or any(
@@ -179,7 +215,7 @@ def create_backup(root, state, destination):
         with staged.open("rb+") as file:
             os.fsync(file.fileno())
         os.replace(staged, destination)
-    return preview(manifest)
+    return preview(manifest, mcp_server_count)
 
 
 def check_entry(entry):
@@ -241,17 +277,31 @@ def read_manifest(archive):
     return manifest
 
 
-def preview(manifest):
+def preview(manifest, mcp_server_count=0):
     return {
         "createdAt": manifest["createdAt"],
         "fileCount": len(manifest["files"]) - 1,
         "size": sum(record["size"] for record in manifest["files"]),
+        "mcpServerCount": mcp_server_count,
     }
 
 
 def inspect_backup(path):
     with ZipFile(path) as archive:
-        return preview(read_manifest(archive))
+        manifest = read_manifest(archive)
+        record = next((record for record in manifest["files"] if record["path"] == MCP_CONFIG), None)
+        if record is None:
+            return preview(manifest)
+        _, count = read_mcp_backup_member(archive, record)
+        return preview(manifest, count)
+
+
+def read_mcp_backup_member(archive, record):
+    with archive.open(MCP_CONFIG) as source:
+        payload, count, signature = portable_mcp_config(source, record["size"])
+    if signature != record["sha256"]:
+        raise ValueError(f"The backup failed its integrity check for {MCP_CONFIG}.")
+    return payload, count
 
 
 def stage_backup(path, destination):
@@ -265,18 +315,24 @@ def stage_backup(path, destination):
         with TemporaryDirectory(prefix=".fern-restore-", dir=destination.parent) as temporary:
             staged = Path(temporary) / "restore"
             staged.mkdir(mode=0o700)
+            mcp_server_count = 0
             for record in manifest["files"]:
                 name = record["path"]
                 output = staged / name
                 output.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(name) as source, output.open("xb") as target:
-                    signature = copy_member(source, target, record["size"])
-                if signature != record["sha256"]:
-                    raise ValueError(f"The backup failed its integrity check for {name}.")
+                if name == MCP_CONFIG:
+                    payload, mcp_server_count = read_mcp_backup_member(archive, record)
+                    with output.open("xb") as target:
+                        target.write(payload)
+                else:
+                    with archive.open(name) as source, output.open("xb") as target:
+                        signature = copy_member(source, target, record["size"])
+                    if signature != record["sha256"]:
+                        raise ValueError(f"The backup failed its integrity check for {name}.")
                 safe_mtime = max(0, record["mtimeNs"])
                 os.utime(output, ns=(safe_mtime, safe_mtime))
             os.rename(staged, destination)
-    return preview(manifest)
+    return preview(manifest, mcp_server_count)
 
 
 def main():

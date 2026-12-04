@@ -700,6 +700,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                       <div className="dev-mcp-meta">
                         <strong>{srv.name}</strong>
                         <code>{srv.command} {srv.args.join(" ")}</code>
+                        {srv.requiresReview ? <small>Restored from a backup. Review the command before enabling.</small> : null}
                       </div>
                       <div className="dev-mcp-actions">
                         <ToggleChip
@@ -709,7 +710,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                             if (togglingMcp === srv.name) return;
                             setTogglingMcp(srv.name);
                             try {
-                              const res = await toggleMcpServer(srv.name, !srv.enabled);
+                              const res = await toggleMcpServer(srv.name, !srv.enabled, srv.requiresReview);
                               setMcpServers(Array.isArray(res?.servers) ? res.servers : []);
                             } catch (error) {
                               notify(error instanceof Error ? error.message : `Could not update MCP server "${srv.name}".`, "error");
@@ -718,11 +719,12 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
                             }
                           }}
                         >
-                          {togglingMcp === srv.name ? "Updating…" : srv.enabled ? "Enabled" : "Disabled"}
+                          {togglingMcp === srv.name ? "Updating…" : srv.requiresReview ? "Enable" : srv.enabled ? "Enabled" : "Disabled"}
                         </ToggleChip>
                         <Button
                           variant="secondary"
                           loading={probingName === srv.name}
+                          disabled={srv.requiresReview}
                           onClick={() => void handleTestMcp(srv.name)}
                         >
                           {probingName === srv.name ? "Probing…" : "Test"}

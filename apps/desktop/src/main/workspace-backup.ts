@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { app, dialog, ipcMain, type BrowserWindow } from "electron";
+import type { WorkspaceBackupPreview } from "../preload/types";
 import { getApiScriptPath, getProjectRoot, getPythonEnvironment, getPythonExecutable } from "./paths";
 import type { WorkspaceProfiles } from "./workspace-profiles";
 
@@ -20,7 +21,7 @@ async function runWorkspaceBackupTool(...args: string[]) {
       timeout: 300_000,
       maxBuffer: 16 * 1024 * 1024,
     });
-    return JSON.parse(stdout) as { createdAt: string; fileCount: number; size: number };
+    return JSON.parse(stdout) as Omit<WorkspaceBackupPreview, "name" | "token">;
   } catch (error) {
     const detail = (error as { stderr?: string }).stderr?.trim();
     throw new Error(detail || "Could not open or write the workspace backup.");

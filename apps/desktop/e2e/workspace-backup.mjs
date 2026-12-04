@@ -41,6 +41,12 @@ const assets = {
   "data/videos/1760000000000-12345678.json": Buffer.from('{"name":"clip.webm"}'),
   "data/flux2_gallery.json": Buffer.from('{"poster.png":{"threadId":"text-thread-portable"}}'),
 };
+const mcpConfig = JSON.stringify({
+  mcpServers: {
+    "portable-example": { command: "example-tool", args: ["--local"], enabled: true,
+      env: { TEST_VALUE: "synthetic-workspace-secret" } },
+  },
+});
 const errors = [];
 const profile = path.join(scratch, "profile");
 const env = { ...process.env, FERN_ROOT: root, INTEL_IRIS_ROOT: root,
@@ -144,6 +150,7 @@ try {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, content);
   }
+  if (!testUpgrade) await writeFile(path.join(root, "data", "mcp.json"), mcpConfig);
   await mkdir(path.join(root, "models"), { recursive: true });
   await writeFile(path.join(root, "models", "not-in-the-backup.gguf"), "model fixture");
   let page = await openProfile(testUpgrade);
@@ -252,6 +259,12 @@ try {
   for (const [name, content] of Object.entries(assets)) {
     assert.deepEqual(await readFile(path.join(stage, name)), content);
   }
+  if (!testUpgrade) {
+    const mcp = JSON.parse(await readFile(path.join(stage, "data", "mcp.json"), "utf8"));
+    assert.deepEqual(mcp.mcpServers["portable-example"], {
+      command: "example-tool", args: ["--local"], enabled: false, requiresReview: true,
+    });
+  }
   await assert.rejects(readFile(path.join(stage, "models", "not-in-the-backup.gguf")), { code: "ENOENT" });
   const originalDraft = "This draft was edited after saving the backup";
   await search(page, savedReply, { found: true, open: true });
@@ -276,6 +289,7 @@ try {
 
   let restore = await openRestore(page, archive);
   await expect(restore).toContainText("My workspace");
+  if (!testUpgrade) await expect(restore).toContainText("One MCP server will be restored disabled.");
   await restore.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(restore).toHaveCount(0);
   await page.getByRole("button", { name: "Restore Backup…", exact: true }).click();
@@ -328,6 +342,13 @@ try {
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Unsent chat draft");
 
   await page.locator(".studio-sidebar").getByRole("button", { name: "Settings", exact: true }).click();
+  if (!testUpgrade) {
+    await page.locator(".settings-rail").getByRole("button", { name: "Developer & MCP", exact: true }).click();
+    const imported = page.locator(".dev-mcp-row").filter({ hasText: "portable-example" });
+    await expect(imported).toContainText("Restored from a backup.");
+    await expect(imported.getByRole("button", { name: "Test", exact: true })).toBeDisabled();
+    await expect(imported.getByRole("button", { name: "Enable", exact: true })).toBeEnabled();
+  }
   await page.locator(".settings-rail").getByRole("button", { name: "Local data", exact: true }).click();
   await chooseSelectOption(page.getByRole("combobox", { name: "Workspace to open", exact: true }), "Original workspace");
   page = await restartAfter(page.getByRole("button", { name: "Open Workspace", exact: true }));
@@ -345,6 +366,7 @@ try {
   page = await restartAfter(page.getByRole("button", { name: "Return to previous workspace", exact: true }));
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue(originalDraft, { timeout: 25_000 });
   for (const [name, content] of Object.entries(assets)) assert.deepEqual(await readFile(path.join(root, name)), content);
+  if (!testUpgrade) assert.equal(await readFile(path.join(root, "data", "mcp.json"), "utf8"), mcpConfig);
   assert.deepEqual(errors, []);
   console.log("Electron backup and restore preserved workspace data, scoped chat search and recovered from a malformed backup.");
 } finally {

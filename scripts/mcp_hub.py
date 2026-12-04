@@ -367,13 +367,15 @@ class MCPHub:
             args = [str(a) for a in (entry.get("args") or []) if isinstance(a, (str, int, float))]
             env_raw = entry.get("env")
             env = {str(k): str(v) for k, v in env_raw.items()} if isinstance(env_raw, dict) else {}
+            requires_review = entry.get("requiresReview") is True
             clean[name] = {
                 "name": name,
                 "transport": "stdio",
                 "command": command,
                 "args": args,
                 "env": env,
-                "enabled": bool(entry.get("enabled", True)),
+                "enabled": bool(entry.get("enabled", True)) and not requires_review,
+                "requiresReview": requires_review,
             }
         return clean
 
@@ -385,6 +387,7 @@ class MCPHub:
                     "command": cfg["command"],
                     "args": cfg["args"],
                     **({"env": cfg["env"]} if cfg.get("env") else {}),
+                    **({"requiresReview": True} if cfg.get("requiresReview") else {}),
                     "enabled": bool(cfg.get("enabled", True)),
                 }
                 for name, cfg in sorted(servers.items())
@@ -404,6 +407,7 @@ class MCPHub:
                     "args": s["args"],
                     "envKeys": sorted(s["env"].keys()),
                     "enabled": s["enabled"],
+                    "requiresReview": s["requiresReview"],
                 }
                 for s in self._read_raw().values()
             ]
@@ -462,12 +466,16 @@ class MCPHub:
                 "enabled": bool(enabled),
             }
 
-    def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+    def set_enabled(self, name: str, enabled: bool, *, reviewed_import: bool = False) -> dict[str, Any]:
         with self._lock:
             servers = self._read_raw()
             if name not in servers:
                 raise ValueError(f"MCP server '{name}' was not found.")
+            if enabled and servers[name]["requiresReview"] and not reviewed_import:
+                raise ValueError(f"Review the imported MCP server '{name}' before enabling it.")
             servers[name]["enabled"] = bool(enabled)
+            if enabled:
+                servers[name]["requiresReview"] = False
             self._write_raw(servers)
             if not enabled:
                 self._evict_client(name)
@@ -479,6 +487,7 @@ class MCPHub:
                 "args": s["args"],
                 "envKeys": sorted(s["env"].keys()),
                 "enabled": s["enabled"],
+                "requiresReview": s["requiresReview"],
             }
 
     def remove_server(self, name: str) -> None:
@@ -521,6 +530,8 @@ class MCPHub:
             cfg = servers.get(name)
             if cfg is None:
                 raise ValueError(f"MCP server '{name}' was not found.")
+            if cfg["requiresReview"]:
+                raise ValueError(f"Review and enable the imported MCP server '{name}' before testing it.")
 
         started = time.perf_counter()
         try:

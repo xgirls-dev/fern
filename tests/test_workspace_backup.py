@@ -12,7 +12,8 @@ from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from workspace_backup import FORMAT, MANIFEST, VERSION, WORKSPACE, create_backup, inspect_backup, stage_backup
+from mcp_hub import MCPHub
+from workspace_backup import FORMAT, MANIFEST, MCP_CONFIG, VERSION, WORKSPACE, create_backup, inspect_backup, stage_backup
 
 
 def with_change_time(info, change_time):
@@ -89,6 +90,65 @@ class WorkspaceBackupTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stage_backup(self.archive, self.staged)
                 self.assertFalse(self.staged.exists())
+
+    def test_backup_excludes_mcp_environment_values_and_preserves_review_state(self):
+        source = self.add_file(MCP_CONFIG, b'{"mcpServers":{"demo":{"command":"example-tool","args":["--local"],'
+                               b'"enabled":true,"env":{"TOKEN":"synthetic-private-value"}}}}')
+        original = source.read_bytes()
+        exported = create_backup(self.root, self.state, self.archive)
+        with ZipFile(self.archive) as archive:
+            portable = archive.read(MCP_CONFIG)
+        self.assertNotIn(b"synthetic-private-value", portable)
+        self.assertEqual(json.loads(portable)["mcpServers"]["demo"], {
+            "command": "example-tool", "args": ["--local"], "enabled": False, "requiresReview": True,
+        })
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(exported["mcpServerCount"], 1)
+        self.assertEqual(exported, inspect_backup(self.archive))
+        self.assertEqual(exported, stage_backup(self.archive, self.staged))
+        self.assertEqual((self.staged / MCP_CONFIG).read_bytes(), portable)
+
+    def test_legacy_mcp_restore_stays_inactive_until_explicitly_enabled(self):
+        self.write_archive([
+            (WORKSPACE, self.state.read_bytes()),
+            (MCP_CONFIG, b'{"mcpServers":{"demo":{"command":"example-tool",'
+                         b'"enabled":true,"env":{"TOKEN":"legacy-private-value"}}}}'),
+        ])
+        self.assertEqual(inspect_backup(self.archive)["mcpServerCount"], 1)
+        stage_backup(self.archive, self.staged)
+        config = self.staged / MCP_CONFIG
+        self.assertNotIn(b"legacy-private-value", config.read_bytes())
+        hub = MCPHub(config)
+        self.addCleanup(hub.shutdown)
+        self.assertFalse(hub.list_servers()[0]["enabled"])
+        self.assertTrue(hub.list_servers()[0]["requiresReview"])
+        with patch.object(hub, "_pooled_request") as connect:
+            self.assertEqual(hub.list_all_tools(), [])
+            with self.assertRaisesRegex(ValueError, "Review and enable"):
+                hub.probe_server("demo")
+            with self.assertRaisesRegex(ValueError, "disabled"):
+                hub.call_tool("demo", "tool")
+            hub.set_enabled("demo", False)
+            self.assertTrue(hub.list_servers()[0]["requiresReview"])
+            connect.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Review the imported"):
+                hub.set_enabled("demo", True)
+            hub.set_enabled("demo", True, reviewed_import=True)
+            self.assertFalse(hub.list_servers()[0]["requiresReview"])
+            connect.return_value = ({"result": {"tools": []}}, {})
+            self.assertTrue(hub.probe_server("demo")["ok"])
+            connect.assert_called_once()
+
+    def test_mcp_config_integrity_is_checked_before_preview_and_restore(self):
+        self.write_archive(
+            [(WORKSPACE, self.state.read_bytes()), (MCP_CONFIG, b'{"mcpServers":{}}')],
+            overrides={"sha256": "0" * 64},
+        )
+        with self.assertRaisesRegex(ValueError, "integrity check for data/mcp.json"):
+            inspect_backup(self.archive)
+        with self.assertRaisesRegex(ValueError, "integrity check for data/mcp.json"):
+            stage_backup(self.archive, self.staged)
+        self.assertFalse(self.staged.exists())
 
     def test_stat_and_fstat_can_report_different_change_times(self):
         name = "data/flux2_gallery.json"

@@ -326,6 +326,7 @@ export function StorageView({
           <div>
             <strong>Workspace Backup</strong>
             <p>Save chats, drafts, reply versions, saved attachments, media, and preferences in one file.</p>
+            <small>MCP environment values stay in this workspace.</small>
             {running && <small>Finish active jobs before backing up or restoring.</small>}
             {workspaces?.error && <p role="alert">{workspaces.error}</p>}
             {action === "backup" && <small role="status">Saving workspace backup…</small>}
@@ -360,6 +361,12 @@ export function StorageView({
           <p><strong>{preview.name}</strong> · {formatBytes(preview.size)} · {preview.fileCount.toLocaleString()} saved files</p>
           <p>Saved {new Date(preview.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</p>
           <DialogDescription>Fern will open this backup in a separate workspace. You can return to your current workspace from Local data.</DialogDescription>
+          {preview.mcpServerCount > 0 ? (
+            <p>
+              {preview.mcpServerCount === 1 ? "One MCP server will be restored disabled." : `${preview.mcpServerCount} MCP servers will be restored disabled.`}
+              {" "}Review the server settings in Developer before enabling them.
+            </p>
+          ) : null}
           {action === "restore" && <p role="status">Checking and unpacking the backup…</p>}
           <div className="confirm-actions">
             <Button ref={restoreCancel} variant="secondary" disabled={action === "restore"} onClick={() => setPreview(null)}>Cancel</Button>

@@ -12,6 +12,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Fixed
 
+- Keep MCP environment values out of workspace backups. Restored servers start disabled and require review before connecting.
 - Restore audio on long LTX clips on Intel Arc B390. The Windows installer uses the CPU for audio decoding from 145 frames onward while diffusion and video decoding stay on the GPU.
 - Return a model-not-found error for unknown Local AI Server model IDs. Preserve GGUF chat function call IDs and report unsupported tool requests.
 

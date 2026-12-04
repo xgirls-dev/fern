@@ -670,6 +670,7 @@ export interface McpServerSummary {
   args: string[];
   envKeys: string[];
   enabled: boolean;
+  requiresReview?: boolean;
 }
 
 export interface McpProbeResult {
@@ -760,11 +761,11 @@ export function saveMcpServer(payload: { name: string; command: string; args: st
   });
 }
 
-export function toggleMcpServer(name: string, enabled: boolean): Promise<{ server: McpServerSummary; servers: McpServerSummary[] }> {
+export function toggleMcpServer(name: string, enabled: boolean, reviewedImport = false): Promise<{ server: McpServerSummary; servers: McpServerSummary[] }> {
   return requestJson("/api/mcp/servers/toggle", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, enabled }),
+    body: JSON.stringify({ name, enabled, reviewedImport }),
     signal: AbortSignal.timeout(5000),
   });
 }

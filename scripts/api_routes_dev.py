@@ -236,7 +236,13 @@ def handle_dev_post(
     if path == "/api/mcp/servers/toggle":
         try:
             payload = handler.read_json_body()
-            server = mcp_hub_inst.set_enabled(str(payload.get("name") or ""), bool(payload.get("enabled", True)))
+            enabled = payload.get("enabled", True)
+            if not isinstance(enabled, bool):
+                raise ValueError("Choose whether to enable or disable the MCP server.")
+            server = mcp_hub_inst.set_enabled(
+                str(payload.get("name") or ""), enabled,
+                reviewed_import=payload.get("reviewedImport") is True,
+            )
             mcp_agent_loop.invalidate_tool_cache(server["name"])
             handler.send_json(200, {"server": server, "servers": mcp_hub_inst.list_servers()}, no_store=True)
         except Exception as error:

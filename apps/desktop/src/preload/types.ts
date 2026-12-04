@@ -17,6 +17,7 @@ export interface WorkspaceBackupPreview {
   createdAt: string;
   fileCount: number;
   size: number;
+  mcpServerCount: number;
 }
 
 export interface AppUpdateState {
