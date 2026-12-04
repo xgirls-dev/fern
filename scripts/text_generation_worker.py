@@ -73,7 +73,9 @@ def _effective_gguf_load_options(options: dict[str, Any]) -> dict[str, Any]:
 
 def run_gguf(file: Path, device: str, projector: Path | None) -> int:
     from chat_context import DEFAULT_CONTEXT_SIZE
-    from gguf_runtime import CompletionCancellation, GGUFComputeError, GGUFServer, ensure_runtime, windows_arc_b390
+    from gguf_runtime import (
+        CompletionCancellation, GGUFComputeError, GGUFServer, QWEN4_GGUF_ARCHITECTURE, ensure_runtime, windows_arc_b390,
+    )
 
     runtime_root = Path(os.environ["FERN_GGUF_RUNTIME_ROOT"])
     requests: SimpleQueue[tuple[dict[str, Any], CompletionCancellation] | None] = SimpleQueue()
@@ -167,6 +169,10 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                     backend = "cpu"
                 elif sys.platform == "darwin":
                     backend = "metal"
+                elif sys.platform == "win32" and architecture == QWEN4_GGUF_ARCHITECTURE:
+                    # Qwen4 requires the newer GGUF engine. The verified Windows GPU build uses Vulkan.
+                    preferred_vulkan = requires_vulkan = True
+                    backend = "vulkan"
                 elif vision:
                     # The pinned OpenVINO build cannot prefill Gemma 4 vision.
                     backend = "vulkan"
@@ -210,7 +216,7 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
 
                         emit({"type": "phase", "stage": "setting-up-runtime"})
                         setup_started = time.perf_counter()
-                        executable = ensure_runtime(runtime_root, engine, setup_progress)
+                        executable = ensure_runtime(runtime_root, engine, setup_progress, architecture=architecture)
                         load_timing["runtimeSetupMs"] = (time.perf_counter() - setup_started) * 1000
                         load_started = time.perf_counter()
                         server = GGUFServer(
