@@ -26,6 +26,8 @@ export interface InstalledModel {
   memoryGiB?: number;
   defaultSteps?: number;
   setupUnavailableReason?: string | null;
+  runtimeBackend?: string;
+  checkingDevice?: boolean;
   minimumFreeBytes?: number;
   generationDevices?: Exclude<DeviceId, "AUTO">[];
   downloadIncludes?: string[];
@@ -135,7 +137,7 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
         const data = await response.json();
         if (!Array.isArray(data.models)) throw new Error("Model status response is invalid.");
         failures = 0;
-        setupActive = data.models.some((model: InstalledModel) => ["downloading", "verifying", "preparing", "installing", "checking-runtime"].includes(model.state));
+        setupActive = data.models.some((model: InstalledModel) => model.checkingDevice || ["downloading", "verifying", "preparing", "installing", "checking-runtime"].includes(model.state));
         encoderDownloadActive = data.models.some((model: InstalledModel) => ["downloading", "verifying", "removing"].includes(model.uncensoredTextEncoder?.state ?? ""));
         customDownloadActive = ["checking", "downloading", "validating"].includes(data.customImageDownload?.status);
         if (alive) {
@@ -483,7 +485,9 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 : model.state === "not-installed"
                 ? "Not installed"
                 : model.state === "installed"
-                  ? model.id.startsWith("custom-gguf-")
+                  ? model.runtimeBackend
+                    ? model.setupUnavailableReason ? "Installed" : `Installed · ${model.runtimeBackend}`
+                    : model.id.startsWith("custom-gguf-")
                     ? "Installed · local GGUF linked"
                     : model.id.startsWith("custom-")
                     ? model.sourceType === "huggingface" ? "Installed · Hugging Face export downloaded" : "Installed · local OpenVINO export linked"
@@ -549,7 +553,7 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 <ul>{model.logs.slice(-8).map((line, index) => <li key={`${index}-${line}`}>{line.replace("FERN_QWEN_PROGRESS:", "")}</li>)}</ul>
               </Disclosure>
             ) : null}
-            {!model.installed && model.setupUnavailableReason ? <p>{model.setupUnavailableReason}</p> : null}
+            {model.setupUnavailableReason ? <p>{model.setupUnavailableReason}</p> : null}
             <ModelCardActions>
               {model.id.startsWith("custom-") ? (
                 remove === model.id ? (

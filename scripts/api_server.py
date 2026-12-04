@@ -775,11 +775,14 @@ def model_library_snapshot() -> list[dict[str, Any]]:
     for item in models:
         if item["id"] in INTEL_MEDIA_CATALOG:
             spec = INTEL_MEDIA_CATALOG[item["id"]]
+            state, device_note = INTEL_MEDIA.device_status(item["id"])
             item.update(
-                platformSupported=intel_media_supported(),
-                runtimeReady=intel_media_supported() and item["installed"],
+                platformSupported=state != "unsupported",
+                runtimeReady=state == "available" and item["installed"],
+                runtimeBackend=spec["runtimeBackend"],
                 supportsReferenceImage=bool(spec.get("supportsReferenceImage", item["id"] == VIDEO_ID)),
-                setupUnavailableReason=None if intel_media_supported() else INTEL_MEDIA_PLATFORM_NOTE,
+                setupUnavailableReason=device_note,
+                checkingDevice=state == "checking",
             )
     return models + [qwen_turbo_snapshot()] + custom_image_registry.MODEL_REGISTRY.snapshot()
 
@@ -3511,7 +3514,7 @@ class Handler(BaseHTTPRequestHandler):
         if model_id not in INTEL_MEDIA_CATALOG or INTEL_MEDIA_CATALOG[model_id].get("category") != "video":
             raise ValueError("Choose a supported video model.")
         device = normalize_device(raw_device)
-        status = INTEL_MEDIA.status(model_id, device)
+        status = INTEL_MEDIA.status(model_id, device, wait_for_device=device in ("AUTO", "INTEL_GPU"))
         if not status["runtimeReady"]:
             raise ValueError(status["runtimeNote"])
         prompt = payload.get("prompt")
@@ -4357,8 +4360,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 model_spec(model)
                 if model in INTEL_MEDIA_CATALOG:
-                    if parsed.path.endswith("install") and not intel_media_supported():
-                        raise ValueError(INTEL_MEDIA_PLATFORM_NOTE)
+                    if parsed.path.endswith("install"):
+                        INTEL_MEDIA.require_device(model)
                     if parsed.path.endswith("remove"):
                         if VIDEO_JOBS.running() or text_job_running() or ARENA_MANAGER.is_running() or flux_job_snapshot()["status"] == "running":
                             raise ValueError("Finish or stop the current job before removing an Intel media model.")
@@ -4396,6 +4399,8 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             payload = validate_flux_payload(self.read_json_body())
+            if uses_intel_media(payload["model"]) and payload["device"] in ("AUTO", "INTEL_GPU"):
+                INTEL_MEDIA.require_device(payload["model"])
         except Exception as exc:
             self.send_json(400, {"error": str(exc)})
             return

@@ -16,13 +16,56 @@ from PIL import Image
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from intel_media import IntelMedia, IntelRuntimeExit, LTX_VIDEO_ID, VIDEO_ID, VIDEO_IDS, Z_IMAGE_ID, verify_vulkan_residency
+from intel_media import IntelMedia, IntelRuntimeExit, LTX_VIDEO_ID, VIDEO_ID, VIDEO_IDS, VULKAN_NOTE, Z_IMAGE_ID, verify_vulkan_residency
 from model_catalog import INTEL_MEDIA_CATALOG
 import storage_manager
 from video_jobs import VideoJobs, align_video_dimension
 
 
 class IntelMediaTests(unittest.TestCase):
+    def test_reports_vulkan_driver_state_before_install_or_generation(self):
+        with tempfile.TemporaryDirectory() as directory, patch("intel_media.supported", return_value=True), \
+                patch("intel_media.installed", return_value=True):
+            worker = IntelMedia(Path(directory))
+            started, release = threading.Event(), threading.Event()
+
+            def probe(*args, **kwargs):
+                started.set()
+                release.wait(5)
+                return SimpleNamespace(returncode=0, stdout="unavailable")
+
+            with patch("intel_media.subprocess.run", side_effect=probe) as command:
+                try:
+                    pending = worker.status(VIDEO_ID, "AUTO")
+                    self.assertTrue(started.wait(1))
+                    self.assertTrue(pending["checking"])
+                    self.assertFalse(pending["runtimeReady"])
+                    self.assertFalse(worker.status(Z_IMAGE_ID, "AUTO")["runtimeReady"])
+                finally:
+                    release.set()
+                status = worker.status(Z_IMAGE_ID, "AUTO", wait_for_device=True)
+                self.assertFalse(status["checking"])
+                self.assertTrue(status["platformSupported"])
+                self.assertFalse(status["adapters"][0]["available"])
+                self.assertEqual(status["runtimeNote"], VULKAN_NOTE)
+                self.assertEqual(status["setupUnavailableReason"], VULKAN_NOTE)
+                with self.assertRaisesRegex(ValueError, "No Intel Vulkan GPU"):
+                    worker.require_device(VIDEO_ID)
+                command.assert_called_once()
+
+    def test_installed_model_requires_a_matching_device_and_driver(self):
+        with tempfile.TemporaryDirectory() as directory, patch("intel_media.supported", return_value=True), \
+                patch("intel_media.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="available")), \
+                patch("intel_media.installed", return_value=True):
+            worker = IntelMedia(Path(directory))
+            status = worker.status(VIDEO_ID, "AUTO", wait_for_device=True)
+            self.assertTrue(status["runtimeReady"])
+            self.assertEqual(status["selectedDevice"], "INTEL_GPU")
+            wrong_device = worker.status(VIDEO_ID, "CPU")
+            self.assertFalse(wrong_device["runtimeReady"])
+            self.assertTrue(wrong_device["adapters"][0]["available"])
+            self.assertIn("Choose Intel GPU or Auto", wrong_device["runtimeNote"])
+
     def test_vulkan_requires_gpu_weights(self):
         verify_vulkan_residency("total params memory size = 6393.71MB (VRAM 6393.71MB, RAM 0.00MB)")
         verify_vulkan_residency(

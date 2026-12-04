@@ -16,10 +16,24 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import hardware_inventory  # noqa: E402
+import intel_media  # noqa: E402
 import text_generation_worker  # noqa: E402
 
 
 class CrossPlatformReleaseAuditTests(unittest.TestCase):
+    @unittest.skipUnless(intel_media.supported(), "Requires native Windows x64 device discovery")
+    def test_windows_without_an_intel_adapter_explains_unavailable_vulkan(self) -> None:
+        adapters = hardware_inventory.probe_hardware()["gpus"]
+        if any(adapter["vendor"] == "intel" for adapter in adapters):
+            self.skipTest("An Intel adapter is present on this machine")
+        with tempfile.TemporaryDirectory() as directory:
+            worker = intel_media.IntelMedia(pathlib.Path(directory))
+            status = worker.status(intel_media.VIDEO_ID, "AUTO", wait_for_device=True)
+            self.assertTrue(status["platformSupported"])
+            self.assertFalse(status["runtimeReady"])
+            self.assertFalse(status["adapters"][0]["available"])
+            self.assertEqual(status["setupUnavailableReason"], intel_media.VULKAN_NOTE)
+
     def test_packaged_ltx_verifier_rejects_truncated_and_changed_binaries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)

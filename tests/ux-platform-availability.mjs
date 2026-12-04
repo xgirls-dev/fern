@@ -5,6 +5,7 @@ const { page, state, errors, dir, close } = await fixture({ platform: "linux" })
 const speechReason = "Qwen3-TTS setup is unavailable in the Linux beta.";
 const turboReason = "Qwen Image Turbo setup is unavailable in the Linux beta. Choose a FLUX.2 Klein model.";
 const ggufReason = "Fern's managed GGUF runtime requires Windows or Linux x86-64.";
+const intelMediaReason = "This model requires Fern on Windows x64 and an Intel GPU.";
 try {
   state.ttsStatus.models[0].installed = false;
   state.ttsStatus.setupUnavailableReason = speechReason;
@@ -14,6 +15,8 @@ try {
   await page.route("**/api/models", (route) => route.fulfill({ json: { models: [
     { id: "qwen21-turbo", label: "Qwen Turbo", bytes: 4e9, downloaded: 0, installed: false, state: "paused", setupUnavailableReason: turboReason },
     { id: "4b", label: "Klein 4B", bytes: 4e9, downloaded: 0, installed: false, state: "not-installed" },
+    { id: "z-image-turbo", category: "image", label: "Z-Image Turbo", bytes: 4e9, downloaded: 4e9,
+      installed: true, state: "installed", runtimeBackend: "Vulkan", setupUnavailableReason: intelMediaReason },
   ] } }));
   await page.reload();
   const maximize = page.getByRole("button", { name: "Maximize", exact: true });
@@ -33,6 +36,8 @@ try {
   await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Image", exact: true }).click();
   await page.getByText(turboReason, { exact: true }).waitFor();
+  await page.getByText(intelMediaReason, { exact: true }).waitFor();
+  assert.equal(await page.getByText("Installed · OpenVINO runtime ready", { exact: true }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Resume setup" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Install", exact: true }).count(), 1);
   await page.getByRole("group", { name: "Model categories" }).getByRole("button", { name: "Speech", exact: true }).click();

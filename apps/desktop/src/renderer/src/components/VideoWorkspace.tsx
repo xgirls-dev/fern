@@ -438,7 +438,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             : !model && !connectionError ? <p role="status" className="video-status">Checking local video model…</p> : null}
           {available && model && !model.runtimeReady ? <div className="video-setup">
             <p>{model.runtimeNote}</p>
-            {model.platformSupported ? (
+            {model.platformSupported && !model.installed && !model.setupUnavailableReason ? (
               <div className="video-setup-actions">
                 <Button variant="primary" disabled={installingModel || busyElsewhere} onClick={() => void installDefaultVideoModel()}>
                   <Download size={14} aria-hidden="true" />

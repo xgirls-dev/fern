@@ -24,7 +24,9 @@ const clip = {
 const idle = { id: null, status: "idle", phase: null, output: null, error: null };
 let job = idle;
 let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip." }];
-let installed = false;
+let installed = true;
+let driverUnavailable = true;
+const driverReason = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry.";
 let generated;
 let generationCount = 0;
 let exported;
@@ -53,7 +55,9 @@ await page.route("**/api/video/status*", (route) => {
   }
   return route.fulfill({
     json: { job, clips: jobOnly ? null : clips,
-      model: { runtimeReady: installed, platformSupported: true, runtimeNote: "Install Wan 2.2 Turbo in Models before generating." } },
+      model: { installed, runtimeReady: installed && !driverUnavailable, platformSupported: true,
+        runtimeNote: driverUnavailable ? driverReason : "Install Wan 2.2 Turbo in Models before generating.",
+        setupUnavailableReason: driverUnavailable ? driverReason : null } },
   });
 });
 await page.route("**/fixture/backend-retry", (route) => {
@@ -107,6 +111,11 @@ try {
   await expect(page.locator(".video-clip-prompt")).toHaveText("An older clip.");
   await videoThread("New video").click();
   await expect(page.getByText("Generated clips appear here.")).toBeVisible();
+  await expect(page.getByText(driverReason, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Download Wan/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Generate video" })).toBeDisabled();
+  driverUnavailable = false;
+  installed = false;
   await page.getByRole("button", { name: "Open video models" }).click();
   await page.getByRole("heading", { name: "Video models" }).waitFor();
   installed = true;

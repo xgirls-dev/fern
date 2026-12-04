@@ -499,6 +499,7 @@ export interface VideoModelStatus {
   runtimeReady: boolean;
   runtimeNote: string;
   platformSupported: boolean;
+  setupUnavailableReason?: string | null;
   videoFormat?: {
     width: number;
     height: number;

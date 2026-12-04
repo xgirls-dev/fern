@@ -188,7 +188,7 @@ def _probe_nvidia_gpus() -> list[dict[str, Any]]:
     return gpus
 
 
-def _probe_vulkan_heaps() -> dict[str, int]:
+def _probe_vulkan_heaps(*, vendor_id: int | None = None) -> dict[str, int]:
     """Query Vulkan DEVICE_LOCAL heap sizes (bytes) keyed by lowercase device name."""
     heaps_by_name: dict[str, int] = {}
     lib_name = "vulkan-1.dll" if sys.platform == "win32" else ("libvulkan.so.1" if sys.platform.startswith("linux") else None)
@@ -254,6 +254,8 @@ def _probe_vulkan_heaps() -> dict[str, int]:
                         dev_ptr = ctypes.c_void_p(devs[idx])
                         props = _VkPhysicalDeviceProperties()
                         vk.vkGetPhysicalDeviceProperties(dev_ptr, ctypes.byref(props))
+                        if vendor_id is not None and props.vendorID != vendor_id:
+                            continue
                         mem = _VkPhysicalDeviceMemoryProperties()
                         vk.vkGetPhysicalDeviceMemoryProperties(dev_ptr, ctypes.byref(mem))
                         dev_name = props.deviceName.decode("utf-8", errors="ignore").strip().lower()
@@ -757,3 +759,9 @@ def estimate_model_fit(
         "recommendedDevice": recommended,
         "utilizationPct": utilization,
     }
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--check-intel-vulkan"]:
+    # Run driver initialization outside the service so a faulty driver cannot
+    # hold status requests or take down the desktop backend.
+    print("available" if _probe_vulkan_heaps(vendor_id=0x8086) else "unavailable")

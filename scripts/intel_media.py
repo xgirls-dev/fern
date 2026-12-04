@@ -38,6 +38,9 @@ BUNDLED_LTX_RUNTIME = Path(__file__).resolve().parent.parent / "ltx-runtime"
 WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PLATFORM_NOTE = "This model requires Fern on Windows x64 and an Intel GPU."
 VULKAN_NOTE = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry."
+VULKAN_CHECKING_NOTE = "Checking the Intel Vulkan driver…"
+VULKAN_CHECK_FAILED_NOTE = "Fern could not check the Intel Vulkan driver. Restart Fern and try again."
+VULKAN_CHECK_TIMEOUT_SECONDS = 6
 GPU_RESIDENCY = re.compile(r"total params memory size = .*?\(VRAM ([\d.]+)MB, RAM ([\d.]+)MB\)")
 MODEL_MANAGER_RESIDENCY = re.compile(
     r"model manager prepared params backend buffers \(\s*([\d.]+)\s*MB,.*?,\s*(VRAM|RAM)\)\s+on\s+(\S+)",
@@ -263,6 +266,50 @@ class IntelMedia:
         self._residency_verified = True
         self.lock = threading.RLock()
         self._proc_lock = threading.Lock()
+        self._device_lock = threading.Lock()
+        self._device_checked = threading.Event()
+        self._device_state = "checking"
+        self._device_probe_started = False
+
+    def _check_device(self):
+        try:
+            process = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name("hardware_inventory.py")), "--check-intel-vulkan"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=VULKAN_CHECK_TIMEOUT_SECONDS, creationflags=WINDOW_FLAG,
+            )
+            result = process.stdout.strip()
+            if process.returncode == 0 and result in ("available", "unavailable"):
+                self._device_state = result
+            else:
+                self._device_state = "failed"
+        except (OSError, subprocess.SubprocessError):
+            self._device_state = "failed"
+        finally:
+            self._device_checked.set()
+
+    def device_status(self, model, *, wait=False):
+        if not supported():
+            return "unsupported", PLATFORM_NOTE
+        if model == "sana-sprint":
+            # This model uses the OpenVINO plugin checked by its setup and worker.
+            return "available", None
+        with self._device_lock:
+            if not self._device_probe_started:
+                self._device_probe_started = True
+                threading.Thread(target=self._check_device, name="fern-intel-vulkan-check", daemon=True).start()
+        if wait:
+            self._device_checked.wait(VULKAN_CHECK_TIMEOUT_SECONDS + 1)
+        state = self._device_state if self._device_checked.is_set() else "checking"
+        return state, {
+            "available": None, "checking": VULKAN_CHECKING_NOTE,
+            "unavailable": VULKAN_NOTE, "failed": VULKAN_CHECK_FAILED_NOTE,
+        }[state]
+
+    def require_device(self, model):
+        _state, reason = self.device_status(model, wait=True)
+        if reason is not None:
+            raise ValueError(reason)
 
     def folder(self, model):
         return self.models / INTEL_MEDIA_CATALOG[model]["folder"]
@@ -278,10 +325,11 @@ class IntelMedia:
     def custom_status(self, model, device):
         spec = self.image_spec(model)
         family = FAMILIES[spec["family"]]
-        available = supported()
+        state, device_note = self.device_status(model)
+        available = state == "available"
         ready = available and device in ("AUTO", "INTEL_GPU")
         note = (
-            PLATFORM_NOTE if not available else
+            device_note if not available else
             "Choose Intel GPU or Auto to generate with a custom GGUF model." if not ready else
             "Vulkan · Intel GPU"
         )
@@ -290,7 +338,8 @@ class IntelMedia:
             "requestedDevice": device, "selectedDevice": "INTEL_GPU" if ready else None,
             "modelRevision": "local-custom", "family": spec["family"], "familyLabel": family["label"],
             "runtimeBackend": "Vulkan", "runtimeReady": ready, "runtimeNote": note,
-            "supportsReferenceImage": True, "supportsCustomModel": True, "platformSupported": available,
+            "supportsReferenceImage": True, "supportsCustomModel": True, "platformSupported": state != "unsupported",
+            "checking": state == "checking",
             "minimumDimension": family["minimum"], "maximumDimension": family["maximum"],
             "dimensionMultiple": family["multiple"], "defaultSteps": family["steps"],
             "defaultGuidance": family["guidance"], "defaultWidth": family["width"], "defaultHeight": family["height"],
@@ -359,8 +408,7 @@ class IntelMedia:
     def preflight_install(self, model, stage, event, log):
         if model not in INTEL_MEDIA_CATALOG:
             return
-        if not supported():
-            raise RuntimeError(PLATFORM_NOTE)
+        self.require_device(model)
         if model != "sana-sprint":
             self.ensure_runtime(event, log, model)
             log("Checking for an Intel Vulkan GPU…")
@@ -399,13 +447,14 @@ class IntelMedia:
             ], event, stage / "setup.log", cwd=stage, env=sana_env(overlay), timeout=1800)
         (stage / "setup.log").unlink(missing_ok=True)
 
-    def status(self, model, device):
+    def status(self, model, device, *, wait_for_device=False):
         spec = INTEL_MEDIA_CATALOG[model]
-        available = supported()
+        state, device_note = self.device_status(model, wait=wait_for_device)
+        available = state == "available"
         present = installed(self.models, model)
         ready = available and present and device in ("AUTO", "INTEL_GPU")
         note = (
-            PLATFORM_NOTE if not available else
+            device_note if not available else
             "This model runs on Intel GPU. Choose Intel GPU or Auto." if device not in ("AUTO", "INTEL_GPU") else
             f"Install {spec['label']} in Models before generating." if not present else
             f"{spec['runtimeBackend']} · Intel GPU"
@@ -415,7 +464,9 @@ class IntelMedia:
         status = {
             "selectedModel": model, "modelId": spec["repo"], "label": spec["label"], "installed": present,
             "modelDir": str(self.folder(model)),
-            "runtimeReady": ready, "runtimeNote": note, "platformSupported": available, "requestedDevice": device,
+            "runtimeReady": ready, "runtimeNote": note, "platformSupported": state != "unsupported",
+            "checking": state == "checking", "requestedDevice": device,
+            "setupUnavailableReason": device_note,
             "selectedDevice": "INTEL_GPU" if ready else None, "modelRevision": spec["revision"],
             "runtimeBackend": spec["runtimeBackend"], "supportsReferenceImage": supports_ref,
             "adapters": [{"id": "INTEL_GPU", "label": "Intel GPU", "available": available,
