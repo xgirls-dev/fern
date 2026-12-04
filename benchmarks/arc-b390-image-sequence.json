@@ -1,0 +1,403 @@
+{
+  "hardware": {
+    "cpu": "Intel Core Ultra X7 358H",
+    "gpu": "Intel Arc B390",
+    "driver": "32.0.101.9033",
+    "os": "Windows 11 Pro build 26300"
+  },
+  "models": {
+    "language": "Gemma 4 E4B Instruct Q4_0 with its Q8_0 vision projector",
+    "languageRuntime": "llama.cpp b12498 Vulkan",
+    "image": "Z-Image Turbo Q3_K",
+    "imageModelRevision": "4c3f5026570df4c8a831731a594dd79e32e56efd",
+    "imageRuntime": "stable-diffusion.cpp 0915ceb Vulkan"
+  },
+  "imageSettings": {
+    "width": 512,
+    "height": 512,
+    "steps": 8,
+    "guidance": 1.0,
+    "seed": 719826
+  },
+  "baselineCommit": "ab9b16a79ed6c9921783167dd859be0ccfdb85cc",
+  "testedProgressBackendSha256": "6ffdc4c90a421545707fb2dcd8327b35046943469937fc731d15673877af34d6",
+  "runs": {
+    "baseline": {
+      "cases": {
+        "chat-text": {
+          "finishedSeconds": 5.049,
+          "backend": "Vulkan",
+          "firstTextSeconds": 4.618
+        },
+        "chat-image": {
+          "finishedSeconds": 23.503,
+          "backend": "Vulkan",
+          "firstArtifactSeconds": 23.503,
+          "renderPrompt": "A bright red ceramic teapot with a centered handle, set against a pale cream background. Studio lighting, high detail, photorealistic.",
+          "phaseObservations": [
+            {
+              "time": 0.031,
+              "phase": "Preparing conversation\u2026"
+            },
+            {
+              "time": 0.174,
+              "phase": "Processing prompt \u00b7 95%"
+            },
+            {
+              "time": 1.556,
+              "phase": "Generating image \u00b7 Batch image 1/1 | seed 719826"
+            },
+            {
+              "time": 1.847,
+              "phase": "Generating image \u00b7 Loading Z-Image Turbo on Intel GPU\u2026"
+            },
+            {
+              "time": 2.124,
+              "phase": "Generating image \u00b7 Generating on Intel GPU\u2026"
+            },
+            {
+              "time": 7.723,
+              "phase": "Generating image \u00b7 Step 1/8"
+            },
+            {
+              "time": 9.02,
+              "phase": "Generating image \u00b7 Step 2/8"
+            },
+            {
+              "time": 10.316,
+              "phase": "Generating image \u00b7 Step 3/8"
+            },
+            {
+              "time": 11.613,
+              "phase": "Generating image \u00b7 Step 4/8"
+            },
+            {
+              "time": 12.911,
+              "phase": "Generating image \u00b7 Step 5/8"
+            },
+            {
+              "time": 14.35,
+              "phase": "Generating image \u00b7 Step 6/8"
+            },
+            {
+              "time": 15.648,
+              "phase": "Generating image \u00b7 Step 7/8"
+            },
+            {
+              "time": 16.799,
+              "phase": "Generating image \u00b7 Step 8/8"
+            },
+            {
+              "time": 23.503,
+              "phase": "Response complete."
+            }
+          ],
+          "artifact": {
+            "pngSha256": "dde791e6045ac8599ea006443eb5d889e2d3e625c1daa7f2cf30732b04a51266",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 75.6,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311382
+          }
+        },
+        "chat-inspect": {
+          "finishedSeconds": 9.328,
+          "backend": "Vulkan",
+          "firstTextSeconds": 6.305,
+          "visionChecked": true,
+          "identifiedRedTeapot": true
+        },
+        "standalone-1": {
+          "finishedSeconds": 11.997,
+          "artifact": {
+            "pngSha256": "dde791e6045ac8599ea006443eb5d889e2d3e625c1daa7f2cf30732b04a51266",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 11.8,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311382
+          },
+          "samePixelsAsChat": true,
+          "renderProgress": [
+            "Generating on Intel GPU\u2026",
+            "Step 1/8",
+            "Step 2/8",
+            "Step 3/8",
+            "Step 4/8",
+            "Step 5/8",
+            "Step 6/8",
+            "Step 7/8",
+            "Step 8/8"
+          ]
+        },
+        "standalone-2": {
+          "finishedSeconds": 11.505,
+          "artifact": {
+            "pngSha256": "dde791e6045ac8599ea006443eb5d889e2d3e625c1daa7f2cf30732b04a51266",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 14.3,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311382
+          },
+          "samePixelsAsChat": true,
+          "renderProgress": [
+            "Generating on Intel GPU\u2026",
+            "Step 1/8",
+            "Step 2/8",
+            "Step 3/8",
+            "Step 4/8",
+            "Step 5/8",
+            "Step 6/8",
+            "Step 7/8",
+            "Step 8/8"
+          ]
+        }
+      },
+      "native": {
+        "firstWeightLoadSecondsPerComponent": [
+          1.02,
+          1.64,
+          0.21
+        ],
+        "conditioningGraphMilliseconds": [
+          1429.0
+        ],
+        "samplingSeconds": [
+          12.67,
+          10.43,
+          10.21
+        ],
+        "vaeDecodeGraphSeconds": [
+          6.65,
+          0.84,
+          0.84
+        ],
+        "vulkanParamBuffersMB": [
+          1752.51,
+          2997.89,
+          94.57
+        ]
+      }
+    },
+    "progressChange": {
+      "cases": {
+        "chat-text": {
+          "finishedSeconds": 3.421,
+          "backend": "Vulkan",
+          "firstTextSeconds": 2.99
+        },
+        "chat-image": {
+          "finishedSeconds": 21.258,
+          "backend": "Vulkan",
+          "firstArtifactSeconds": 21.258,
+          "renderPrompt": "A bright red ceramic teapot with a centered handle, set against a pale cream background. Studio lighting, high detail, photorealistic.",
+          "phaseObservations": [
+            {
+              "time": 0.03,
+              "phase": "Preparing conversation\u2026"
+            },
+            {
+              "time": 0.174,
+              "phase": "Processing prompt \u00b7 95%"
+            },
+            {
+              "time": 1.445,
+              "phase": "Generating image \u00b7 Batch image 1/1 | seed 719826"
+            },
+            {
+              "time": 1.873,
+              "phase": "Generating image \u00b7 Loading Z-Image Turbo on Intel GPU\u2026"
+            },
+            {
+              "time": 2.16,
+              "phase": "Generating image \u00b7 Preparing image on Intel GPU\u2026"
+            },
+            {
+              "time": 3.3,
+              "phase": "Generating image \u00b7 Generating on Intel GPU\u2026"
+            },
+            {
+              "time": 5.718,
+              "phase": "Generating image \u00b7 Step 1/8"
+            },
+            {
+              "time": 7.018,
+              "phase": "Generating image \u00b7 Step 2/8"
+            },
+            {
+              "time": 8.316,
+              "phase": "Generating image \u00b7 Step 3/8"
+            },
+            {
+              "time": 9.615,
+              "phase": "Generating image \u00b7 Step 4/8"
+            },
+            {
+              "time": 10.768,
+              "phase": "Generating image \u00b7 Step 5/8"
+            },
+            {
+              "time": 12.067,
+              "phase": "Generating image \u00b7 Step 6/8"
+            },
+            {
+              "time": 13.366,
+              "phase": "Generating image \u00b7 Step 7/8"
+            },
+            {
+              "time": 14.662,
+              "phase": "Generating image \u00b7 Decoding image\u2026"
+            },
+            {
+              "time": 21.258,
+              "phase": "Response complete."
+            }
+          ],
+          "artifact": {
+            "pngSha256": "851d202db06d159c690c0843837ed96c69e18655919b8ffe0ded0a29e21d75b1",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 71.6,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311403
+          }
+        },
+        "chat-inspect": {
+          "finishedSeconds": 6.179,
+          "backend": "Vulkan",
+          "firstTextSeconds": 3.305,
+          "visionChecked": true,
+          "identifiedRedTeapot": true
+        },
+        "standalone-1": {
+          "finishedSeconds": 12.009,
+          "artifact": {
+            "pngSha256": "851d202db06d159c690c0843837ed96c69e18655919b8ffe0ded0a29e21d75b1",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 9.5,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311403
+          },
+          "samePixelsAsChat": true,
+          "renderProgress": [
+            "Preparing image on Intel GPU\u2026",
+            "Generating on Intel GPU\u2026",
+            "Step 1/8",
+            "Step 2/8",
+            "Step 3/8",
+            "Step 4/8",
+            "Step 5/8",
+            "Step 6/8",
+            "Step 7/8",
+            "Step 8/8",
+            "Decoding image\u2026",
+            "Saving image\u2026"
+          ]
+        },
+        "standalone-2": {
+          "finishedSeconds": 11.521,
+          "artifact": {
+            "pngSha256": "851d202db06d159c690c0843837ed96c69e18655919b8ffe0ded0a29e21d75b1",
+            "pixelSha256": "875569ddcc8c3d35e1dd781f6fa5db83d7dc901a0cffc5d7daf5450f864930cd",
+            "decodeAndFetchMs": 18.6,
+            "stddev": [
+              39.75,
+              81.12,
+              76.93
+            ],
+            "mean": [
+              232.05,
+              206.28,
+              192.99
+            ],
+            "bytes": 311403
+          },
+          "samePixelsAsChat": true,
+          "renderProgress": [
+            "Preparing image on Intel GPU\u2026",
+            "Generating on Intel GPU\u2026",
+            "Step 1/8",
+            "Step 2/8",
+            "Step 3/8",
+            "Step 4/8",
+            "Step 5/8",
+            "Step 6/8",
+            "Step 7/8",
+            "Step 8/8",
+            "Decoding image\u2026",
+            "Saving image\u2026"
+          ]
+        }
+      },
+      "native": {
+        "firstWeightLoadSecondsPerComponent": [
+          0.49,
+          0.82,
+          0.21
+        ],
+        "conditioningGraphMilliseconds": [
+          651.0
+        ],
+        "samplingSeconds": [
+          11.4,
+          10.47,
+          10.27
+        ],
+        "vaeDecodeGraphSeconds": [
+          6.49,
+          0.83,
+          0.85
+        ],
+        "vulkanParamBuffersMB": [
+          1752.51,
+          2997.89,
+          94.57
+        ]
+      }
+    }
+  },
+  "decodedImagesWithIdenticalPixels": 6
+}

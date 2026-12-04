@@ -68,7 +68,7 @@ try {
   await button("Dismiss notification").click();
   await page.locator(".output-bar").getByRole("button", { name: /^Image actions for / }).click();
   await page.getByRole("menu", { name: "Image actions", exact: true }).getByRole("menuitem", { name: "Remix in new thread", exact: true }).click();
-  await page.waitForTimeout(400);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("fern-threads:v1"))?.threads.length)).toBe(2);
   const workspace = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("fern-threads:v1")),
   );
@@ -202,9 +202,22 @@ try {
     await page.getByRole("progressbar").getAttribute("aria-valuenow"),
     "25",
   );
-  state.job.logs.push("Step 2/4");
+  state.job.logs.push("[04:00:01] Step 2/4");
   await expect(page.locator(".generation-phase")).toHaveText("Image 2 of 4 · Step 2 of 4");
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "38");
+  state.job.logs.push("[04:00:02] Step 4/4", "[04:00:03] Decoding image…");
+  await expect(page.locator(".generation-phase")).toHaveText("Image 2 of 4 · Decoding image…");
+  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
+  state.job.logs.push("[04:00:04] Saving image…", "[04:00:05] Step 4/4");
+  await expect(page.locator(".generation-phase")).toHaveText("Image 2 of 4 · Saving image…");
+  state.job.logs = ["[04:00:06] Batch image 1/1", "[04:00:07] Generating on Intel GPU…"];
+  state.runtime = {
+    status: "loading",
+    message: "Loading model for generation…",
+    device: "CPU",
+    logs: [],
+  };
+  await expect(page.locator(".generation-phase")).toHaveText("Generating image…");
   state.runtime = {
     status: "failed",
     message: "Device unavailable",

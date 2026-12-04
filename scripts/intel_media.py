@@ -631,7 +631,7 @@ class IntelMedia:
                         self.start_server(model, event, log, lora_files)
                         self.server_model_files = model_files
                     check_cancel(event)
-                    log("Generating on Intel GPU…")
+                    log("Preparing image on Intel GPU…")
                     started = time.perf_counter()
                     settings = {
                         "prompt": request["prompt"], "width": request["width"], "height": request["height"],
@@ -669,9 +669,10 @@ class IntelMedia:
                     pos = log_offset
                     last_step = 0
                     carry = ""
+                    phase = 0
 
                     def read_server_steps() -> None:
-                        nonlocal pos, last_step, carry
+                        nonlocal pos, last_step, carry, phase
                         if log_file is None:
                             return
                         try:
@@ -681,11 +682,29 @@ class IntelMedia:
                                 pos = stream.tell()
                         except OSError:
                             return
-                        window = carry + chunk
-                        carry = window[-256:]
-                        for match in SAMPLING_STEP.finditer(window):
+                        lines = (carry + chunk).splitlines(keepends=True)
+                        carry = lines.pop() if lines and not lines[-1].endswith(("\r", "\n")) else ""
+                        if carry:
+                            # The sampler writes the carriage return before its next update.
+                            lines.append(carry)
+                        for raw in lines:
+                            line = raw.lstrip()
+                            if line.startswith("[I] sampling started") and phase == 0:
+                                phase = 1
+                                log("Generating on Intel GPU…")
+                            if line.startswith("[I] sampling completed") and phase < 2:
+                                phase = 2
+                                log("Decoding image…")
+                            if phase == 2 or not line.startswith(("|", "[I] Step ", "Step ")):
+                                continue
+                            match = SAMPLING_STEP.search(line)
+                            if match is None:
+                                continue
                             cur, tot = map(int, match.groups())
                             if (expected_steps <= 0 or tot == expected_steps) and last_step < cur <= tot:
+                                if phase == 0:
+                                    phase = 1
+                                    log("Generating on Intel GPU…")
                                 last_step = cur
                                 log(f"Step {cur}/{tot}")
 
@@ -722,6 +741,8 @@ class IntelMedia:
                             raise RuntimeError(f"A selected LoRA did not apply completely. Choose adapters trained for {spec.get('familyLabel', spec['label'])}.")
                         else:
                             log("Applied the selected LoRAs on Intel Vulkan.")
+                    check_cancel(event)
+                    log("Saving image…")
                     image = base64.b64decode(result["images"][0].split(",")[-1], validate=True)
                     output.write_bytes(image)
                     timer = threading.Timer(120, self.expire_server, args=(self.server,))

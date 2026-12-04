@@ -57,6 +57,7 @@ class IntelMediaTests(unittest.TestCase):
             image = BytesIO()
             Image.new("RGB", (640, 768)).save(image, format="PNG")
             response = {"images": [base64.b64encode(image.getvalue()).decode("ascii")]}
+            step_seen = threading.Event()
             def render_with(count):
                 def request(endpoint, settings, timeout):
                     self.assertEqual(endpoint, "/sdapi/v1/txt2img")
@@ -65,7 +66,14 @@ class IntelMediaTests(unittest.TestCase):
                     self.assertEqual(settings["lora"], [adapter])
                     with worker.server_log.open("a", encoding="utf-8") as log:
                         log.write(f"({count} / 756) LoRA tensors have been applied\n")
-                        log.write("[I] sampling started\r  |=======> | 1/12 - 3.48s/it\r  |=======> | 12/12 - 3.48s/it\n")
+                        log.write("[V] prompt contains Step 4/12 and is not progress\n")
+                        log.write("[I] sampling started\r  |=======> | 1/12 - 3.48s/it")
+                    if count == 756:
+                        self.assertTrue(step_seen.wait(3), "Steps must appear before the next carriage return.")
+                    with worker.server_log.open("a", encoding="utf-8") as log:
+                        log.write("\r  |=======> | 12/12 - 3.48s/it\n")
+                        log.write("[I] sampling completed, taking 3.48s --- sampling.cpp:99\n")
+                        log.write("  |=======> | 12/12 - 3.48s/it\r")
                     return response
                 return request
             request = {"model": model, "prompt": "A fox.", "seed": 1,
@@ -73,10 +81,17 @@ class IntelMediaTests(unittest.TestCase):
             event = threading.Event()
             with patch("intel_media.threading.Timer"):
                 worker.request = render_with(756)
-                progress = Mock()
+                def observe(message):
+                    if message == "Step 1/12":
+                        step_seen.set()
+                progress = Mock(side_effect=observe)
                 worker.generate_image(request, root / "complete.png", event, progress)
-                self.assertEqual([call.args[0] for call in progress.call_args_list if call.args[0].startswith("Step ")],
-                                 ["Step 1/12", "Step 12/12"])
+                messages = [call.args[0] for call in progress.call_args_list]
+                self.assertEqual(messages, [
+                    "Preparing image on Intel GPU…", "Generating on Intel GPU…",
+                    "Step 1/12", "Step 12/12", "Decoding image…",
+                    "Applied 756/756 LoRA tensors on Intel Vulkan.", "Saving image…",
+                ])
                 self.assertTrue((root / "complete.png").is_file())
                 worker.request = render_with(755)
                 with self.assertRaisesRegex(RuntimeError, "did not apply completely"):
