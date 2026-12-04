@@ -1,0 +1,156 @@
+{
+  "contextTokens": 4096,
+  "samples": [
+    {
+      "name": "cold text",
+      "seconds": 27.324819500000004,
+      "answer": "Paris",
+      "inputTokens": 30,
+      "outputTokens": 2,
+      "tokensPerSecond": 2.4576736374040955,
+      "timing": {
+        "contextPreparationMs": 45.33600000286242,
+        "firstOutputChunkMs": 765.7200000030571,
+        "prefillMs": 745.046,
+        "decodeMs": 46.815,
+        "evaluatedPromptTokens": 30,
+        "cachedPromptTokens": 0,
+        "runtimeSetupMs": 2404.5564999978524,
+        "deviceDiscoveryMs": 512.8594999987399,
+        "serverReadyMs": 22885.096600002726,
+        "memoryFitMs": 328.54999999999995,
+        "weightLoadMs": 21412.924,
+        "contextSetupMs": 278.35699999999997,
+        "postContextSetupMs": 201.01900000000023,
+        "engineInitializationMs": 61.354,
+        "placementVerificationMs": 0.28339999698800966,
+        "modelReadyMs": 23545.16770000191
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      }
+    },
+    {
+      "name": "warm stream 1–20",
+      "seconds": 2.8829900000000053,
+      "answer": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20",
+      "inputTokens": 44,
+      "outputTokens": 70,
+      "tokensPerSecond": 24.934525498123964,
+      "timing": {
+        "contextPreparationMs": 33.18270000454504,
+        "firstOutputChunkMs": 453.30059999832883,
+        "prefillMs": 436.343,
+        "decodeMs": 2353.798,
+        "evaluatedPromptTokens": 31,
+        "cachedPromptTokens": 13
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      }
+    },
+    {
+      "name": "warm stream 21–40",
+      "seconds": 3.2149015000000074,
+      "answer": "21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40",
+      "inputTokens": 45,
+      "outputTokens": 79,
+      "tokensPerSecond": 24.852439427377732,
+      "timing": {
+        "contextPreparationMs": 16.92940000066301,
+        "firstOutputChunkMs": 520.138699997915,
+        "prefillMs": 456.266,
+        "decodeMs": 2658.61,
+        "evaluatedPromptTokens": 32,
+        "cachedPromptTokens": 13
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      }
+    },
+    {
+      "name": "warm stream 41–60",
+      "seconds": 3.3423457000000054,
+      "answer": "41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60",
+      "inputTokens": 45,
+      "outputTokens": 79,
+      "tokensPerSecond": 24.71775066466037,
+      "timing": {
+        "contextPreparationMs": 28.074800000467803,
+        "firstOutputChunkMs": 509.8766000010073,
+        "prefillMs": 444.071,
+        "decodeMs": 2686.156,
+        "evaluatedPromptTokens": 32,
+        "cachedPromptTokens": 13
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      }
+    },
+    {
+      "name": "vision green",
+      "seconds": 33.869619300000004,
+      "answer": "green",
+      "inputTokens": 180,
+      "outputTokens": 2,
+      "tokensPerSecond": 0.9892288313310059,
+      "timing": {
+        "contextPreparationMs": 46.96949999924982,
+        "firstOutputChunkMs": 1980.8311000015237,
+        "prefillMs": 1948.088,
+        "decodeMs": 39.636,
+        "evaluatedPromptTokens": 180,
+        "cachedPromptTokens": 0,
+        "runtimeSetupMs": 2.446300000883639,
+        "deviceDiscoveryMs": 0.45559999853139743,
+        "serverReadyMs": 27893.556500006525,
+        "memoryFitMs": 354.647,
+        "weightLoadMs": 24013.345,
+        "contextSetupMs": 223.99299999999857,
+        "postContextSetupMs": 2620.1219999999994,
+        "engineInitializationMs": 79.501,
+        "placementVerificationMs": 0.19130000146105886,
+        "modelReadyMs": 28085.204100003466
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      },
+      "projectorDevice": "CPU"
+    },
+    {
+      "name": "vision blue",
+      "seconds": 1.7417324999999984,
+      "answer": "blue",
+      "inputTokens": 180,
+      "outputTokens": 2,
+      "tokensPerSecond": 1.1862016985360406,
+      "timing": {
+        "contextPreparationMs": 12.714800002868287,
+        "firstOutputChunkMs": 1647.730099997716,
+        "prefillMs": 1594.106,
+        "decodeMs": 38.281,
+        "evaluatedPromptTokens": 167,
+        "cachedPromptTokens": 13
+      },
+      "layers": {
+        "gpuLayers": 41,
+        "totalLayers": 41
+      },
+      "projectorDevice": "CPU"
+    }
+  ],
+  "version": "0.1.54",
+  "appSha256": "dbb2a83eabb19c0d8794de5ae36f73d1b9d738c83fd2aba6bc3f1d272f150eae",
+  "installerSha256": "b5d2cbc8cb3d75de7cab50aaa48b37e290a9a51c934f8b6e399c6b3e43bbf6b9",
+  "system": {
+    "gpu": "Intel(R) Arc(TM) B390 GPU",
+    "ramBytes": 68173721600
+  },
+  "downloadBytes": 36910737504,
+  "complete": true
+}

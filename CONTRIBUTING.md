@@ -14,16 +14,24 @@ installation, reliability, accessibility, and docs.
 
 ## Development workflow
 
-1. Create a branch from `main`.
+1. Fetch and prune `origin`. Start from the latest `origin/main`.
 2. Install the Node and Python dependencies described in `README.md`.
 3. Make a focused change with no generated models, outputs, runtimes, or release
    binaries.
 4. Run `npm run check`.
-5. Open a pull request describing the behavior and how it was verified.
+5. For maintainer work, push the verified change directly to `main` without
+   force-pushing. If `main` advances while you work, sync and verify your change
+   again before pushing. Record the new commit and acceptance percentage in
+   the Fern roadmap after each push.
+
+Verify the active GitHub account before posting or publishing on Fern’s behalf.
+
+External contributors without write access can open a pull request from their
+fork. Include the behavior change and how you verified it.
 
 GPU generation is intentionally not part of CI. If a change affects inference,
-include the tested device, resolution, steps, and observed result in the pull
-request.
+include the tested device, resolution, steps, and observed result in the
+verification notes.
 
 ## Desktop chat smoke test
 

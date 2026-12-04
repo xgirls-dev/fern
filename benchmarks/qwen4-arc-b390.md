@@ -2,6 +2,16 @@
 
 Fern ran Qwen4-35B-A3B through llama.cpp Vulkan on Windows with the ggml-org Q4_K_M checkpoint and a 4,096-token context. llama.cpp reported **41 of 41 layers offloaded**. The runtime held about 20.1 GiB of model weights in the Vulkan buffer and 13.1 GiB in system RAM. The Windows download is 36.9 GB including the BF16 vision projector.
 
+## Fern v0.1.54 release installer
+
+| Case | First output | Full reply | Result |
+| --- | ---: | ---: | --- |
+| Cold text | 766 ms after model startup | 27.32 s from Send | Correct answer |
+| Warm text stream, median of three | 510 ms | 3.21 s | **24.9 tokens/s**, 70–79 output tokens |
+| Vision, cold and warm | 1.98 s and 1.65 s after engine startup | 33.87 s and 1.74 s from Send | Both colors correct |
+
+The Windows installer from the [GitHub release build](https://github.com/xgirls-dev/fern/actions/runs/47294306393) was downloaded, matched against GitHub's SHA-256 digest, and installed on the Arc B390 test machine. Fern verified the cached model files against the pinned checksums and registered them through its managed model installer. All six cases passed with all 41 model layers offloaded to Vulkan. The benchmark measured first output in the inference runtime. [Raw release installer results](qwen4-arc-b390-windows-v0.1.54.json)
+
 ## Packaged Fern v0.1.54 candidate
 
 | Case | First output | Full reply | Result |
