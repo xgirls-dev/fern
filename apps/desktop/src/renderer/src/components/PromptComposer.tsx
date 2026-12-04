@@ -2,6 +2,7 @@ import { ComposerModelMenu, type ComposerModel } from "./ComposerModelMenu";
 import { CircleNotchIcon as LoaderCircle } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { DiceFiveIcon as Dices } from "@phosphor-icons/react/dist/csr/DiceFive";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
+import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken";
 import { MagicWandIcon as MagicWand } from "@phosphor-icons/react/dist/csr/MagicWand";
 import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
@@ -68,6 +69,7 @@ interface PromptComposerProps {
   installedModels?: ComposerModel[];
   hasTextModel?: boolean;
   referenceImages: ReferenceAttachment[];
+  restoringReferences: boolean;
   running: boolean;
   busyElsewhere: boolean;
   submitting: boolean;
@@ -86,6 +88,7 @@ export function PromptComposer({
   installedModels,
   hasTextModel = false,
   referenceImages,
+  restoringReferences,
   running,
   busyElsewhere,
   submitting,
@@ -98,6 +101,7 @@ export function PromptComposer({
   onManageModels,
 }: PromptComposerProps) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const replacementSlot = useRef<number | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const preSpecialSettings = useRef<Pick<StudioSettings, "width" | "height" | "steps" | "guidance" | "batchSize" | "device"> | null>(null);
   const [seedDraft, setSeedDraft] = useState(String(settings.seed));
@@ -106,10 +110,11 @@ export function PromptComposer({
   const composerSurface = useRef<HTMLElement>(null);
   const composerToolbar = useRef<HTMLDivElement>(null);
   const seedInput = useRef<HTMLInputElement>(null);
-  const referenceImage = referenceImages[0]?.dataUrl;
+  const hasReferences = referenceImages.length > 0;
   const generateModifier = window.studio.platform === "darwin" ? "Cmd" : "Ctrl";
   const maxReferences = maxReferenceImages(settings.model);
   const referencesInvalid = referenceImages.length > maxReferences;
+  const missingReference = referenceImages.some(({ dataUrl }) => !dataUrl);
   useEffect(() => setSeedDraft(String(settings.seed)), [settings.seed]);
   const [loadingReference, setLoadingReference] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
@@ -145,23 +150,32 @@ export function PromptComposer({
     !submitting &&
     !busyElsewhere &&
     !referencesInvalid &&
+    !missingReference &&
     !loadingReference;
 
   const promptLong =
     settings.prompt.length >= 140 || settings.prompt.split("\n").length >= 3;
 
-  const loadReferences = async (files: File[]) => {
-    if (!files.length || !maxReferences || loadingReference) return;
+  const openReferencePicker = (index: number | null = null) => {
+    if (!fileInput.current) return;
+    replacementSlot.current = index;
+    fileInput.current.multiple = index === null && maxReferences > 1;
+    fileInput.current.click();
+  };
+
+  const loadReferences = async (files: File[], replacement: number | null = null) => {
+    if (!files.length || !maxReferences || loadingReference || restoringReferences) return;
     setReferenceError("");
-    if (files.length + referenceImages.length > maxReferences) {
+    if (replacement === null && files.length + referenceImages.length > maxReferences) {
       setReferenceError(`This model accepts up to ${maxReferences} reference image${maxReferences === 1 ? "" : "s"}. Remove an attachment before adding more.`);
       return;
     }
     setLoadingReference(true);
     onReferenceBusy(true);
     try {
-      const added = await Promise.all(files.map(async (file) => ({ dataUrl: await readReference(file), label: file.name })));
-      await onReferencesChange([...referenceImages, ...added]);
+      const added = await Promise.all((replacement === null ? files : files.slice(0, 1)).map(async (file) => ({ dataUrl: await readReference(file), label: file.name })));
+      await onReferencesChange(replacement === null ? [...referenceImages, ...added] :
+        referenceImages.map((reference, index) => index === replacement ? added[0] : reference));
     } catch (error) {
       setReferenceError(
         error instanceof Error ? error.message : "Could not read that image.",
@@ -186,7 +200,7 @@ export function PromptComposer({
           if (canSubmit) onGenerate();
         }}
         onDragOver={(event) => {
-          if (!maxReferences || !event.dataTransfer.types.includes("Files"))
+          if (restoringReferences || !maxReferences || !event.dataTransfer.types.includes("Files"))
             return;
           event.preventDefault();
           setDragging(true);
@@ -208,18 +222,24 @@ export function PromptComposer({
         }}
       >
         {referenceImages.length ? <div className="composer-references" aria-label="Reference images">
-          {referenceImages.map((reference, index) => <div className="composer-reference" key={`${index}-${reference.label}`}>
-            <img
+          {referenceImages.map((reference, index) => <div className={`composer-reference${reference.dataUrl ? "" : " is-unavailable"}`} key={`${index}-${reference.label}`}>
+            {reference.dataUrl ? <img
               src={reference.dataUrl}
               alt={`Reference ${index + 1}`}
               width={40}
               height={40}
-            />
+            /> : <div className="composer-missing-reference" aria-hidden="true"><ImageBrokenIcon size={20} /></div>}
             <span>
-              <strong>Image {index + 1}</strong>
+              <strong>Image {index + 1}{reference.dataUrl ? "" : " unavailable"}</strong>
               <small title={reference.label}>{reference.label}</small>
             </span>
-            {referenceImages.length > 1 ? <div className="composer-reference-order">
+            {!reference.dataUrl && maxReferences > 0 ? <TooltipIconButton
+              aria-label={`Replace reference ${index + 1}`}
+              tooltip="Replace reference"
+              disabled={loadingReference || restoringReferences}
+              onClick={() => openReferencePicker(index)}
+            ><ImagePlus size={16} aria-hidden="true" /></TooltipIconButton> : null}
+            {reference.dataUrl && referenceImages.length > 1 ? <div className="composer-reference-order">
               <TooltipIconButton disabled={index === 0 || loadingReference} aria-label={`Move reference ${index + 1} earlier`} tooltip="Move earlier" onClick={() => { const next = [...referenceImages]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onReferencesChange(next); }}><ArrowLeft size={14} aria-hidden="true" /></TooltipIconButton>
               <TooltipIconButton disabled={index === referenceImages.length - 1 || loadingReference} aria-label={`Move reference ${index + 1} later`} tooltip="Move later" onClick={() => { const next = [...referenceImages]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; onReferencesChange(next); }}><ArrowRight size={14} aria-hidden="true" /></TooltipIconButton>
             </div> : null}
@@ -248,7 +268,7 @@ export function PromptComposer({
           autoComplete="off"
           spellCheck={true}
           placeholder={
-            referenceImage
+            hasReferences
               ? referenceImages.length > 1 ? "Describe how to combine or edit these images…" : "Describe how you want to change this image…"
               : "Describe an image…"
           }
@@ -277,16 +297,19 @@ export function PromptComposer({
                     hidden
                     aria-label="Reference image file"
                     onChange={(event) => {
-                      void loadReferences(Array.from(event.target.files ?? []));
+                      const index = replacementSlot.current;
+                      replacementSlot.current = null;
+                      void loadReferences(Array.from(event.target.files ?? []), index);
                       event.target.value = "";
+                      event.target.multiple = maxReferences > 1;
                     }}
                   />
                   <TooltipIconButton
                     className="composer-tool"
                     tooltip={`Add reference images (${referenceImages.length}/${maxReferences})`}
                     aria-label="Add reference image"
-                    disabled={loadingReference || referenceImages.length >= maxReferences}
-                    onClick={() => fileInput.current?.click()}
+                    disabled={loadingReference || restoringReferences || referenceImages.length >= maxReferences}
+                    onClick={() => openReferencePicker()}
                   >
                     <ImagePlus size={16} aria-hidden="true" />
                   </TooltipIconButton>
@@ -507,11 +530,12 @@ export function PromptComposer({
         </p>
       ) : null}
       {referencesInvalid ? <p className="composer-error" role="alert">{maxReferences ? `This model supports ${maxReferences} reference image. Remove extra attachments or switch to Klein.` : "This model generates from text only. Remove the references or select Klein to edit them."}</p> : null}
+      {missingReference && !referencesInvalid ? <p className="composer-error" role="alert">Replace or remove unavailable reference images to generate.</p> : null}
       <div className="composer-caption">
         <span>
           {busyElsewhere ? "Another thread is rendering on this device" : running ? "" : "Your prompts and images stay on this device"}
         </span>
-        {ready && !running && !busyElsewhere ? (
+        {ready && !missingReference && !running && !busyElsewhere ? (
           <span className="composer-keyboard-hint"><span className="ui-composer-kbd">{generateModifier}+Enter</span> to generate</span>
         ) : null}
       </div>

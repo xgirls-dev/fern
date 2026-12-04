@@ -1,5 +1,19 @@
 export interface ReferenceAttachment { dataUrl: string; label: string }
 
+export async function restoreImageReferences(saved: ReferenceAttachment[], labels: string[]): Promise<ReferenceAttachment[]> {
+  return Promise.all(Array.from({ length: Math.max(saved.length, labels.length) }, async (_, index) => {
+    const label = saved[index]?.label || labels[index] || `Reference ${index + 1}`;
+    const dataUrl = saved[index]?.dataUrl;
+    if (dataUrl && /^data:image\/(?:png|jpeg|webp);base64,/i.test(dataUrl)) {
+      try {
+        await validateReference(dataUrl);
+        return { label, dataUrl };
+      } catch { /* Keep the slot available for replacement. */ }
+    }
+    return { label, dataUrl: "" };
+  }));
+}
+
 export async function readReference(file: File): Promise<string> {
   if (!["image/png", "image/jpeg", "image/webp"].includes(file.type))
     throw new Error("Choose a PNG, JPEG, or WebP image.");

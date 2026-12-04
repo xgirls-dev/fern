@@ -3052,7 +3052,9 @@ code {
 .composer-references .composer-reference { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 1 1 210px; margin: 0; padding: 5px 4px; border: 0; border-radius: 8px; background: var(--secondary-bg); }
 .composer-reference > span { flex: 1; min-width: 0; }
 .composer-reference img { flex: 0 0 40px; border-radius: 5px; object-fit: cover; }
+.composer-missing-reference { display: grid; flex: 0 0 40px; height: 40px; place-items: center; color: var(--muted); }
 .composer-reference strong, .composer-reference small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-reference.is-unavailable strong { white-space: normal; }
 .composer-reference-order { display: flex; flex: 0 0 auto; }
 .composer-reference-hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 11px; }
 @media (max-width: 760px) {

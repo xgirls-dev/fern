@@ -112,11 +112,15 @@ export function App() {
   const [runtimeDismissed, setRuntimeDismissed] = useState(true);
   const [referenceBusy, setReferenceBusy] = useState(false);
   const attachReference = (dataUrl: string, label: string) => {
+    if (studio.referenceLoading) throw new Error("Wait for Fern to finish restoring the references.");
     const limit = maxReferenceImages(studio.settings.model);
     if (limit > 1) {
+      const missing = studio.referenceImages.findIndex((reference) => !reference.dataUrl);
+      if (missing >= 0) return studio.setReferenceImages(studio.referenceImages.map((reference, index) => index === missing ? { dataUrl, label } : reference));
       if (studio.referenceImages.length >= limit) throw new Error(`Klein accepts up to ${limit} references. Remove an attachment in the composer first.`);
-      studio.setReferenceImages([...studio.referenceImages, { dataUrl, label }]);
-    } else studio.setReferenceImages([{ dataUrl, label }]);
+      return studio.setReferenceImages([...studio.referenceImages, { dataUrl, label }]);
+    }
+    return studio.setReferenceImages([{ dataUrl, label }]);
   };
   const lightboxOpen = Boolean(lightboxImage);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1297,6 +1301,7 @@ export function App() {
                         }
                         settings={studio.settings}
                         referenceImages={studio.referenceImages}
+                        restoringReferences={studio.referenceLoading}
                         running={studio.activeThreadRunning}
                         submitting={studio.submitting}
                         ready={
@@ -1370,6 +1375,8 @@ export function App() {
                           computeDevice={compute.device}
                           referenceImage={studio.referenceImage}
                           referenceCount={studio.referenceImages.length}
+                          missingReferenceCount={studio.referenceImages.filter((reference) => !reference.dataUrl).length}
+                          restoringReferences={studio.referenceLoading}
                           referenceLabel={studio.referenceLabel}
                           onSettingsChange={(patch) =>
                             studio.updateSettings(patch, studio.activeThread.id)
@@ -1378,10 +1385,7 @@ export function App() {
                             attachReference(dataUrl, label);
                           }}
                           onClearReference={() => {
-                            studio.setReferenceImage("");
-                            studio.setReferenceLabel(
-                              "No reference image. Text-to-image mode.",
-                            );
+                            void studio.setReferenceImages([]);
                           }}
                           onUseOutputAsReference={async () => {
                             if (!previewUrl || !studio.preview) return;
@@ -1403,7 +1407,7 @@ export function App() {
                                 },
                               );
                               await validateReference(dataUrl);
-                              attachReference(dataUrl, studio.preview.name);
+                              await attachReference(dataUrl, studio.preview.name);
                             } finally {
                               setReferenceBusy(false);
                             }

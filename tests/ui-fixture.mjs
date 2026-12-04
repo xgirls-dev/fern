@@ -266,8 +266,11 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     });
   });
   await page.route("**/api/flux2/generate", (r) => {
-    state.payloads.push(r.request().postDataJSON());
-    return r.fulfill({ json: { ok: true } });
+    const payload = r.request().postDataJSON();
+    state.payloads.push(payload);
+    const job = { ...state.job, id: payload.requestId, threadId: payload.thread_id, status: "complete", output: null };
+    if (payload.requestId) state.imageRequests.set(payload.requestId, job);
+    return r.fulfill({ status: 202, json: { job } });
   });
   const dir = process.env.FERN_UI_SCREENSHOTS || "artifacts/ux-verification";
   await mkdir(dir, { recursive: true });

@@ -100,7 +100,7 @@ export async function restoreWorkspaceSeed(): Promise<void> {
     if ((!imageIds.has(id) && !videoIds.has(id)) || !Array.isArray(images) ||
       images.length > (videoIds.has(id) ? 1 : 4) || !images.every((image) =>
       record(image) && typeof image.label === "string" && typeof image.dataUrl === "string" &&
-      /^data:image\/(?:png|jpeg|webp);base64,/i.test(image.dataUrl))) {
+      ((imageIds.has(id) && image.dataUrl === "") || /^data:image\/(?:png|jpeg|webp);base64,/i.test(image.dataUrl)))) {
       throw new Error("This backup contains invalid image references.");
     }
     return [id, images];

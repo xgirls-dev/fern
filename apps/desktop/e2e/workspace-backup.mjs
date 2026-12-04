@@ -32,6 +32,7 @@ const videoDraft = { id: videoId, title: "Video workshop", prompt: "Unsent video
 const attachment = "chat-image-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVlgAAAAASUVORK5CYII=", "base64");
 const reference = { dataUrl: `data:image/png;base64,${png.toString("base64")}`, label: "Reference to keep" };
+const imageReferences = testUpgrade ? [reference] : [reference, { dataUrl: "", label: "Missing source.png" }];
 const assets = {
   "outputs/poster.png": png,
   "outputs/take.wav": Buffer.from("audio file"),
@@ -177,13 +178,14 @@ try {
   } else {
     await savedTextWorkspace(page, chat);
   }
-  await page.evaluate(async ({ imageId, audioId, reference, videoDraft }) => {
+  await page.evaluate(async ({ imageId, audioId, reference, imageReferences, videoDraft }) => {
     localStorage.setItem("fern-last-workspace:v1", "text");
     localStorage.setItem("fern-sidebar-collapsed", "false");
     localStorage.setItem("fern-studio-settings:v3", JSON.stringify({ theme: "dark", model: "4b" }));
     localStorage.setItem("fern-threads:v1", JSON.stringify({ activeId: imageId, threads: [{
       id: imageId, title: "Image workshop", settings: { prompt: "Unsent image draft", model: "4b" },
       imageNames: ["poster.png"], updatedAt: 20, previewName: "poster.png",
+      referenceLabels: imageReferences.map(({ label }) => label),
     }] }));
     localStorage.setItem("fern-qwen3-tts-threads:v1", JSON.stringify({ activeId: audioId, threads: [{
       id: audioId, title: "Speech workshop", text: "Unsent speech draft", outputs: [], updatedAt: 30,
@@ -198,13 +200,13 @@ try {
       request.onsuccess = () => {
         const db = request.result;
         const transaction = db.transaction("images", "readwrite");
-        transaction.objectStore("images").put([reference], imageId);
+        transaction.objectStore("images").put(imageReferences, imageId);
         if (videoDraft) transaction.objectStore("images").put([reference], videoDraft.id);
         transaction.oncomplete = () => { db.close(); resolve(); };
         transaction.onabort = () => { db.close(); reject(transaction.error); };
       };
     });
-  }, { imageId, audioId, reference, videoDraft: testUpgrade ? null : videoDraft });
+  }, { imageId, audioId, reference, imageReferences, videoDraft: testUpgrade ? null : videoDraft });
 
   await page.reload();
   if (usesLegacyStorage) {
@@ -248,7 +250,7 @@ try {
   assert.equal(snapshot.chats.threads[0].versions[0].messages[1].content, "The earlier image was **charcoal**.");
   assert.equal(snapshot.chats.threads[0].systemPrompt, "Keep the answer brief");
   assert.equal(snapshot.images.threads[0].settings.prompt, "Unsent image draft");
-  assert.deepEqual(snapshot.imageReferences[imageId], [reference]);
+  assert.deepEqual(snapshot.imageReferences[imageId], imageReferences);
   assert.equal(snapshot.speech.threads[0].text, "Unsent speech draft");
   if (!testUpgrade) {
     assert.deepEqual(snapshot.videos, { activeId: videoId, threads: [videoDraft] });
@@ -327,8 +329,13 @@ try {
       transaction.onabort = () => { db.close(); reject(transaction.error); };
     };
   }), imageId);
-  assert.deepEqual(restoredReferences, [reference]);
+  assert.deepEqual(restoredReferences, imageReferences);
   if (!testUpgrade) {
+    assert.deepEqual(recoveredState.image.referenceLabels, imageReferences.map(({ label }) => label));
+    await page.locator(`.sidebar-thread-button[data-thread-id="${imageId}"]`).click();
+    await expect(page.getByRole("textbox", { name: "Image prompt" })).toHaveValue("Unsent image draft");
+    await expect(page.locator(".composer-reference").nth(1)).toContainText("Missing source.png");
+    await expect(page.getByRole("button", { name: "Replace reference 2" })).toBeVisible();
     const thread = page.getByRole("button", { name: "Video thread: Video workshop", exact: true });
     await thread.click();
     await expect(page.getByRole("textbox", { name: "Motion prompt" })).toHaveValue(videoDraft.prompt);

@@ -63,6 +63,7 @@ export interface ImageThread {
   previewName: string | null;
   imageNames: string[];
   referenceLabel: string;
+  referenceLabels?: string[];
 }
 
 export interface ThreadWorkspace {
@@ -102,6 +103,15 @@ export function createImageThread(settings: StudioSettings): ImageThread {
     imageNames: [],
     referenceLabel: "No reference image.",
   };
+}
+
+export function expectedImageReferences(thread: ImageThread): string[] {
+  if (Array.isArray(thread.referenceLabels)) return thread.referenceLabels.slice(0, 4).map((label, index) =>
+    typeof label === "string" && label ? label : `Reference ${index + 1}`);
+  const label = thread.referenceLabel;
+  if (typeof label !== "string" || !label || label.startsWith("No reference image")) return [];
+  const match = label.match(/^(?:Original render · )?([1-4]) references?(?: images?)?$/);
+  return match ? Array.from({ length: Number(match[1]) }, (_, index) => `Reference ${index + 1}`) : [label];
 }
 
 export function hasImageThreadWork(thread: ImageThread): boolean {
@@ -178,7 +188,10 @@ function referencesDatabase(): Promise<IDBDatabase> {
 function restoreReferences(value: unknown): ReferenceAttachment[] {
   if (typeof value === "string") return value ? [{ dataUrl: value, label: "Reference image" }] : [];
   return Array.isArray(value)
-    ? value.filter((item): item is ReferenceAttachment => item && typeof item.dataUrl === "string" && typeof item.label === "string").slice(0, 4)
+    ? Array.from(value.slice(0, 4), (item) => ({
+        dataUrl: typeof item?.dataUrl === "string" ? item.dataUrl : "",
+        label: typeof item?.label === "string" ? item.label : "",
+      }))
     : [];
 }
 

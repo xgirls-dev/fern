@@ -13,6 +13,7 @@ import {
 } from "../lib/api";
 import {
   createImageThread,
+  expectedImageReferences,
   hasImageThreadWork,
   IMAGE_REQUEST_TIMEOUT_MS,
   loadPendingImageRequest,
@@ -36,7 +37,7 @@ import type {
 
 import { notify } from "../lib/notifications";
 import { reuseUnchangedStatus } from "../lib/statusSnapshot";
-import type { ReferenceAttachment } from "../lib/reference";
+import { readReference, restoreImageReferences, type ReferenceAttachment } from "../lib/reference";
 import { imageDimensionLimits } from "../lib/imageDimensions";
 import { APPLE_IMAGE_MODEL, fixedImagePreset, maxReferenceImages, selectedImageLoras, supportsImageLoras } from "../lib/imageModels";
 
@@ -327,9 +328,13 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   useEffect(() => {
     const id = activeThread.id;
     const revision = ++referenceRevision.current;
+    const owner = workspaceRef.current.threads.find((thread) => thread.id === id);
+    const labels = owner ? expectedImageReferences(owner) : [];
     setReferenceImageState("");
     setReferenceLoading(true);
     readThreadReferences(id)
+      .catch(() => labels.length ? [] : [{ dataUrl: "", label: "Saved reference" }])
+      .then((saved) => restoreImageReferences(saved, labels))
       .then((images) => {
         if (
           workspaceRef.current.activeId === id &&
@@ -338,12 +343,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
           referenceImagesRef.current = images;
           setReferenceImagesState(images);
         }
-      })
-      .catch(() => {
-        if (workspaceRef.current.activeId === id)
-          setError(
-            "Could not restore this thread's reference image. Attach it again before generating.",
-          );
       })
       .finally(() => {
         if (
@@ -360,25 +359,28 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       if (workspaceRef.current.activeId !== id) return;
       const revision = ++referenceRevision.current;
       const next = images.slice(0, 4);
-      referenceImagesRef.current = next;
       setReferenceLoading(true);
-      commitWorkspace((current) => ({
-        ...current,
-        threads: current.threads.map((thread) => thread.id === id ? {
-          ...thread,
-          referenceLabel: next.length > 1 ? `${next.length} reference images` : next[0]?.label ?? "No reference image.",
-        } : thread),
-      }));
       try {
         // Persist the owning thread before exposing saved attachments. A reload
         // must not create a new first-run thread or abort an unfinished write.
         saveThreadWorkspace(workspaceRef.current);
         await writeThreadReference(id, next);
+        commitWorkspace((current) => ({
+          ...current,
+          threads: current.threads.map((thread) => thread.id === id ? {
+            ...thread,
+            referenceLabel: next.length > 1 ? `${next.length} reference images` : next[0]?.label ?? "No reference image.",
+            referenceLabels: next.map(({ label }) => label),
+          } : thread),
+        }));
         if (workspaceRef.current.activeId === id && referenceRevision.current === revision) {
+          referenceImagesRef.current = next;
           setReferenceImagesState(next);
         }
       } catch {
-        setError("Could not save the reference images for this thread.");
+        if (workspaceRef.current.activeId === id && referenceRevision.current === revision) {
+          setError("Could not save the reference images for this thread.");
+        }
       } finally {
         if (workspaceRef.current.activeId === id && referenceRevision.current === revision) {
           setReferenceLoading(false);
@@ -387,24 +389,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     },
     [activeThread.id, commitWorkspace],
   );
-  const setReferenceImage = useCallback((image: string) => setReferenceImages(image ? [{ dataUrl: image, label: "Reference image" }] : []), [setReferenceImages]);
-
-  const setReferenceLabel = useCallback(
-    (label: string) => {
-      if (workspaceRef.current.activeId !== activeThread.id) return;
-      if (referenceImagesRef.current.length) setReferenceImages(referenceImagesRef.current.map((item, index) => index === 0 ? { ...item, label } : item));
-      commitWorkspace((current) => ({
-        ...current,
-        threads: current.threads.map((thread) =>
-          thread.id === current.activeId
-            ? { ...thread, referenceLabel: label }
-            : thread,
-        ),
-      }));
-    },
-    [activeThread.id, commitWorkspace, setReferenceImages],
-  );
-
   const setPreview = useCallback(
     (image: ImageRecord | null) => {
       setPreviewState(image);
@@ -876,7 +860,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const generate = useCallback(async () => {
-    if (submitting || running || referenceLoading || pendingImageRef.current) return;
+    if (submitting || running || referenceLoading || pendingImageRef.current || referenceImagesRef.current.some(({ dataUrl }) => !dataUrl)) return;
     const generationThreadId = workspaceRef.current.activeId;
     if (!settings.prompt.trim()) {
       setError("Prompt is required.");
@@ -1063,28 +1047,28 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       thread.previewName = image.name;
       const referenceUrls = image.referenceUrls?.length ? image.referenceUrls : image.referenceUrl ? [image.referenceUrl] : [];
       if (referenceUrls.length) {
+        const references = await Promise.all(referenceUrls.slice(0, 4).map(async (referenceUrl, index) => {
+          const label = `Original reference ${index + 1}`;
+          try {
+            const response = await fetch(resolveAssetUrl(referenceUrl), { signal: AbortSignal.timeout(10_000) });
+            if (response.ok) {
+              const blob = await response.blob();
+              return { label, dataUrl: await readReference(new File([blob], label, { type: blob.type })) };
+            }
+          } catch { /* Preserve the numbered slot when the original cannot be opened. */ }
+          return { label, dataUrl: "" };
+        }));
+        thread.referenceLabels = references.map(({ label }) => label);
+        thread.referenceLabel = `Original render · ${references.length} reference${references.length === 1 ? "" : "s"}`;
         try {
-          const references = await Promise.all(referenceUrls.map(async (referenceUrl, index) => {
-          const response = await fetch(resolveAssetUrl(referenceUrl));
-          if (!response.ok) throw new Error("Reference unavailable");
-          const blob = await response.blob();
-          const url = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          return { dataUrl: url, label: `Original reference ${index + 1}` };
-          }));
           await writeThreadReference(thread.id, references);
-          thread.referenceLabel = `Original render · ${references.length} reference${references.length === 1 ? "" : "s"}`;
         } catch {
-          notify(
-            "Original reference could not be restored. Attach it before generating this variation.",
-            "error",
-          );
+          notify("Could not save the original references for this variation.", "error");
         }
-      } else if (image.referenceUsed !== false) {
+      } else if (image.referenceUsed) {
+        thread.referenceLabels = ["Original reference"];
+        thread.referenceLabel = "Original reference";
+      } else if (image.referenceUsed === undefined) {
         notify(
           "Reference history is unavailable for this image. The variation starts without a reference.",
           "info",
@@ -1249,9 +1233,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     referenceImage,
     referenceImages,
     setReferenceImages,
-    setReferenceImage,
     referenceLabel,
-    setReferenceLabel,
     preview,
     setPreview,
     submitting: submitting || (ready && !!pendingImage && !running),

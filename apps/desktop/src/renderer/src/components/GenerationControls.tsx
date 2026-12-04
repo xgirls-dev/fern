@@ -82,6 +82,8 @@ interface GenerationControlsProps {
   computeDevice: "GPU" | "CPU";
   referenceImage: string;
   referenceCount?: number;
+  missingReferenceCount: number;
+  restoringReferences: boolean;
   referenceLabel: string;
   onSettingsChange: (patch: Partial<StudioSettings>) => void;
   onReferenceChange: (dataUrl: string, label: string) => void;
@@ -158,6 +160,8 @@ export function GenerationControls({
   computeDevice,
   referenceImage,
   referenceCount = referenceImage ? 1 : 0,
+  missingReferenceCount,
+  restoringReferences,
   referenceLabel,
   onSettingsChange,
   onReferenceChange,
@@ -294,6 +298,7 @@ export function GenerationControls({
   const onReferenceDrop = async (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setReferenceDragActive(false);
+    if (restoringReferences) return;
     const file = event.dataTransfer.files[0];
     if (!file) return;
     setReferenceBusy(true);
@@ -494,19 +499,19 @@ export function GenerationControls({
                 )}
                 <div className="dropzone-copy">
                   <strong>
-                    {referenceImage
+                    {missingReferenceCount > 0 ? `${missingReferenceCount} ${missingReferenceCount === 1 ? "reference" : "references"} unavailable` : referenceImage
                       ? `${referenceCount} reference${referenceCount === 1 ? "" : "s"} attached`
                       : "Add a reference image"}
                   </strong>
                   <span>
-                    {referenceImage
+                    {missingReferenceCount > 0 ? "Replace a missing reference here or choose its slot in the composer." : referenceImage
                       ? referenceLabel
                       : "Drop an image here, or choose a file to guide the render."}
                   </span>
                 </div>
                 <Button
                   variant="secondary"
-                  disabled={referenceBusy}
+                  disabled={referenceBusy || restoringReferences}
                   onClick={() => {
                     setReferenceBusy(true);
                     onReferenceBusy(true);
@@ -516,19 +521,20 @@ export function GenerationControls({
                     });
                   }}
                 >
-                  {referenceImage && maxReferenceImages(settings.model) > 1 ? "Add image" : referenceImage ? "Replace image" : "Choose image"}
+                  {missingReferenceCount > 0 ? "Replace missing image" : referenceImage && maxReferenceImages(settings.model) > 1 ? "Add image" : referenceImage ? "Replace image" : "Choose image"}
                 </Button>
               </div>
               <div className="meta-actions">
                 <Button
                   variant="secondary"
+                  disabled={referenceBusy || restoringReferences}
                   onClick={onClearReference}
                 >
                   Clear references
                 </Button>
                 <Button
                   variant="secondary"
-                  disabled={!canUseOutput || referenceBusy}
+                  disabled={!canUseOutput || referenceBusy || restoringReferences}
                   onClick={() => {
                     setReferenceError("");
                     setReferenceBusy(true);
