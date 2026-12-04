@@ -141,7 +141,7 @@ export interface TextMessage {
     omittedDocumentNames?: string[];
     runtimeTiming?: { prefillMs?: number; evaluatedPromptTokens?: number; cachedPromptTokens?: number };
     context?: {
-      size: number; compactedMessages: number; images: number; imageNames?: string[];
+      size?: number; compactedMessages?: number; images?: number; imageNames?: string[];
       omittedImages?: number; unavailableImages?: number; reusedImageName?: string;
     };
   };
@@ -445,6 +445,8 @@ export function textResponseMetrics(metrics: TextMessage["metrics"] | null): Tex
     : undefined;
   const requestContext = context && {
     ...context, imageNames,
+    size: contextCount(context.size),
+    images: hasNumber(context.images, 0, Number.MAX_SAFE_INTEGER, true) ? context.images : undefined,
     omittedImages: contextCount(context.omittedImages),
     unavailableImages: contextCount(context.unavailableImages),
     reusedImageName: isOutputImage(context.reusedImageName) && imageNames?.includes(context.reusedImageName) ? context.reusedImageName : undefined,

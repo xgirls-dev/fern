@@ -234,13 +234,17 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
     timing.evaluatedPromptTokens === undefined ? undefined : `${timing.evaluatedPromptTokens.toLocaleString()} ${timing.evaluatedPromptTokens === 1 ? "token" : "tokens"} processed`,
     timing.cachedPromptTokens === undefined ? undefined : `${timing.cachedPromptTokens.toLocaleString()} ${timing.cachedPromptTokens === 1 ? "token" : "tokens"} reused`,
   ].filter(Boolean).join(" · ");
+  const contextDetails = showDetails && runtimeContext && [
+    runtimeContext.size === undefined ? undefined : `${runtimeContext.size.toLocaleString()} token context`,
+    runtimeContext.images === undefined ? undefined : `${runtimeContext.images} ${runtimeContext.images === 1 ? "image" : "images"}`,
+  ].filter(Boolean).join(" · ");
   const detailPanel = showDetails ? <div className={`text-response-details${showContextDetails ? " text-response-details--context" : ""}`} id={detailsId} role="region" aria-label="Response details">
     <span className="text-message-label">{modelName ?? "Local model"}</span>
     {message.metrics && <span>
       {[message.metrics.backend, message.metrics.device, `${message.metrics.inputTokens} in / ${message.metrics.outputTokens} out`, `${message.metrics.tokensPerSecond.toFixed(1)} tokens/s`, `${message.metrics.generationSeconds.toFixed(1)} s`].filter(Boolean).join(" · ")}
       {promptDetails && <><br />{promptDetails}</>}
       <br />Temperature {message.metrics.temperature ?? "unknown"} · Top P {message.metrics.topP ?? "unknown"} · Seed {message.metrics.seed ?? "unknown"} · Max tokens {message.metrics.maxNewTokens ?? "unknown"}
-      {runtimeContext && <><br />{runtimeContext.size.toLocaleString()} token context · {runtimeContext.images} {runtimeContext.images === 1 ? "image" : "images"}</>}
+      {contextDetails && <><br />{contextDetails}</>}
     </span>}
     {(requestContext || runtimeContext?.compactedMessages || runtimeContext?.omittedImages || runtimeContext?.unavailableImages || reusedImage || omittedDocumentCount > 0) ? <ul className="text-context-details-list">
       {!!requestContext?.omittedMessages && <li>{describeContextCount(requestContext.omittedMessages, "earlier message", "left out of the request")}</li>}

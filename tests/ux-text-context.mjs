@@ -26,8 +26,17 @@ const { page, state, close, errors } = await fixture({
     { id, title: "The long notebook", modelId: "local", contextSize: 4096, maxNewTokens: 8192, messages },
     { id: "text-thread-oversized-current", title: "Oversized current prompt", modelId: "openvino",
       messages: [{ id: "oversized-current", role: "user", content: longPrompt, createdAt: 1 }] },
+    { id: "text-thread-openvino-vision", title: "OpenVINO vision", modelId: "qwen4",
+      messages: [{ id: "openvino-greeting", role: "user", content: "Hello.", createdAt: 1 }] },
   ] },
-  textStatus: { models: [{ name: "Local model", id: "local", format: "gguf", installed: true }, { name: "OpenVINO model", id: "openvino", format: "openvino", installed: true }], ggufAvailable: true, runtimeAvailable: true, job: { status: "idle", id: null } },
+  textStatus: {
+    models: [
+      { name: "Local model", id: "local", format: "gguf", installed: true },
+      { name: "OpenVINO model", id: "openvino", format: "openvino", installed: true },
+      { name: "Qwen4", id: "qwen4", format: "openvino-vlm", supportsVision: true, installed: true },
+    ],
+    ggufAvailable: true, runtimeAvailable: true, job: { status: "idle", id: null },
+  },
 });
 
 const button = (name) => page.getByRole("button", { name, exact: true });
@@ -154,6 +163,32 @@ try {
   await expect(page.getByRole("alert")).toContainText("The current prompt exceeds 20,000 characters. Edit it before sending.");
   assert.equal(state.textRequests.length, 3);
   await expect(feed.getByRole("article", { name: "Your message" })).toHaveText(/^A prior prompt/);
+
+  await button("Chat: OpenVINO vision").click();
+  const qwenDetails = reply.getByRole("region", { name: "Response details" });
+  const imageCounts = [[], ["red.png"]];
+  for (const [index, imageNames] of imageCounts.entries()) {
+    await composer.fill(`Qwen4 request ${index + 1}`);
+    await button("Send message").click();
+    await expect.poll(() => state.textRequests.length).toBe(4 + index);
+    assert.equal(state.textRequests.at(-1).modelId, "qwen4");
+    const answer = `Qwen4 reply ${index + 1}`;
+    // The VLM worker returns its image count and filenames without a context window.
+    state.textStatus.job = { ...state.textStatus.job, status: "complete", partialText: answer, finishedAt: Date.now() / 1000,
+      result: { inputTokens: 85, outputTokens: 8, generationSeconds: 0.096, tokensPerSecond: 83,
+        device: "CPU", backend: "openvino", context: { images: imageNames.length, imageNames },
+        runtimeTiming: { prefillMs: 30, evaluatedPromptTokens: 85, cachedPromptTokens: 0 } } };
+    await expect(reply).toContainText(answer);
+    await chooseMessageAction(reply, "Response details");
+    await expect(qwenDetails).toContainText(imageNames.length ? "1 image" : "0 images");
+    await expect(qwenDetails).toContainText("85 in / 8 out");
+    await expect(qwenDetails).toContainText("Prompt processing 30 ms");
+    await expect(qwenDetails).not.toContainText("token context");
+  }
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(reply).toContainText("Qwen4 reply 2");
+  await chooseMessageAction(reply, "Response details");
+  await expect(qwenDetails).toContainText("1 image");
   assert.deepEqual(errors, []);
   console.log("Request limits preserve the stored transcript and report omitted, shortened, and summarized history per response.");
 } finally {
