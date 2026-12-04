@@ -63,9 +63,20 @@ Set `FERN_E2E_EXECUTABLE` to run against the packaged app. To check an upgrade, 
 
 Add user-visible changes to `CHANGELOG.md` under **Unreleased** as they land.
 Before a release, move those notes into a dated `## [version]` section and group
-them under **Added**, **Improved**, or **Fixed**. The release workflow requires
-that section and publishes it as the GitHub Release description, including when
-rebuilding an existing release tag.
+them under **Added**, **Improved**, or **Fixed**. The release workflow uses that
+section for the GitHub Release description.
+
+Use **verify_only** to test the packages for the current commit in GitHub
+Actions. The packages stay attached to that workflow run.
+
+Use **stage_only** to upload a draft for installer testing. Promotion with
+**tested_windows_sha256** checks the staged commit and the digest of every
+package and updater file against the build receipt. If main has moved since
+staging, enter the staged tag and dispatch from main. The staged commit must
+still be in its history.
+
+An **only_extra_platforms** rebuild can update Linux AppImage and Apple Silicon
+assets from the commit that the existing release tag already names.
 
 New model support should include a pinned catalog, safe download and removal
 behavior, packaging-resource entries, model-specific control constraints,

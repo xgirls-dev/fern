@@ -24,28 +24,54 @@ on:
         description: Build and upload only Linux AppImage and macOS arm64 to an existing release
         type: boolean
         default: false
+      verify_only:
+        description: Build and verify all packages as workflow artifacts
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  contents: read
 
 jobs:
-  windows-installer:
+  prepare:
     if: >-
-      !inputs.tested_windows_sha256 &&
-      !inputs.only_extra_platforms &&
-      (github.event_name != 'push' ||
-      startsWith(github.ref_name, 'v') ||
-      contains(github.event.head_commit.message, '[publish-release]'))
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      contains(github.event.head_commit.message, '[publish-release]')
+    runs-on: ubuntu-latest
+    permissions:
+      # GitHub requires push access to inspect a draft release.
+      contents: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      source: ${{ steps.plan.outputs.source }}
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and verify the release target
+        id: plan
+        env:
+          GH_TOKEN: ${{ !inputs.verify_only && github.token || '' }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          STAGE_ONLY: ${{ inputs.stage_only }}
+          ONLY_EXTRAS: ${{ inputs.only_extra_platforms }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          TESTED_WINDOWS_SHA256: ${{ inputs.tested_windows_sha256 }}
+        run: python3 scripts/release_workflow.py plan
+
+  windows-installer:
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'tested' && needs.prepare.outputs.mode != 'extras'
     runs-on: windows-latest
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ needs.prepare.outputs.source }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -97,89 +123,20 @@ jobs:
           $env:FERN_E2E_EXECUTABLE = Join-Path $PWD 'apps\desktop\release\win-unpacked\Fern.exe'
           node apps/desktop/e2e/smoke.mjs
           if ($LASTEXITCODE -ne 0) { throw "Packaged Fern smoke test failed." }
-      - name: Upload installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          STAGE_ONLY: ${{ inputs.stage_only }}
-        shell: pwsh
-        run: |
-          $installers = @(Get-ChildItem -Path "apps/desktop/release" -Recurse -Filter "Fern-Setup-*.exe" -File)
-          if ($installers.Count -ne 1) {
-            $found = @(Get-ChildItem -Path "apps/desktop/release" -Recurse -File | Select-Object -ExpandProperty FullName)
-            throw "Expected exactly one Fern-Setup-*.exe, found $($installers.Count). Files: $($found -join '; ')"
-          }
-          $installer = $installers[0]
-          if ($installer.Length -le 0) { throw "Installer is empty: $($installer.FullName)" }
-
-          $package = Get-Content -Raw "package.json" | ConvertFrom-Json
-          $desktopPackage = Get-Content -Raw "apps/desktop/package.json" | ConvertFrom-Json
-          if ($package.version -ne $desktopPackage.version) {
-            throw "Version mismatch: package.json ($($package.version)) != apps/desktop/package.json ($($desktopPackage.version))."
-          }
-          if ($env:GITHUB_REF_TYPE -eq "tag") {
-            $tag = $env:GITHUB_REF_NAME
-          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch" -and $env:RELEASE_TAG) {
-            $tag = $env:RELEASE_TAG
-          } else {
-            $tag = "v$($package.version)"
-          }
-
-          $version = $tag -replace '^v', ''
-          $changelog = Get-Content -Raw "CHANGELOG.md"
-          $escapedVersion = [regex]::Escape($version)
-          $notesPattern = "(?ms)^## \[$escapedVersion\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)"
-          $notesMatch = [regex]::Match($changelog, $notesPattern)
-          if (-not $notesMatch.Success -or [string]::IsNullOrWhiteSpace($notesMatch.Groups[1].Value)) {
-            throw "CHANGELOG.md must contain a non-empty section for [$version] before publishing $tag."
-          }
-          $notesPath = Join-Path $env:RUNNER_TEMP "fern-release-notes.md"
-          Set-Content -Path $notesPath -Value $notesMatch.Groups[1].Value.Trim() -Encoding utf8NoBOM
-
-          $uploadAssets = @($installer.FullName)
-          $latestYml = Join-Path $installer.DirectoryName "latest.yml"
-          if (-not (Test-Path -LiteralPath $latestYml)) {
-            throw "Expected updater metadata file latest.yml alongside $($installer.Name)."
-          }
-          $uploadAssets += $latestYml
-          $blockmap = "$($installer.FullName).blockmap"
-          if (-not (Test-Path -LiteralPath $blockmap)) {
-            throw "Expected differential update blockmap $blockmap alongside $($installer.Name)."
-          }
-          $uploadAssets += $blockmap
-
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            if ($env:STAGE_ONLY -eq 'true') {
-              $draft = gh release view $tag --json isDraft,targetCommitish | ConvertFrom-Json
-              if (-not $draft.isDraft -or $draft.targetCommitish -ne $env:GITHUB_SHA) {
-                throw "Expected a draft for $tag targeting $env:GITHUB_SHA."
-              }
-            }
-            gh release upload $tag @uploadAssets --clobber
-          } else {
-            # Always create the release as a draft first; publish-release promotes it atomically after all platforms upload.
-            gh release create $tag --draft --target $env:GITHUB_SHA --notes-file $notesPath @uploadAssets
-          }
-          if ($LASTEXITCODE -ne 0) { throw "GitHub release upload/create failed for $tag." }
-
-          # Keep release notes curated from CHANGELOG.md when rebuilding an existing tag too.
-          gh release edit $tag --notes-file $notesPath
-          if ($LASTEXITCODE -ne 0) { throw "GitHub release notes update failed for $tag." }
-
-          $releaseAssets = @(gh release view $tag --json assets --jq '.assets[] | select((.name | startswith("Fern-Setup-")) and (.name | endswith(".exe"))) | .name')
-          if ($releaseAssets.Count -ne 1) {
-            throw "Expected exactly one Fern installer on release $tag, found $($releaseAssets.Count)."
-          }
-          Write-Host "Uploaded $($uploadAssets -join ', ') to release $tag."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fern-windows
+          path: |
+            apps/desktop/release/Fern-Setup-${{ needs.prepare.outputs.version }}.exe
+            apps/desktop/release/Fern-Setup-${{ needs.prepare.outputs.version }}.exe.blockmap
+            apps/desktop/release/latest.yml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   omarchy-package:
-    if: >-
-      !inputs.tested_windows_sha256 &&
-      !inputs.only_extra_platforms &&
-      (github.event_name != 'push' ||
-      startsWith(github.ref_name, 'v') ||
-      contains(github.event.head_commit.message, '[publish-release]'))
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'tested' && needs.prepare.outputs.mode != 'extras'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -187,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ needs.prepare.outputs.source }}
           persist-credentials: false
       - name: Build and verify the Omarchy package on Arch Linux
         run: |
@@ -222,39 +179,9 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  publish-omarchy:
-    needs: [windows-installer, omarchy-package]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: fern-omarchy
-          path: release-omarchy
-      - name: Add the Omarchy package to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=${RELEASE_TAG:-v$(jq -r .version package.json)}
-          fi
-          package=(release-omarchy/fern-*.pkg.tar.zst)
-          test "${#package[@]}" -eq 1
-          test -s "${package[0]}"
-          gh release upload "$tag" "${package[0]}" --clobber
-
   linux-appimage-package:
-    if: >-
-      !inputs.tested_windows_sha256 &&
-      (github.event_name != 'push' ||
-      startsWith(github.ref_name, 'v') ||
-      contains(github.event.head_commit.message, '[publish-release]'))
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'tested'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -262,7 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ needs.prepare.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -300,47 +227,9 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  publish-linux-appimage:
-    if: >-
-      always() &&
-      needs.linux-appimage-package.result == 'success' &&
-      (needs.windows-installer.result == 'success' || inputs.only_extra_platforms)
-    needs: [windows-installer, linux-appimage-package]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: fern-linux-appimage
-          path: release-linux
-      - name: Add the Linux AppImage to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=${RELEASE_TAG:-v$(jq -r .version package.json)}
-          fi
-          appimage=(release-linux/Fern-*-x86_64.AppImage)
-          test "${#appimage[@]}" -eq 1
-          test -s "${appimage[0]}"
-          upload_files=("${appimage[0]}")
-          if [[ -f release-linux/latest-linux.yml ]]; then
-            upload_files+=(release-linux/latest-linux.yml)
-          fi
-          gh release upload "$tag" "${upload_files[@]}" --clobber
-
   macos-arm64-package:
-    if: >-
-      !inputs.tested_windows_sha256 &&
-      (github.event_name != 'push' ||
-      startsWith(github.ref_name, 'v') ||
-      contains(github.event.head_commit.message, '[publish-release]'))
+    needs: prepare
+    if: needs.prepare.outputs.mode != 'tested'
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -348,7 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ needs.prepare.outputs.source }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -375,124 +264,59 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  publish-macos:
+  publish-packages:
     if: >-
-      always() &&
-      needs.macos-arm64-package.result == 'success' &&
-      (needs.windows-installer.result == 'success' || inputs.only_extra_platforms)
-    needs: [windows-installer, macos-arm64-package]
+      !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.mode != 'verify' && needs.prepare.outputs.mode != 'tested' &&
+      needs.linux-appimage-package.result == 'success' && needs.macos-arm64-package.result == 'success' &&
+      (needs.prepare.outputs.mode == 'extras' ||
+      (needs.windows-installer.result == 'success' && needs.omarchy-package.result == 'success'))
+    needs: [prepare, windows-installer, omarchy-package, linux-appimage-package, macos-arm64-package]
+    concurrency:
+      group: fern-release-write
+      cancel-in-progress: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+          ref: ${{ needs.prepare.outputs.source }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: fern-macos-arm64
-          path: release-macos
-      - name: Add the Apple Silicon macOS package to the release
+          pattern: fern-*
+          path: release-artifacts
+      - name: Upload and verify the packages from this run
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=${RELEASE_TAG:-v$(jq -r .version package.json)}
-          fi
-          archive=(release-macos/Fern-*-macOS-arm64-preview.zip)
-          test "${#archive[@]}" -eq 1
-          test -s "${archive[0]}"
-          upload_files=("${archive[0]}")
-          if [[ -f release-macos/latest-mac.yml ]]; then
-            upload_files+=(release-macos/latest-mac.yml)
-          fi
-          gh release upload "$tag" "${upload_files[@]}" --clobber
-
-  publish-release:
-    if: >-
-      !inputs.stage_only &&
-      !inputs.tested_windows_sha256 &&
-      !inputs.only_extra_platforms
-    needs: [windows-installer, publish-omarchy, publish-linux-appimage, publish-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
-          persist-credentials: false
-      - name: Atomically publish draft release after all platforms upload
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          version=$(jq -r .version package.json)
-          desktop_version=$(jq -r .version apps/desktop/package.json)
-          test "$version" = "$desktop_version"
-          if [[ $GITHUB_REF_TYPE == tag ]]; then
-            tag=$GITHUB_REF_NAME
-          else
-            tag=${RELEASE_TAG:-v$version}
-          fi
-          release=$(gh release view "$tag" --json assets)
-          jq -e \
-            --arg windows "Fern-Setup-$version.exe" \
-            --arg blockmap "Fern-Setup-$version.exe.blockmap" \
-            --arg omarchy "fern-$version-1-x86_64.pkg.tar.zst" \
-            --arg appimage "Fern-$version-x86_64.AppImage" \
-            --arg macos "Fern-$version-macOS-arm64-preview.zip" '
-            any(.assets[]; .name == $windows and .size > 0) and
-            any(.assets[]; .name == $blockmap and .size > 0) and
-            any(.assets[]; .name == "latest.yml" and .size > 0) and
-            any(.assets[]; .name == $omarchy and .size > 0) and
-            any(.assets[]; .name == $appimage and .size > 0) and
-            any(.assets[]; .name == $macos and .size > 0)
-          ' <<< "$release" > /dev/null
-          jq -r '
-            .assets
-            | map(select(.name != "SHA256SUMS.txt" and (.digest // "" | startswith("sha256:"))))
-            | sort_by(.name)
-            | .[]
-            | "\(.digest | sub("^sha256:"; ""))  \(.name)"
-          ' <<< "$release" > "$RUNNER_TEMP/SHA256SUMS.txt"
-          if [[ -s "$RUNNER_TEMP/SHA256SUMS.txt" ]]; then
-            gh release upload "$tag" "$RUNNER_TEMP/SHA256SUMS.txt" --clobber
-          fi
-          gh release edit "$tag" --draft=false --latest
+          RELEASE_MODE: ${{ needs.prepare.outputs.mode }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_SOURCE: ${{ needs.prepare.outputs.source }}
+        run: python3 scripts/release_workflow.py publish
 
   publish-tested-release:
-    if: github.event_name == 'workflow_dispatch' && !inputs.stage_only && inputs.tested_windows_sha256
+    needs: prepare
+    if: needs.prepare.outputs.mode == 'tested'
+    concurrency:
+      group: fern-release-write
+      cancel-in-progress: false
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - name: Publish the tested draft
+      - name: Publish the exact verified draft
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          TESTED_SHA256: ${{ inputs.tested_windows_sha256 }}
-        run: |
-          set -euo pipefail
-          version=$(jq -r .version package.json)
-          tag="v$version"
-          [[ -z "$RELEASE_TAG" || "$RELEASE_TAG" == "$tag" ]]
-          [[ "$TESTED_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
-          release=$(gh release view "$tag" --json isDraft,targetCommitish,assets)
-          jq -e --arg commit "$GITHUB_SHA" \
-            --arg windows "Fern-Setup-$version.exe" \
-            --arg omarchy "fern-$version-1-x86_64.pkg.tar.zst" \
-            --arg appimage "Fern-$version-x86_64.AppImage" \
-            --arg macos "Fern-$version-macOS-arm64-preview.zip" \
-            --arg digest "sha256:${TESTED_SHA256,,}" '
-            .isDraft and .targetCommitish == $commit and
-            (.assets | length >= 4) and
-            any(.assets[]; .name == $windows and .digest == $digest and .size > 0) and
-            any(.assets[]; .name == $omarchy and .size > 0 and (.digest | startswith("sha256:"))) and
-            any(.assets[]; .name == $appimage and .size > 0 and (.digest | startswith("sha256:"))) and
-            any(.assets[]; .name == $macos and .size > 0 and (.digest | startswith("sha256:")))
-          ' <<< "$release" > /dev/null
-          gh release edit "$tag" --draft=false --latest
+          RELEASE_MODE: ${{ needs.prepare.outputs.mode }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_SOURCE: ${{ needs.prepare.outputs.source }}
+          TESTED_WINDOWS_SHA256: ${{ inputs.tested_windows_sha256 }}
+        run: python3 scripts/release_workflow.py publish
