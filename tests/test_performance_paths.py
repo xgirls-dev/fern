@@ -77,6 +77,26 @@ class PerformancePathsTest(unittest.TestCase):
         finally:
             worker.close()
 
+    def test_worker_timeout_allows_a_fresh_request_with_text_results(self):
+        script = (
+            "import json,sys,time\n"
+            "for line in sys.stdin:\n"
+            "  request=json.loads(line)\n"
+            "  if request.get('hang'): time.sleep(30)\n"
+            "  print('FERN_STT_EVENT:'+json.dumps({'text':'transcript'}),flush=True)\n"
+        )
+        worker = TtsGenerationWorker()
+        try:
+            args = dict(key=("whisper", "CPU"), command=[sys.executable, "-u", "-c", script],
+                        cwd=Path.cwd(), env=os.environ.copy(), log=lambda _: None,
+                        result_fields=("text",), event_prefix="FERN_STT_EVENT:")
+            with self.assertRaisesRegex(TimeoutError, "did not finish"):
+                worker.generate(request={"hang": True}, request_timeout_seconds=0.25, **args)
+            result = worker.generate(request={}, request_timeout_seconds=5, **args)
+            self.assertEqual(result, {"text": "transcript"})
+        finally:
+            worker.close()
+
     def test_api_generation_uses_persistent_worker(self):
         with api_server.TTS_JOB_LOCK:
             before = dict(api_server.TTS_JOB)

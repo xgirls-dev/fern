@@ -861,7 +861,7 @@ export function transcribeVoiceAudio(audioBase64: string, mimeType = "audio/webm
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ audioBase64, mimeType }),
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(300_000),
   });
 }
 

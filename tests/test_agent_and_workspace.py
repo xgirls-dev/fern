@@ -422,11 +422,11 @@ for line in sys.stdin:
         self.assertEqual(missing, set(), f"Missing from audit-release-resources.py ALLOWED_BACKEND: {sorted(missing)}")
 
     def test_stt_install_does_not_deadlock(self):
-        # Verify re-entrant _INSTALL_LOCK when already installed or already installing.
         result_holder: dict = {}
 
         def _invoke():
-            with mock.patch("importlib.util.find_spec", return_value=object()):
+            with mock.patch.object(stt_runtime, "_managed_runtime", return_value=(Path("packages"), Path("model"))), \
+                    mock.patch.object(stt_runtime, "_INSTALL_STATE", {"status": "idle", "phase": None, "error": None}):
                 result_holder["status"] = stt_runtime.start_stt_install()
 
         t = threading.Thread(target=_invoke, daemon=True)
@@ -439,10 +439,75 @@ for line in sys.stdin:
         versions = {"faster-whisper": "1.2.1", "av": "19.0.2"}
         with mock.patch("importlib.util.find_spec", return_value=object()), \
                 mock.patch.object(stt_runtime, "version", side_effect=versions.__getitem__), \
+                mock.patch.object(stt_runtime, "_managed_runtime", return_value=None), \
+                mock.patch.object(stt_runtime, "_LEGACY_VERIFIED", False), \
                 mock.patch.object(stt_runtime.shutil, "which", return_value=None):
+            self.assertFalse(stt_runtime._faster_whisper_available())
             self.assertFalse(stt_runtime.stt_status()["ready"])
             versions["av"] = "18.1.1"
-            self.assertTrue(stt_runtime.stt_status()["ready"])
+            self.assertTrue(stt_runtime._faster_whisper_available())
+            self.assertFalse(stt_runtime.stt_status()["ready"])
+
+    def test_stt_setup_preserves_retry_and_publishes_only_after_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            model = root / "mock-model"
+            model.mkdir()
+            for name in stt_runtime.MODEL_FILES:
+                (model / name).touch()
+            install = {"status": "idle", "phase": None, "error": None}
+            verification_started = threading.Event()
+            verification_continue = threading.Event()
+            thread_holder = []
+
+            def schedule(*, target, **kwargs):
+                thread = threading.Thread(target=target, **kwargs)
+                thread_holder.append(thread)
+                return thread
+
+            def install_packages(command, *, timeout):
+                packages = Path(command[command.index("--target") + 1])
+                for name in ("av", "ctranslate2", "faster_whisper"):
+                    (packages / name).mkdir()
+                    (packages / name / "__init__.py").touch()
+
+            def verify(packages, request, *, result_field, timeout, offline):
+                self.assertIn("verifyCache", request)
+                if len(thread_holder) == 1:
+                    raise RuntimeError("decoder failed")
+                verification_started.set()
+                if not verification_continue.wait(5):
+                    raise RuntimeError("test did not release verification")
+                return {"modelDir": str(model)}
+
+            with mock.patch.object(stt_runtime, "_install_folder", return_value=root), \
+                    mock.patch.object(stt_runtime, "_INSTALL_STATE", install), \
+                    mock.patch.object(stt_runtime, "_LEGACY_VERIFIED", False), \
+                    mock.patch.object(stt_runtime.shutil, "which", return_value=None), \
+                    mock.patch.object(stt_runtime, "_install_command", side_effect=install_packages), \
+                    mock.patch.object(stt_runtime, "_managed_request", side_effect=verify):
+                # Capture the installer threads using a module shim so worker
+                # synchronization continues to use real threading primitives.
+                with mock.patch.object(stt_runtime, "threading", mock.Mock(Thread=schedule)):
+                    stt_runtime.start_stt_install()
+                    thread_holder[0].join(5)
+                    self.assertFalse(stt_runtime.stt_status()["ready"])
+                    self.assertIn("decoder failed", stt_runtime.stt_status()["installError"])
+                    self.assertEqual(list(root.glob("runtime-*")), [])
+
+                    self.assertTrue(stt_runtime.start_stt_install()["installing"])
+                    try:
+                        self.assertTrue(verification_started.wait(5))
+                        self.assertTrue(stt_runtime.start_stt_install()["installing"])
+                        self.assertEqual(len(thread_holder), 2)
+                        self.assertFalse(stt_runtime.stt_status()["ready"])
+                        self.assertFalse((root / "ready.json").exists())
+                    finally:
+                        verification_continue.set()
+                        thread_holder[1].join(5)
+                    self.assertTrue(stt_runtime.stt_status()["ready"])
+                    (model / "model.bin").unlink()
+                    self.assertFalse(stt_runtime.stt_status()["ready"])
 
     def test_chat_context_accepts_speculative_and_gpu_layers(self):
         validated = chat_context.validate_gguf_load_options(

@@ -4663,6 +4663,7 @@ def run_server(
         MODEL_DECK.close_all()
         VIDEO_JOBS.close()
         INTEL_MEDIA.close()
+        stt_runtime.unload_stt_model()
         server.server_close()
 
 

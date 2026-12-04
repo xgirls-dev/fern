@@ -10,7 +10,7 @@ from pathlib import Path
 ALLOWED_BACKEND = {
     'api_server.py', 'api_routes_dev.py', 'api_routes_ext.py', 'api_routes_media.py',
     'arena_runner.py', 'mcp_agent_loop.py', 'memory_budget.py', 'project_workspace.py',
-    'stt_runtime.py', 'web_grounding.py',
+    'stt_runtime.py', 'stt_worker.py', 'web_grounding.py',
     'windows_service_job.py', 'media_http.py', 'model_catalog.py', 'model_catalog.json',
     'model_manager.py', 'model_capabilities.py', 'device_adapters.py',
     'flux2_klein_pipeline.py', 'flux2_klein_lora.py', 'flux2_klein_text_encoder.py', 'lora_download.py',

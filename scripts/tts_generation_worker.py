@@ -82,6 +82,8 @@ class TtsGenerationWorker:
         runtime_label: str = "Qwen3-TTS",
         progress_prefix: str = PROGRESS_PREFIX,
         event_prefix: str = EVENT_PREFIX,
+        result_fields: tuple[str, ...] = ("url", "path"),
+        request_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._epoch += 1
@@ -103,6 +105,20 @@ class TtsGenerationWorker:
 
             process = self._process
             assert process.stdin is not None and process.stdout is not None
+            deadline = None
+            overdue = threading.Event() if request_timeout_seconds is not None else None
+            if request_timeout_seconds is not None:
+                def kill_overdue_process() -> None:
+                    assert overdue is not None
+                    overdue.set()
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+
+                deadline = threading.Timer(request_timeout_seconds, kill_overdue_process)
+                deadline.daemon = True
+                deadline.start()
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()
@@ -122,10 +138,12 @@ class TtsGenerationWorker:
                             if event.get("traceback"):
                                 log(str(event["traceback"]))
                             raise RuntimeError(str(event["error"]))
-                        if isinstance(event, dict) and ("url" in event or "path" in event):
+                        if isinstance(event, dict) and any(field in event for field in result_fields):
                             return event
                         raise RuntimeError("The generation worker sent an invalid result.")
                     log(line)
+                if overdue is not None and overdue.is_set():
+                    raise TimeoutError(f"{runtime_label} did not finish in time.")
                 raise RuntimeError("The generation worker exited before returning a result.")
             except (BrokenPipeError, OSError, json.JSONDecodeError):
                 self._stop_unlocked()
@@ -135,4 +153,7 @@ class TtsGenerationWorker:
                     self._stop_unlocked()
                 raise
             finally:
+                if deadline is not None:
+                    deadline.cancel()
+                    deadline.join()
                 self._schedule_idle_close_unlocked()
