@@ -430,6 +430,15 @@ for line in sys.stdin:
         self.assertFalse(t.is_alive(), "start_stt_install() deadlocked on _INSTALL_LOCK!")
         self.assertTrue(result_holder.get("status", {}).get("ready"))
 
+    def test_stt_offers_setup_to_repair_an_incompatible_pyav_install(self):
+        versions = {"faster-whisper": "1.2.1", "av": "19.0.2"}
+        with mock.patch("importlib.util.find_spec", return_value=object()), \
+                mock.patch.object(stt_runtime, "version", side_effect=versions.__getitem__), \
+                mock.patch.object(stt_runtime.shutil, "which", return_value=None):
+            self.assertFalse(stt_runtime.stt_status()["ready"])
+            versions["av"] = "18.1.1"
+            self.assertTrue(stt_runtime.stt_status()["ready"])
+
     def test_chat_context_accepts_speculative_and_gpu_layers(self):
         validated = chat_context.validate_gguf_load_options(
             {

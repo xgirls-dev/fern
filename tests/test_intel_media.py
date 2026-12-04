@@ -457,6 +457,18 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertNotIn("--audio-vae", runtime.arguments("ltx23-distilled", event, Mock(), enable_audio=False))
                 download.assert_not_called()
 
+    def test_flux3_uses_validated_numerical_scales_on_arc_b390_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = IntelMedia(Path(directory))
+            with patch.object(runtime, "ensure_runtime"), patch("intel_media.intel_vulkan_device") as device:
+                device.return_value = ("vulkan0", "Intel(R) Arc(TM) B390 GPU")
+                args = runtime.arguments("flux3-klein", threading.Event(), Mock())
+                self.assertEqual(args[args.index("--linear-scale") + 1], "0.0078125")
+                self.assertEqual(args[args.index("--attn-scale") + 1], "0.0078125")
+                self.assertNotIn("--linear-scale", runtime.arguments(Z_IMAGE_ID, threading.Event(), Mock()))
+                device.return_value = ("vulkan0", "Intel(R) Arc(TM) 140V GPU")
+                self.assertNotIn("--linear-scale", runtime.arguments("flux3-klein", threading.Event(), Mock()))
+
     def test_ltx_encoder_uses_vulkan_only_with_validated_hardware_and_render_size(self):
         event = threading.Event()
         gib = 1024**3

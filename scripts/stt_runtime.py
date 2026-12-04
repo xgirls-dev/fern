@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import importlib
 import importlib.util
+from importlib.metadata import PackageNotFoundError, version
 import os
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from packaging.version import Version
 
 _MODEL_LOCK = threading.Lock()
 _FASTER_WHISPER_MODEL: Any = None
@@ -24,9 +27,19 @@ _INSTALL_STATE: dict[str, Any] = {
 }
 
 
+def _faster_whisper_available() -> bool:
+    if importlib.util.find_spec("faster_whisper") is None:
+        return False
+    try:
+        # PyAV 19 removed the decoder option used through faster-whisper 1.2.1.
+        return Version(version("faster-whisper")) > Version("1.2.1") or Version(version("av")).major < 19
+    except PackageNotFoundError:
+        return True
+
+
 def stt_status() -> dict[str, Any]:
     """Return local Whisper STT availability and installer state."""
-    has_faster_whisper = importlib.util.find_spec("faster_whisper") is not None
+    has_faster_whisper = _faster_whisper_available()
     whisper_cli = shutil.which("whisper-cli") or shutil.which("whisper")
     whisper_model = os.environ.get("FERN_WHISPER_MODEL", "").strip()
     cli_ready = bool(whisper_cli and (not whisper_cli.lower().endswith("whisper-cli") or (whisper_model and Path(whisper_model).is_file())))
@@ -48,7 +61,7 @@ def start_stt_install() -> dict[str, Any]:
     with _INSTALL_LOCK:
         if _INSTALL_STATE["status"] == "installing":
             return stt_status()
-        if importlib.util.find_spec("faster_whisper") is not None:
+        if _faster_whisper_available():
             _INSTALL_STATE.update(status="complete", phase="Local Whisper CPU runtime ready.", error=None)
             return stt_status()
         _INSTALL_STATE.update(status="installing", phase="Installing faster-whisper (CPU int8)…", error=None)
@@ -57,7 +70,7 @@ def start_stt_install() -> dict[str, Any]:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "pip", "install", "--quiet", "faster-whisper"],
+                [sys.executable, "-m", "pip", "install", "--quiet", "faster-whisper", "av<19"],
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -106,6 +119,8 @@ def transcribe_audio_base64(audio_base64: str, mime_type: str = "audio/webm") ->
     try:
         # 1. Preferred: faster-whisper on CPU int8 (0 GB GPU VRAM)
         try:
+            if not _faster_whisper_available():
+                raise ImportError("The local Whisper environment needs setup or repair.")
             with _MODEL_LOCK:
                 global _FASTER_WHISPER_MODEL
                 if _FASTER_WHISPER_MODEL is None:

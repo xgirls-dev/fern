@@ -431,10 +431,10 @@ class IntelMedia:
         spec = self.image_spec(model)
         preset = spec["preset"]
         device, gpu = intel_vulkan_device(self.runtime_for(model) / "sd-cli.exe")
+        b390 = bool(re.search(r"\bArc\b.*\bB390\b", gpu, re.IGNORECASE))
         log(f"Vulkan device · {gpu}")
         te_dev = preset.get("te_backend", device)
-        if (model == LTX_VIDEO_ID and allow_gpu_text_encoder
-                and re.search(r"\bArc\b.*\bB390\b", gpu, re.IGNORECASE)
+        if (model == LTX_VIDEO_ID and allow_gpu_text_encoder and b390
                 and available_system_ram_bytes() >= LTX_VULKAN_ENCODER_FREE_RAM):
             te_dev = device
         backend = f"te={te_dev},vae={device},diffusion={device}"
@@ -447,6 +447,9 @@ class IntelMedia:
         if "flow_shift" in preset:
             args.extend(("--flash-attn", "off,diffusion=on", "--flow-shift", str(preset["flow_shift"]),
                          "--max-vram", f"{device}={preset['gpu_budget_gib']}"))
+        if model == "flux3-klein" and b390:
+            # The pinned runtime can return uniformly white images without scaling on this GPU.
+            args.extend(("--linear-scale", "0.0078125", "--attn-scale", "0.0078125"))
         folder = Path(spec["path"]) if is_gguf_id(model) else self.folder(model)
         for role, asset in spec["assets"].items():
             if role == "audio_vae" and not enable_audio:
