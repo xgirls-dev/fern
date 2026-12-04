@@ -105,12 +105,17 @@ class TestRoadmapBackend(unittest.TestCase):
             stt_runtime.transcribe_audio_base64("")
         with self.assertRaises(ValueError):
             stt_runtime.transcribe_audio_base64("not-valid-base64!!!")
-        # Valid small base64 should either transcribe or raise actionable runtime note
-        try:
-            res = stt_runtime.transcribe_audio_base64(base64.b64encode(b"RIFF").decode("ascii"))
-            self.assertIn("text", res)
-        except RuntimeError as exc:
-            self.assertIn("Whisper", str(exc))
+
+    def test_stt_explains_corrupt_recording_with_whisper_installed(self):
+        if not stt_runtime._faster_whisper_available():
+            self.skipTest("Requires the local faster-whisper runtime")
+        from faster_whisper.audio import decode_audio
+
+        model = mock.Mock()
+        model.transcribe.side_effect = lambda path, **kwargs: decode_audio(path)
+        with mock.patch.object(stt_runtime, "_FASTER_WHISPER_MODEL", model):
+            with self.assertRaisesRegex(ValueError, "Try recording again"):
+                stt_runtime.transcribe_audio_base64(base64.b64encode(b"RIFF").decode("ascii"))
 
     def test_project_workspace_lists_and_reads_safely(self):
         with tempfile.TemporaryDirectory() as tmp:

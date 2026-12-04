@@ -106,6 +106,8 @@ def transcribe_audio_base64(audio_base64: str, mime_type: str = "audio/webm") ->
         raw = base64.b64decode(audio_base64, validate=True)
     except Exception as exc:
         raise ValueError("Invalid base64 audio data.") from exc
+    if not raw:
+        raise ValueError("No audio payload provided.")
     if len(raw) > 25 * 1024 * 1024:
         raise ValueError("Audio clip exceeds 25 MB limit.")
 
@@ -121,13 +123,18 @@ def transcribe_audio_base64(audio_base64: str, mime_type: str = "audio/webm") ->
         try:
             if not _faster_whisper_available():
                 raise ImportError("The local Whisper environment needs setup or repair.")
+            from av.error import EOFError as AudioEOFError, InvalidDataError
+
             with _MODEL_LOCK:
                 global _FASTER_WHISPER_MODEL
                 if _FASTER_WHISPER_MODEL is None:
                     from faster_whisper import WhisperModel  # type: ignore
                     _FASTER_WHISPER_MODEL = WhisperModel("base", device="cpu", compute_type="int8")
-                segments, _ = _FASTER_WHISPER_MODEL.transcribe(str(tmp_path), vad_filter=True)
-                text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+                try:
+                    segments, _ = _FASTER_WHISPER_MODEL.transcribe(str(tmp_path), vad_filter=True)
+                    text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+                except (InvalidDataError, AudioEOFError) as exc:
+                    raise ValueError("Could not read the recording. Try recording again.") from exc
             return {
                 "text": text,
                 "engine": "faster-whisper-cpu-int8",

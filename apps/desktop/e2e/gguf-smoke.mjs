@@ -236,12 +236,17 @@ try {
 
   await chatApi(page, api, "/api/text/models/remove", { modelId: installed.id });
   await page.getByRole("button", { name: /^Text model:/ }).click();
-  await page.getByRole("menuitem", { name: "Manage models", exact: true }).click();
+  await page.getByRole("dialog", { name: "Chat model loader" })
+    .getByRole("button", { name: "Browse models", exact: true }).click();
+  const textLibrary = page.getByRole("region", { name: "Text models", exact: true });
   await app.evaluate(({ dialog }, files) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: files });
   }, [installed.projectorPath, installed.path]);
   const importResponse = page.waitForResponse((response) => response.url().endsWith("/api/text/models/import"));
-  await page.getByRole("button", { name: "Import GGUF", exact: true }).click();
+  await textLibrary.getByRole("button", { name: "Add local model", exact: true }).click();
+  if (process.platform !== "darwin") {
+    await page.getByRole("menuitem", { name: "Import GGUF file (.gguf)", exact: true }).click();
+  }
   const imported = await importResponse;
   assert(imported.ok(), await imported.text());
   const reimported = (await status()).models.find((model) => model.id === installed.id);
