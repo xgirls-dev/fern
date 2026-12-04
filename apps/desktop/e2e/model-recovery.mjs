@@ -163,6 +163,13 @@ try {
     await chatApi(page, api, "/api/text/models/unload", { modelId: model.id });
     assert(!(await status()).residentModels?.some(resident => resident.modelId === model.id));
   };
+  const confirmRemoval = async (action) => {
+    const response = page.waitForResponse(reply => reply.url() === api + "/api/text/models/remove");
+    await library.getByRole("group", { name: "Confirm removal" }).getByRole("button", { name: action, exact: true }).click();
+    const completed = await response;
+    assert(completed.ok(), `${action} returned HTTP ${completed.status()}: ${await completed.text()}`);
+    await expect.poll(async () => (await status()).models.length).toBe(0);
+  };
 
   traceStep("Fresh draft and recommended installation");
   await expect.poll(async () => (await status()).ggufAvailable, { timeout: 120_000 }).toBe(true);
@@ -210,9 +217,7 @@ try {
   await copyWeights(managed.path, linkedPath);
   await showModels();
   await library.getByRole("button", { name: `Remove download for ${managed.name}`, exact: true }).click();
-  await library.getByRole("group", { name: "Confirm removal" })
-    .getByRole("button", { name: "Remove download", exact: true }).click();
-  await expect.poll(async () => (await status()).models.length).toBe(0);
+  await confirmRemoval("Remove download");
   await assert.rejects(realpath(managed.path), { code: "ENOENT" });
   assert.equal(await digest(linkedPath), weights.digest);
   await setFilePicker(linkedPath, "Choose a GGUF model and optional vision projector");
@@ -261,9 +266,7 @@ try {
   traceStep("Unlink and verify the user files");
   await showModels();
   await library.getByRole("button", { name: `Unlink ${relocated.name}`, exact: true }).click();
-  await library.getByRole("group", { name: "Confirm removal" })
-    .getByRole("button", { name: "Unlink model", exact: true }).click();
-  await expect.poll(async () => (await status()).models.length).toBe(0);
+  await confirmRemoval("Unlink model");
   assert.equal(await digest(relocatedPath), weights.digest);
   report.steps.removal = { managedWeightsRemoved: true, linkedWeightsPreserved: true };
   report.replies = [first.partialText.trim(), repairedReply.partialText.trim(), linkedReply.partialText.trim(), resumed.partialText.trim()];
