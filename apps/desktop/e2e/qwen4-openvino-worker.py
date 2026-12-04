@@ -37,17 +37,25 @@ def main(model_dir: Path, output: Path) -> None:
             "modelId": model["id"], "contextSize": 4096,
             "temperature": 0, "topP": 0.95, "maxNewTokens": 8,
         }
-        env = {**os.environ, "FERN_ROOT": str(profile), "FERN_TEXT_MODEL_ROOT": str(profile / "models")}
+        env = {
+            **os.environ, "FERN_ROOT": str(profile), "FERN_TEXT_MODEL_ROOT": str(profile / "models"),
+            "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
+        }
 
         def run(section: str, payload: dict) -> dict:
             tokens = []
             phases = []
+
+            def record_phase(value: str) -> None:
+                phases.append(value)
+                print(value, flush=True)
+
             try:
                 result = worker.generate(
                     model_path=model["path"], device="CPU",
                     command=build_text_worker_command(SCRIPTS, model, "CPU"),
                     request={**request, **payload}, cwd=profile, env=env,
-                    on_token=tokens.append, on_phase=lambda value: (phases.append(value), print(value, flush=True)),
+                    on_token=tokens.append, on_phase=record_phase,
                 )
                 report["tests"][section] = {"result": result, "stream": "".join(tokens), "phases": phases}
                 return result
@@ -73,4 +81,5 @@ def main(model_dir: Path, output: Path) -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main(*(Path(arg).resolve() for arg in sys.argv[1:]))
