@@ -297,7 +297,6 @@ class GGUFRegistryTests(unittest.TestCase):
             inspect_model(first)
 
     def test_gpt_oss_estimate_allocates_sliding_and_full_attention_caches_by_layer(self) -> None:
-        path = self.root / "gpt-oss.gguf"
         tensors = tuple((f"blk.{layer}.attn_q.weight", 32) for layer in range(4)) + (("output.weight", 32),)
         metadata = {
             "general.architecture": "gpt-oss",
@@ -307,15 +306,17 @@ class GGUFRegistryTests(unittest.TestCase):
             "gpt-oss.attention.value_length": 64,
             "gpt-oss.attention.sliding_window": 128,
         }
-        model = {"path": str(path), "format": "gguf"}
         options = {"gpuLayers": 2, "microBatch": 256}
         full, sliding = (4352 * 2048, 512 * 2048)
-        for pattern, expected in (
+        # Distinct checkpoints avoid relying on different file timestamps within one Windows clock tick.
+        for index, (pattern, expected) in enumerate((
             (None, (sliding, full, sliding, full)),
             (3, (sliding, sliding, full, sliding)),
             ((False, True, True, False), (full, sliding, sliding, full)),
-        ):
+        )):
             with self.subTest(pattern=pattern):
+                path = self.root / f"gpt-oss-{index}.gguf"
+                model = {"path": str(path), "format": "gguf"}
                 override = {} if pattern is None else {"gpt-oss.attention.sliding_window_pattern": pattern}
                 write_gguf(path, tensors=tensors, **metadata, **override)
                 estimate = estimate_load_allocation(model, 4097, options, "GPU")
