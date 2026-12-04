@@ -34,6 +34,7 @@ from tts_generation_worker import TtsGenerationWorker
 
 
 RUNTIME = json.loads(Path(__file__).with_name("intel_media_runtime.json").read_text())
+BUNDLED_LTX_RUNTIME = Path(__file__).resolve().parent.parent / "ltx-runtime"
 WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PLATFORM_NOTE = "This model requires Fern on Windows x64 and an Intel GPU."
 VULKAN_NOTE = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry."
@@ -55,6 +56,10 @@ Z_IMAGE_ID = "z-image-turbo"
 SANA_RUNTIME_RESERVE_BYTES = 4 * 1024**3
 # The verified B390 LTX runs reached 22.4 GiB of private process memory at HD.
 LTX_VULKAN_ENCODER_FREE_RAM = 32 * 1024**3
+# The B390's Vulkan audio decoder passed 121 frames at 24 fps and failed at 145.
+LTX_B390_CPU_AUDIO_FRAMES = 145
+LTX_CPU_AUDIO_ENV = "FERN_LTX_AUDIO_VAE_CPU"
+INTEL_ARC_B390 = re.compile(r"\bArc\b.*\bB390\b", re.IGNORECASE)
 LTX_VULKAN_ENCODER_FAILURE = re.compile(r"\b(?:VK_ERROR_DEVICE_LOST|ErrorDeviceLost|failed to allocate)\b", re.IGNORECASE)
 SAMPLING_STEP = re.compile(r"(?:\|\s*|\bstep\s+)(\d+)\s*/\s*(\d+)(?=\s)", re.IGNORECASE)
 DECODE_TILE_COUNT = re.compile(r"\bprocessing (\d+) tiles?\b")
@@ -296,6 +301,9 @@ class IntelMedia:
     def runtime_for(self, model):
         if model == VIDEO_ID:
             return self.runtime.with_name(f"sd-vulkan-{RUNTIME['wan']['sha256'][:12]}")
+        if (model == LTX_VIDEO_ID and (BUNDLED_LTX_RUNTIME / "stable-diffusion.dll").is_file()
+                and self.runtime_ready(BUNDLED_LTX_RUNTIME)):
+            return BUNDLED_LTX_RUNTIME
         return self.runtime
 
     def runtime_ready(self, runtime):
@@ -431,7 +439,7 @@ class IntelMedia:
         spec = self.image_spec(model)
         preset = spec["preset"]
         device, gpu = intel_vulkan_device(self.runtime_for(model) / "sd-cli.exe")
-        b390 = bool(re.search(r"\bArc\b.*\bB390\b", gpu, re.IGNORECASE))
+        b390 = bool(INTEL_ARC_B390.search(gpu))
         log(f"Vulkan device · {gpu}")
         te_dev = preset.get("te_backend", device)
         if (model == LTX_VIDEO_ID and allow_gpu_text_encoder and b390
@@ -742,6 +750,22 @@ class IntelMedia:
         # Stay within the measured render sizes while rolling out the encoder.
         allow_gpu_encoder = frames <= 49 and max(width, height) <= 768 and min(width, height) <= 512
         args = self.arguments(model_id, event, log, enable_audio=enable_audio, allow_gpu_text_encoder=allow_gpu_encoder)
+        runtime = self.runtime_for(model_id)
+        env = os.environ.copy()
+        env.pop(LTX_CPU_AUDIO_ENV, None)
+        cpu_audio = False
+        if model_id == LTX_VIDEO_ID and enable_audio and frames >= LTX_B390_CPU_AUDIO_FRAMES:
+            device, gpu = intel_vulkan_device(runtime / "sd-cli.exe")
+            if INTEL_ARC_B390.search(gpu):
+                cpu_audio = True
+                if runtime == BUNDLED_LTX_RUNTIME:
+                    env[LTX_CPU_AUDIO_ENV] = "1"
+                else:
+                    # The stock runtime only exposes a shared video and audio decoder backend.
+                    for option in ("--backend", "--params-backend"):
+                        if option in args:
+                            index = args.index(option) + 1
+                            args[index] = args[index].replace(f"vae={device},", "vae=cpu,")
         backend_arg = args.index("--backend") + 1 if "--backend" in args else None
         gpu_encoder = model_id == LTX_VIDEO_ID and backend_arg is not None and args[backend_arg].startswith("te=vulkan")
         reference = None
@@ -767,7 +791,8 @@ class IntelMedia:
         started = time.perf_counter()
         phases = (
             f"Loading {label} on Intel GPU…", "Generating frames on Intel GPU…",
-            "Decoding the clip…", "Decoding audio…", "Writing WebM…", "WebM written. Finishing GPU cleanup…",
+            "Decoding the clip…", "Decoding audio on CPU…" if cpu_audio else "Decoding audio…",
+            "Writing WebM…", "WebM written. Finishing GPU cleanup…",
         )
         steps = int(request.get("steps") or spec["defaultSteps"])
         guidance = str(spec.get("defaultGuidance", 1))
@@ -875,7 +900,6 @@ class IntelMedia:
             return progress
 
         cache_mode = spec.get("preset", {}).get("cache_mode")
-        runtime = self.runtime_for(model_id)
         cmd = [
             str(runtime / "sd-cli.exe"), "-M", "vid_gen", *args,
             *(["--init-img", str(reference)] if reference is not None else []),
@@ -890,7 +914,8 @@ class IntelMedia:
         def render(command):
             try:
                 return run_process(
-                    command, event, runtime_log, cwd=runtime, timeout=None, update=make_progress(), cleanup_grace=20,
+                    command, event, runtime_log, cwd=runtime, env=env, timeout=None,
+                    update=make_progress(), cleanup_grace=20,
                 )
             except IntelRuntimeExit as error:
                 # The CLI emits this only after its WebM writer reports success.

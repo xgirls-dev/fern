@@ -6,6 +6,10 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+### Fixed
+
+- Restore audio on long LTX clips on Intel Arc B390. The Windows installer uses the CPU for audio decoding from 145 frames onward while diffusion and video decoding stay on the GPU.
+
 ## [0.1.54] - 2026-12-04
 
 ### Added

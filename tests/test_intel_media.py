@@ -1,5 +1,7 @@
 import base64
 from io import BytesIO
+import json
+import os
 import tempfile
 import threading
 import unittest
@@ -263,7 +265,8 @@ class IntelMediaTests(unittest.TestCase):
                 runtime_log.write_text(details, encoding="utf-8")
                 raise IntelRuntimeExit(3221226505, details)
 
-            with patch("intel_media.run_process", side_effect=fail_audio) as render:
+            with patch("intel_media.run_process", side_effect=fail_audio) as render, \
+                 patch("intel_media.intel_vulkan_device", return_value=("vulkan0", "Intel Arc A770")):
                 jobs.start({"model": LTX_VIDEO_ID, "prompt": "Pines in the wind.", "seed": 42,
                             "width": 512, "height": 320, "frames": 193, "enableAudio": True}, lambda: None)
                 with jobs.lock:
@@ -277,6 +280,54 @@ class IntelMediaTests(unittest.TestCase):
             self.assertIn("Try a shorter clip or turn off audio", job["error"])
             self.assertIn(assertion, jobs.diagnostics.read_text(encoding="utf-8"))
             self.assertEqual(jobs.history(), [])
+
+    def test_ltx_uses_split_cpu_audio_only_for_long_b390_clips_with_audio(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = IntelMedia(root)
+            bundled = root / "ltx-runtime"
+            bundled.mkdir()
+            records = dict.fromkeys(("sd-cli.exe", "sd-server.exe", "ggml-vulkan.dll", "webm.dll", "stable-diffusion.dll"), 1)
+            for name in records:
+                (bundled / name).write_bytes(b"x")
+            (bundled / "files.json").write_text(json.dumps(records), encoding="utf-8")
+            stage = root / "stage"
+            stage.mkdir()
+            for complete_bundle, gpu, frames, audio, split, shared_cpu in (
+                (True, "B390", 121, True, False, False),
+                (True, "B390", 145, True, True, False),
+                (True, "B390", 193, False, False, False),
+                (True, "A770", 193, True, False, False),
+                (False, "B390", 193, True, False, True),
+            ):
+                if not complete_bundle:
+                    (bundled / "stable-diffusion.dll").unlink()
+                with self.subTest(bundle=complete_bundle, gpu=gpu, frames=frames, audio=audio), \
+                     patch("intel_media.BUNDLED_LTX_RUNTIME", bundled), \
+                     patch.object(runtime, "ensure_runtime"), \
+                     patch("intel_media.intel_vulkan_device", return_value=("vulkan0", f"Intel Arc {gpu}")), \
+                     patch("intel_media._ffmpeg_executable", return_value=None), \
+                     patch.dict(os.environ, {"FERN_LTX_AUDIO_VAE_CPU": "unrelated"}):
+                    output = stage / "video.webm"
+                    output.write_bytes(b"\x1a\x45\xdf\xa3")
+                    log = Mock()
+                    with patch("intel_media.run_process", return_value="") as render:
+                        runtime.generate_video({
+                            "model": LTX_VIDEO_ID, "prompt": "An owl hoots.", "seed": 42,
+                            "frames": frames, "enableAudio": audio,
+                        }, stage, threading.Event(), log)
+
+                    command = render.call_args.args[0]
+                    options = render.call_args.kwargs
+                    expected_runtime = bundled if complete_bundle else runtime.runtime
+                    self.assertEqual(Path(command[0]), expected_runtime / "sd-cli.exe")
+                    self.assertEqual(options["cwd"], expected_runtime)
+                    self.assertIsNotNone(options["update"])
+                    self.assertEqual(options["env"].get("FERN_LTX_AUDIO_VAE_CPU"), "1" if split else None)
+                    self.assertEqual("--audio-vae" in command, audio)
+                    backend = command[command.index("--backend") + 1]
+                    vae = "cpu" if shared_cpu else "vulkan0"
+                    self.assertEqual(backend, f"te=cpu,vae={vae},diffusion=vulkan0")
 
     def test_video_only_recovers_a_clip_the_runtime_finished_writing(self):
         cleanup = "[E] backend cleanup failed: resource deadlock would occur --- ggml_extend_backend.cpp:925"
@@ -614,7 +665,7 @@ class IntelMediaTests(unittest.TestCase):
             runtime = IntelMedia(stage)
             runtime.arguments = Mock(return_value=[])
 
-            def render(command, event, log, *, cwd, timeout, update, cleanup_grace):
+            def render(command, event, log, *, cwd, env, timeout, update, cleanup_grace):
                 self.assertEqual(Path(command[0]), runtime.runtime_for(VIDEO_ID) / "sd-cli.exe")
                 self.assertEqual(cwd, runtime.runtime_for(VIDEO_ID))
                 self.assertEqual(command[command.index("--video-frames") + 1], "161")

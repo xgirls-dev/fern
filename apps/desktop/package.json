@@ -122,6 +122,10 @@
           "to": "runtime-release.zip"
         },
         {
+          "from": "resources/ltx-runtime",
+          "to": "ltx-runtime"
+        },
+        {
           "from": "resources/icon.ico",
           "to": "icon.ico"
         }

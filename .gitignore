@@ -47,6 +47,7 @@ apps/desktop/.vite/
 apps/desktop/resources/runtime/
 apps/desktop/resources/runtime-slim/
 apps/desktop/resources/runtime-release/
+apps/desktop/resources/ltx-runtime/
 apps/desktop/resources/runtime-linux/
 apps/desktop/resources/runtime-macos/
 apps/desktop/release-macos/

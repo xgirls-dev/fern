@@ -16,6 +16,14 @@ if (-not $SourceVenv) {
 }
 & (Join-Path $Root "scripts\bundle-python-runtime.ps1") -SourceVenv $SourceVenv
 $BuildPython = Join-Path (Join-Path $Root $SourceVenv) 'Scripts/python.exe'
+$LtxRuntime = Join-Path $Desktop 'resources/ltx-runtime'
+if (Test-Path -LiteralPath $LtxRuntime) {
+    Remove-Item -LiteralPath $LtxRuntime -Recurse -Force
+}
+if ($env:FERN_PACKAGE_LTX_RUNTIME -eq '1') {
+    & $BuildPython (Join-Path $Root 'scripts/build-ltx-runtime.py') $LtxRuntime
+    if ($LASTEXITCODE -ne 0) { throw 'LTX audio runtime build failed.' }
+}
 & $BuildPython (Join-Path $Root 'scripts/audit-release-resources.py') --stage
 if ($LASTEXITCODE -ne 0) { throw 'Release backend payload verification failed.' }
 $RuntimeZip = Join-Path $Desktop "resources\runtime-release.zip"
@@ -36,6 +44,16 @@ if ($LASTEXITCODE -ne 0) {
     throw "Installer packaging failed (npm exit $LASTEXITCODE)."
 }
 Pop-Location
+
+if ($env:FERN_PACKAGE_LTX_RUNTIME -eq '1') {
+    $PackagedRuntime = Join-Path $Desktop 'release/win-unpacked/resources/ltx-runtime'
+    $Files = Get-Content -LiteralPath (Join-Path $LtxRuntime 'files.json') -Raw | ConvertFrom-Json
+    foreach ($File in ($Files.PSObject.Properties.Name + @('files.json'))) {
+        $Expected = (Get-FileHash -LiteralPath (Join-Path $LtxRuntime $File)).Hash
+        $Packaged = (Get-FileHash -LiteralPath (Join-Path $PackagedRuntime $File)).Hash
+        if ($Expected -ne $Packaged) { throw "Packaged LTX runtime file differs from the build: $File" }
+    }
+}
 
 $Installer = Get-ChildItem -Path (Join-Path $Desktop "release") -Filter "*Setup*.exe" |
     Sort-Object LastWriteTime -Descending |

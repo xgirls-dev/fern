@@ -69,7 +69,28 @@ jobs:
       - name: Verify renderer workflows and layouts
         run: npm run test:ui
       - run: npm run check
+      - name: Install pinned Vulkan SDK for the LTX audio runtime
+        shell: pwsh
+        env:
+          VULKAN_SDK_VERSION: "1.4.363.0"
+          VULKAN_SDK_SHA256: "94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141"
+        run: |
+          $version = $env:VULKAN_SDK_VERSION
+          $installer = Join-Path $env:RUNNER_TEMP 'VulkanSDK-Installer.exe'
+          curl.exe --fail --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $installer).Hash -ne $env:VULKAN_SDK_SHA256) {
+            throw 'The Vulkan SDK download failed verification.'
+          }
+          $install = Start-Process -FilePath $installer -ArgumentList '--accept-licenses', '--default-answer', '--confirm-command', 'install' -Wait -PassThru
+          $sdk = "C:\VulkanSDK\$version"
+          if ($install.ExitCode -ne 0 -or -not (Test-Path "$sdk\Bin\glslc.exe")) {
+            throw 'The Vulkan SDK installer did not provide the shader compiler.'
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "VULKAN_SDK=$sdk"
+          Add-Content -Path $env:GITHUB_PATH -Value "$sdk\Bin"
       - run: npm run package
+        env:
+          FERN_PACKAGE_LTX_RUNTIME: "1"
       - name: Verify packaged application and first-run runtime
         shell: pwsh
         run: |

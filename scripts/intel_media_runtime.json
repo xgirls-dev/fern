@@ -3,6 +3,7 @@
   "size": 31201602,
   "sha256": "d80bee487de133f62f8fff672030791cca8b8c8a8cc9e2dfc18c956a5e0f0512",
   "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1163-0915ceb/sd-master-0915ceb-bin-win-vulkan-x64.zip",
+  "ltxSourceRevision": "0915ceba368f3413fd964639d7a23843795b59a9",
   "wan": {
     "file": "sd-master-532d2c1-bin-win-vulkan-x64.zip",
     "size": 30312081,
