@@ -271,9 +271,16 @@ os._exit(0)
         stream = io.StringIO("".join(json.dumps(request) + "\n" for request in ({"op": "load"}, base, follow_up, {"op": "shutdown"})))
         pipeline = Mock()
         pipeline.get_generation_config.side_effect = SimpleNamespace
-        pipeline.generate.return_value = SimpleNamespace(
-            texts=["Done."], perf_metrics=Mock(get_num_input_tokens=Mock(return_value=12), get_num_generated_tokens=Mock(return_value=2)),
-        )
+        def generate(_prompts, _config, streamer):
+            streamer("")
+            streamer("Done.")
+            return SimpleNamespace(texts=["Done."], perf_metrics=SimpleNamespace(
+                get_num_input_tokens=lambda: 12, get_num_generated_tokens=lambda: 2,
+                get_num_prefix_cache_hit_tokens=lambda: 3,
+                raw_metrics=SimpleNamespace(token_infer_durations=[14_000, 7_000]),
+            ))
+
+        pipeline.generate.side_effect = generate
         load = Mock(return_value=pipeline)
         with (
             patch.dict(sys.modules, {"openvino_genai": SimpleNamespace(LLMPipeline=load)}),
@@ -291,7 +298,20 @@ os._exit(0)
         template = pipeline.get_tokenizer.return_value.apply_chat_template
         self.assertIn(document["text"], template.call_args.args[0][-1]["content"])
         results = [call.args[0] for call in emit.call_args_list if call.args[0]["type"] == "result"]
-        self.assertEqual(results[0], {"type": "result", "backend": "openvino", "device": "CPU"})
+        load_timing = results[0]["runtimeTiming"]
+        self.assertEqual({key: results[0][key] for key in ("type", "backend", "device")},
+                         {"type": "result", "backend": "openvino", "device": "CPU"})
+        self.assertGreaterEqual(load_timing["runtimeSetupMs"], 0)
+        self.assertGreaterEqual(load_timing["modelReadyMs"], 0)
+        for reply in results[1:]:
+            timing = reply["runtimeTiming"]
+            self.assertEqual(timing["prefillMs"], 14)
+            self.assertEqual(timing["decodeMs"], 7)
+            self.assertEqual(timing["evaluatedPromptTokens"], 9)
+            self.assertEqual(timing["cachedPromptTokens"], 3)
+            self.assertGreaterEqual(timing["contextPreparationMs"], 0)
+            self.assertGreaterEqual(timing["firstOutputChunkMs"], 0)
+            self.assertNotIn("modelReadyMs", timing)
         self.assertNotIn("documentSources", results[1])
         source, = results[-1]["documentSources"]
         self.assertEqual(source["excerpt"], document["text"])
