@@ -36,7 +36,8 @@ jobs:
   prepare:
     if: >-
       github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
-      contains(github.event.head_commit.message, '[publish-release]')
+      contains(github.event.head_commit.message, '[publish-release]') ||
+      (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-packages]'))
     runs-on: ubuntu-latest
     permissions:
       # GitHub requires push access to inspect a draft release.
@@ -55,11 +56,11 @@ jobs:
       - name: Resolve and verify the release target
         id: plan
         env:
-          GH_TOKEN: ${{ !inputs.verify_only && github.token || '' }}
+          GH_TOKEN: ${{ !(inputs.verify_only || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-packages]'))) && github.token || '' }}
           RELEASE_TAG: ${{ inputs.tag }}
           STAGE_ONLY: ${{ inputs.stage_only }}
           ONLY_EXTRAS: ${{ inputs.only_extra_platforms }}
-          VERIFY_ONLY: ${{ inputs.verify_only }}
+          VERIFY_ONLY: ${{ inputs.verify_only || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-packages]')) }}
           TESTED_WINDOWS_SHA256: ${{ inputs.tested_windows_sha256 }}
         run: python3 scripts/release_workflow.py plan
 
@@ -123,6 +124,30 @@ jobs:
           $env:FERN_E2E_EXECUTABLE = Join-Path $PWD 'apps\desktop\release\win-unpacked\Fern.exe'
           node apps/desktop/e2e/smoke.mjs
           if ($LASTEXITCODE -ne 0) { throw "Packaged Fern smoke test failed." }
+      - name: Verify model recovery after installing the Windows package
+        if: needs.prepare.outputs.mode == 'verify'
+        shell: pwsh
+        env:
+          FERN_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $setup = Join-Path $PWD "apps\desktop\release\Fern-Setup-$env:FERN_VERSION.exe"
+          $installRoot = Join-Path $env:RUNNER_TEMP 'fern-verified-install'
+          $installer = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$installRoot") -Wait -PassThru
+          $exe = Join-Path $installRoot 'Fern.exe'
+          if ($installer.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+            throw "Fern installer did not create the expected application. Exit code $($installer.ExitCode)."
+          }
+          $env:FERN_E2E_EXECUTABLE = $exe
+          $env:FERN_E2E_PACKAGE_FILE = $setup
+          node apps/desktop/e2e/model-recovery.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Installed Fern model recovery test failed." }
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.prepare.outputs.mode == 'verify'
+        with:
+          name: model-recovery-windows-installer
+          path: artifacts/model-recovery
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: fern-windows
@@ -147,9 +172,12 @@ jobs:
           ref: ${{ needs.prepare.outputs.source }}
           persist-credentials: false
       - name: Build and verify the Omarchy package on Arch Linux
+        env:
+          FERN_VERIFY_MODEL_RECOVERY: ${{ needs.prepare.outputs.mode == 'verify' }}
         run: |
           mkdir -p "$RUNNER_TEMP/fern-omarchy"
           docker run --rm \
+            -e FERN_VERIFY_MODEL_RECOVERY \
             -v "$PWD:/source:ro" \
             -v "$RUNNER_TEMP/fern-omarchy:/output" \
             archlinux:base-devel bash -euo pipefail -c '
@@ -169,8 +197,25 @@ jobs:
               runuser -u builder -- "$python" -B -m unittest discover -s tests -p "test_*.py"
               runuser -u builder -- env FERN_E2E_EXECUTABLE=/usr/bin/fern FERN_E2E_VISIBLE=1 \
                 dbus-run-session -- xvfb-run -a node apps/desktop/e2e/smoke.mjs
+              if [[ "$FERN_VERIFY_MODEL_RECOVERY" == "true" ]]; then
+                result=0
+                runuser -u builder -- env FERN_E2E_EXECUTABLE=/usr/bin/fern FERN_E2E_PACKAGE_FILE="$PWD/${package[0]}" \
+                  FERN_E2E_ARTIFACTS=/home/builder/model-recovery \
+                  dbus-run-session -- xvfb-run -a node apps/desktop/e2e/model-recovery.mjs || result=$?
+                if [[ -s /home/builder/model-recovery/model-recovery.json ]]; then
+                  install -Dm644 /home/builder/model-recovery/model-recovery.json /output/model-recovery/model-recovery.json
+                fi
+                if (( result != 0 )); then exit "$result"; fi
+              fi
               install -m644 "${package[0]}" /output/
             '
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.prepare.outputs.mode == 'verify'
+        with:
+          name: model-recovery-omarchy-package
+          path: ${{ runner.temp }}/fern-omarchy/model-recovery
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: fern-omarchy
@@ -204,6 +249,8 @@ jobs:
       - run: npm ci
       - run: npm run package:linux
       - name: Verify packaged Linux AppImage
+        env:
+          FERN_VERIFY_MODEL_RECOVERY: ${{ needs.prepare.outputs.mode == 'verify' }}
         run: |
           appimage=(apps/desktop/release-linux/Fern-*-x86_64.AppImage)
           test "${#appimage[@]}" -eq 1
@@ -217,6 +264,17 @@ jobs:
           "$python" -B -m unittest discover -s tests -p "test_*.py"
           FERN_E2E_EXECUTABLE="$extract_dir/squashfs-root/fern" FERN_E2E_VISIBLE=1 \
             dbus-run-session -- xvfb-run -a node apps/desktop/e2e/smoke.mjs
+          if [[ "$FERN_VERIFY_MODEL_RECOVERY" == "true" ]]; then
+            FERN_E2E_EXECUTABLE="$extract_dir/squashfs-root/fern" FERN_E2E_PACKAGE_FILE="$appimage_abs" \
+              dbus-run-session -- xvfb-run -a node apps/desktop/e2e/model-recovery.mjs
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.prepare.outputs.mode == 'verify'
+        with:
+          name: model-recovery-linux-appimage
+          path: artifacts/model-recovery
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: fern-linux-appimage
@@ -254,6 +312,21 @@ jobs:
           app_path=apps/desktop/release-macos/mac-arm64/Fern.app
           codesign --verify --deep --strict "$app_path"
           FERN_E2E_EXECUTABLE="$PWD/$app_path/Contents/MacOS/Fern" node apps/desktop/e2e/macos-preview.mjs
+      - name: Verify model recovery in the Apple Silicon preview
+        if: needs.prepare.outputs.mode == 'verify'
+        run: |
+          preview=(apps/desktop/release-macos/Fern-*-macOS-arm64-preview.zip)
+          test "${#preview[@]}" -eq 1
+          test -s "${preview[0]}"
+          FERN_E2E_EXECUTABLE="$PWD/apps/desktop/release-macos/mac-arm64/Fern.app/Contents/MacOS/Fern" \
+            FERN_E2E_PACKAGE_FILE="$PWD/${preview[0]}" node apps/desktop/e2e/model-recovery.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.prepare.outputs.mode == 'verify'
+        with:
+          name: model-recovery-macos-arm64
+          path: artifacts/model-recovery
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: fern-macos-arm64

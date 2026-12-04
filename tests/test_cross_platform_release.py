@@ -172,9 +172,13 @@ class CrossPlatformReleaseAuditTests(unittest.TestCase):
                 self.assertIn(job_name, jobs)
                 job = jobs[job_name]
                 checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
-                upload = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@"))
                 self.assertEqual(checkout["with"]["ref"], "${{ needs.prepare.outputs.source }}")
-                self.assertEqual(upload["with"]["name"], artifact_name)
+                uploads = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
+                self.assertIn(artifact_name, {step["with"]["name"] for step in uploads})
+                proof = next(step for step in uploads if step["with"]["name"].startswith("model-recovery-"))
+                self.assertIn("needs.prepare.outputs.mode == 'verify'", proof["if"])
+                recovery = next(step for step in job["steps"] if "apps/desktop/e2e/model-recovery.mjs" in step.get("run", ""))
+                self.assertIn("FERN_E2E_PACKAGE_FILE", recovery["run"])
         publisher = jobs["publish-packages"]
         self.assertEqual(set(publisher["needs"]), {"prepare", *packages})
         self.assertIn("needs.prepare.outputs.mode != 'verify'", publisher["if"])
@@ -182,6 +186,20 @@ class CrossPlatformReleaseAuditTests(unittest.TestCase):
         mac_build = next(step for step in jobs["macos-arm64-package"]["steps"] if step.get("run") == "npm run package:macos")
         mac_env = mac_build.get("env", {})
         self.assertEqual(mac_env.get("FERN_MAC_PRECOMPILE_GGUF"), True)
+
+    def test_release_workflow_main_verification_marker_keeps_the_publication_guard(self) -> None:
+        import yaml
+
+        workflow = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+        jobs = workflow["jobs"]
+        prepare = jobs["prepare"]
+        marker = "(github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[verify-packages]'))"
+        self.assertIn(marker, prepare["if"])
+        plan = next(step for step in prepare["steps"] if step.get("id") == "plan")
+        self.assertEqual(plan["env"]["VERIFY_ONLY"], "${{ inputs.verify_only || " + marker + " }}")
+        self.assertEqual(plan["env"]["GH_TOKEN"], "${{ !(inputs.verify_only || " + marker + ") && github.token || '' }}")
+        self.assertIn("needs.prepare.outputs.mode != 'verify'", jobs["publish-packages"]["if"])
+        self.assertIn("needs.prepare.outputs.mode == 'tested'", jobs["publish-tested-release"]["if"])
 
 
 if __name__ == "__main__":

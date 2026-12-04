@@ -18,6 +18,7 @@ const spec = catalog[catalogId];
 const weights = spec.files.find(file => file.path === spec.modelFile);
 const artifacts = path.resolve(process.env.FERN_E2E_ARTIFACTS ?? path.join(repo, "artifacts/model-recovery"));
 const packaged = process.env.FERN_E2E_EXECUTABLE;
+const packageFile = process.env.FERN_E2E_PACKAGE_FILE;
 const seed = process.env.FERN_E2E_GGUF_WEIGHTS;
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-model-recovery-"));
 const textRoot = path.join(scratch, "text-models");
@@ -55,6 +56,10 @@ function traceStep(name) {
 
 try {
   await mkdir(artifacts, { recursive: true });
+  if (packageFile) {
+    assert(packaged, "Package verification requires a packaged executable");
+    report.package = { name: path.basename(packageFile), sha256: await digest(packageFile) };
+  }
   if (seed) {
     await mkdir(stage, { recursive: true });
     await copyWeights(seed, staged);
