@@ -261,6 +261,56 @@ os._exit(0)
                         with suppress(psutil.NoSuchProcess):
                             engine.kill()
 
+    def test_qwen4_openvino_uses_vision_pipeline_and_resets_history_between_requests(self):
+        from PIL import Image
+
+        image_path = self.root / "red.png"
+        Image.new("RGB", (6, 4), "red").save(image_path)
+        first = {"op": "generate", "messages": [{"role": "user", "content": "What color?", "imagePath": str(image_path)}],
+                 "systemPrompt": "Use one word.", "temperature": 0, "topP": 0.95, "maxNewTokens": 10}
+        second = {**first, "messages": [{"role": "user", "content": "Fresh conversation."}]}
+        input_stream = io.StringIO("".join(json.dumps(request) + "\n" for request in (first, second, {"op": "shutdown"})))
+        pipeline = Mock()
+        pipeline.get_generation_config.side_effect = SimpleNamespace
+        history = Mock(side_effect=lambda turns: SimpleNamespace(turns=turns, set_extra_context=Mock()))
+        load = Mock(return_value=pipeline)
+        def generate(_history, *, images, generation_config, streamer):
+            self.assertTrue(generation_config.apply_chat_template)
+            self.assertEqual(streamer("Done."), "running")
+            return SimpleNamespace(texts=["Done."], perf_metrics=SimpleNamespace(
+                get_num_input_tokens=lambda: 8, get_num_generated_tokens=lambda: 2,
+            ))
+        pipeline.generate.side_effect = generate
+        module = SimpleNamespace(VLMPipeline=load, ChatHistory=history, SchedulerConfig=SimpleNamespace,
+                                 StreamingStatus=SimpleNamespace(RUNNING="running"))
+        with (
+            patch.dict(sys.modules, {"openvino_genai": module, "openvino": SimpleNamespace(Tensor=lambda pixels: pixels)}),
+            patch("qwen4_openvino.ensure_runtime", return_value=self.root),
+            patch("text_generation_worker.resolve_text_device", return_value="GPU"),
+            patch("text_generation_worker.sys.path", list(sys.path)),
+            patch("text_generation_worker.sys.stdin", input_stream),
+            patch("text_generation_worker.emit") as emit,
+        ):
+            self.assertEqual(run_text_worker(str(self.folder), "GPU", "--qwen4-openvino"), 0)
+        load.assert_called_once()
+        self.assertEqual(load.call_args.args, (str(self.folder.resolve()), "GPU"))
+        self.assertEqual(pipeline.finish_chat.call_count, 2)
+        a, b = pipeline.generate.call_args_list
+        self.assertEqual(a.args[0].turns, [
+            {"role": "system", "content": "Use one word."},
+            {"role": "user", "content": "<ov_genai_image_0>\nWhat color?"},
+        ])
+        a.args[0].set_extra_context.assert_called_once_with({"enable_thinking": False, "reasoning_effort": "off"})
+        self.assertEqual(a.kwargs["images"][0].shape, (4, 6, 3))
+        self.assertEqual(b.kwargs["images"], [])
+        self.assertEqual(b.args[0].turns[-1]["content"], "Fresh conversation.")
+        results = [call.args[0] for call in emit.call_args_list if call.args[0]["type"] == "result"]
+        self.assertEqual(results[0]["context"], {"images": 1, "imageNames": ["red.png"]})
+        self.assertEqual(results[1]["context"], {"images": 0, "imageNames": []})
+        self.assertNotIn("modelReadyMs", results[1]["runtimeTiming"])
+        self.assertEqual(build_text_worker_command(self.root, {"path": self.folder, "format": "openvino-vlm"}, "GPU")[-1],
+                         "--qwen4-openvino")
+
     def test_openvino_load_reuses_pipeline_for_system_prompt_and_sampling_changes(self):
         base = {"op": "generate", "messages": [{"role": "user", "content": "Hello."}],
                 "systemPrompt": "Keep it short.", "temperature": 0.8, "topP": 0.95, "maxNewTokens": 64}

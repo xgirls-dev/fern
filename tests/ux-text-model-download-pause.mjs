@@ -3,13 +3,16 @@ import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
 
 const model = { id: "river", name: "River 3B", format: "gguf", bytes: 2e9, installed: false };
+const preview = { id: "qwen4-35b-a3b-openvino", name: "Qwen4-35B-A3B · OpenVINO INT4", format: "openvino-vlm",
+  bytes: 40_438_401_755, minimumFreeBytes: 41_780_579_035, installed: false,
+  recommendedDevices: ["GPU"], supportsVision: true, experimental: true };
 const draft = "Keep my first chat draft.";
 const { page, state, errors, close } = await fixture({
   firstRun: true,
   legacyTextWorkspace: { activeId: "text-thread-paused-install", threads: [
     { id: "text-thread-paused-install", title: "First chat", draft, messages: [] },
   ] },
-  textStatus: { models: [], recommendedModels: [model], defaultModelId: model.id, ggufAvailable: true,
+  textStatus: { models: [], recommendedModels: [model, preview], defaultModelId: model.id, ggufAvailable: true, runtimeAvailable: true,
     job: { id: null, status: "idle" } },
 });
 
@@ -36,6 +39,12 @@ try {
   });
   await expect(composer).toHaveValue(draft);
   await button("Browse models").click();
+  const previewCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: preview.name, exact: true }) });
+  await expect(previewCard).toContainText("40.44 GB · OpenVINO · Chat & vision · Experimental");
+  await previewCard.getByRole("button", { name: "Details", exact: true }).click();
+  await expect(previewCard).toContainText("Target device");
+  await expect(previewCard).toContainText("Vision, tokenizer, and a dedicated OpenVINO runtime");
+  await expect(previewCard.getByText("Verified on", { exact: true })).toHaveCount(0);
   await card.getByRole("button", { name: "Download", exact: true }).click();
   const download = page.getByRole("button", { name: /^Model download in progress:/ });
   await expect(download.locator(".spinner")).toBeVisible();

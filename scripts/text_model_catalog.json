@@ -27,6 +27,51 @@
       {"path":"qwen2.5-0.5b-instruct-q4_k_m.gguf","size":491400032,"algorithm":"sha256","digest":"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"}
     ]
   },
+  "qwen4-35b-a3b-openvino": {
+    "name": "Qwen4-35B-A3B · OpenVINO INT4",
+    "repo": "OpenVINO/Qwen4-35B-A3B-int4-ov",
+    "revision": "78cfc0cd7567ba7bb1d5b8823bb7de06d1ecde15",
+    "folder": "qwen4-35b-a3b-openvino",
+    "format": "openvino-vlm",
+    "experimental": true,
+    "platforms": [
+      "win32",
+      "linux"
+    ],
+    "recommendedDevices": [
+      "GPU"
+    ],
+    "supportsVision": true,
+    "files": [
+      {"path":"chat_template.jinja","size":11670,"algorithm":"git-sha1","digest":"4dada88856f447abf65ec4b2367af98e68ade2e9"},
+      {"path":"config.json","size":4040,"algorithm":"git-sha1","digest":"e97256d38292b1e996f052458176a98bc92fc247"},
+      {"path":"generation_config.json","size":219,"algorithm":"git-sha1","digest":"14517f5b9abc7d253c34d8bb686f91e066610fb2"},
+      {"path":"openvino_config.json","size":1895,"algorithm":"git-sha1","digest":"d224ff623e272b792e71168b0fa77a6128bce2ad"},
+      {"path":"openvino_detokenizer.bin","size":3828208,"algorithm":"sha256","digest":"de96e27628e1ff3d1612c64da0dba01f23d7a9d49a4c41a8d4ce19436eafc97b"},
+      {"path":"openvino_detokenizer.xml","size":19574,"algorithm":"git-sha1","digest":"5bc6345cb17bcf7671582475e232232532a6ce39"},
+      {"path":"openvino_language_model.bin","size":18187704344,"algorithm":"sha256","digest":"ae2ae781aae6fbe29cbe7f5ccf69a72f294504859b88283200a01a41fc11ad68"},
+      {"path":"openvino_language_model.xml","size":10895454,"algorithm":"sha256","digest":"97a11b9af9b639995ee5cbeaa793e6f1139c23d567048e7dfbe308910a065ced"},
+      {"path":"openvino_mtp_model.bin","size":447239720,"algorithm":"sha256","digest":"15250be7bbaa9414a5a8f1ff9c6aa14e065d8c9689462307c53f6c0acf2e4d7e"},
+      {"path":"openvino_mtp_model.xml","size":312295,"algorithm":"git-sha1","digest":"b4677db4e93a99434c9c926065abfa111cf720b0"},
+      {"path":"openvino_ngram_embeddings_model.bin","size":20800466292,"algorithm":"sha256","digest":"accdeb274aa2876f723aae761305d94a29f93b16bf0ac5075470d4639e19087b"},
+      {"path":"openvino_ngram_embeddings_model.xml","size":29553,"algorithm":"git-sha1","digest":"a34c7fbd1aa5413eefdece7d005d5546efec2d4f"},
+      {"path":"openvino_text_embeddings_model.bin","size":509056004,"algorithm":"sha256","digest":"c121994e5bad6fffbb29b4fa7e15156ec762cf89080a88d9f4324fca705eb7a1"},
+      {"path":"openvino_text_embeddings_model.xml","size":5921,"algorithm":"git-sha1","digest":"2809b3f9b5caab87aa1c6f18020df9b77a15c465"},
+      {"path":"openvino_tokenizer.bin","size":9631176,"algorithm":"sha256","digest":"1d9ed4e287cdcd48738056bbafa8eab73664ed652ba3b64a79bccf337f94c207"},
+      {"path":"openvino_tokenizer.xml","size":37322,"algorithm":"git-sha1","digest":"5cf6399455fbf61e1d3b35cbccea68a3f150ebf5"},
+      {"path":"openvino_vision_embeddings_merger_model.bin","size":443361896,"algorithm":"sha256","digest":"b9002ab79045ac83eed21020247d884bec68fc076004aaae8765f3c71bcbdded"},
+      {"path":"openvino_vision_embeddings_merger_model.xml","size":1352187,"algorithm":"git-sha1","digest":"869a0692b95db1489af5536006d9eaa4d1c4ca38"},
+      {"path":"openvino_vision_embeddings_model.bin","size":1776440,"algorithm":"sha256","digest":"857cc1edbc75bc8c48f2e2d3e0a7f2451b624e51b4ea45c5365eaef50ebf992a"},
+      {"path":"openvino_vision_embeddings_model.xml","size":8615,"algorithm":"git-sha1","digest":"4d4c8ff9c9d51c8f0132ccbcddf0f7198881b25c"},
+      {"path":"openvino_vision_embeddings_pos_model.bin","size":2658820,"algorithm":"sha256","digest":"1ce796f1e16a1a2bbebaa32dc9ca125a04a7d97949b8953699ed1449a2d174d8"},
+      {"path":"openvino_vision_embeddings_pos_model.xml","size":5891,"algorithm":"git-sha1","digest":"772675cb2dacae8a5632c75826ec7f0b2e4681a5"},
+      {"path":"preprocessor_config.json","size":443,"algorithm":"git-sha1","digest":"8ed39680d90d989c35a3e308338a24875bafbc42"},
+      {"path":"processor_config.json","size":1220,"algorithm":"git-sha1","digest":"43c4343ec493f200e452f87a7c6649ecdfcce1ac"},
+      {"path":"tokenizer.json","size":19989317,"algorithm":"sha256","digest":"56ca6598031f546fdcc96fe408ca07831404490b236b4b4c82c7e3e0f8bd8308"},
+      {"path":"tokenizer_config.json","size":2662,"algorithm":"git-sha1","digest":"4c4975ff51bed59dd8122b73afecce41278c0e3e"},
+      {"path":"video_preprocessor_config.json","size":577,"algorithm":"git-sha1","digest":"2a0e5d8aa402f4617fbf913b424444e5538ca50d"}
+    ]
+  },
   "qwen4-35b-a3b-gguf": {
     "name": "Qwen4-35B-A3B · Q4_K_M",
     "repo": "ggml-org/Qwen4-35B-A3B-GGUF",

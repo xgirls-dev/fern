@@ -6,6 +6,10 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Add an experimental Qwen4-35B-A3B text and vision option using the official OpenVINO INT4 export and a dedicated OpenVINO runtime. [OpenVINO model card](https://huggingface.co/OpenVINO/Qwen4-35B-A3B-int4-ov)
+
 ### Improved
 
 - Update Electron and the YAML and math libraries used by the updater and chat renderer.

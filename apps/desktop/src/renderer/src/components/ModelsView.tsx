@@ -55,7 +55,7 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
     runningModelId: text.status.job.status === "running" ? text.status.job.modelId : null,
   }, installedText);
   const compatibleDownloads = text.status.recommendedModels?.filter((model) => !model.installed &&
-    !recommendedTextModelIssue(text.status, model) && (!needsVision || !!model.projectorBytes) &&
+    !recommendedTextModelIssue(text.status, model) && (!needsVision || !!model.projectorBytes || model.supportsVision) &&
     (!needsImageTools || model.supportsTools)) ?? [];
   const repairTarget = setupThread?.modelId
     ? compatibleDownloads.find((model) => model.repairModelId === setupThread.modelId) : undefined;

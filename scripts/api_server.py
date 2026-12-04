@@ -141,6 +141,7 @@ import mcp_hub
 import memory_budget
 import mlx_runtime
 import model_deck
+import qwen4_openvino
 import stt_runtime
 
 
@@ -1045,6 +1046,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
             "repo": spec["repo"],
             **text_model_download_details(spec),
             "supportsTools": spec.get("supportsTools") is True,
+            **{key: True for key in ("supportsVision", "experimental") if spec.get(key) is True},
             "installed": installed,
             "registeredModelId": entry["id"] if entry else None,
             "hasPartialDownload": (not installed or repair_model_id is not None) and has_partial_download(TEXT_MODEL_ROOT, spec),
@@ -3641,6 +3643,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(model_id, str) or model_id not in catalog:
                     raise ValueError("Choose a recommended text model.")
                 if not available_on_platform(catalog[model_id]):
+                    if catalog[model_id]["format"] == qwen4_openvino.FORMAT:
+                        raise ValueError(qwen4_openvino.PLATFORM_REASON)
                     raise ValueError("This model download is unavailable on this platform.")
                 if not isinstance(repair, bool):
                     raise ValueError("Choose whether to install or repair the model.")
@@ -3784,6 +3788,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError((model or {}).get("error") or "Add the selected text model again.")
                 if model.get("format") == "gguf" and not gguf_runtime_supported():
                     raise ValueError(RUNTIME_PLATFORM_ERROR)
+                if model.get("format") == qwen4_openvino.FORMAT and not qwen4_openvino.supported():
+                    raise ValueError(qwen4_openvino.PLATFORM_REASON)
                 mode = "instant" if model_load else payload.get("mode", "instant")
                 if mode not in ("instant", "reasoning"):
                     raise ValueError("Choose Instant or Reasoning mode.")

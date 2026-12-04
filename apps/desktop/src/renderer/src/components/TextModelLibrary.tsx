@@ -96,7 +96,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
         const repairing = install?.operation === "repair";
         const gguf = model.format === "gguf";
         const unavailable = recommendedTextModelIssue(status, model);
-        const capabilities = model.projectorBytes ? model.supportsTools ? "Chat, vision & image tools" : "Chat & vision" : "Text only";
+        const capabilities = (model.projectorBytes || model.supportsVision) ? model.supportsTools ? "Chat, vision & image tools" : "Chat & vision" : "Text only";
         const showRequirements = !model.installed && !unavailable;
         const canDownload = !unavailable && !installing && (!model.installed || canRepair);
         const actionLabel = canRepair ? canResume ? "Resume repair" : needsRepair ? "Repair model" : "Check and repair"
@@ -110,16 +110,17 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
         return <ModelCard key={model.id} className="model-card-compact">
           <ModelCardHeading icon={<MessageSquare size={16} />}><div className="model-card-heading"><h4 id={modelNameId}>{model.name}</h4>
             {model.id === recommendedId && <span className="model-card-badge">{needsRepair ? "Current chat" : "Recommended"}</span>}</div></ModelCardHeading>
-          <p>{formatTextModelDownloadSize(model.bytes)} · {gguf ? "GGUF" : "OpenVINO"} · {capabilities}</p>
+          <p>{formatTextModelDownloadSize(model.bytes)} · {gguf ? "GGUF" : "OpenVINO"} · {capabilities}{model.experimental ? " · Experimental" : ""}</p>
           {isExpanded && showRequirements && <dl className="model-download-requirements" id={requirementsId}>
             <dt>{canResume || needsRepair ? "Full download" : "Download"}</dt><dd>{formatTextModelDownloadSize(model.bytes)}</dd>
             {model.recommendedDevices?.length
-              ? <><dt>Verified on</dt><dd>{model.recommendedDevices.join(", ")}</dd></>
+              ? <><dt>{model.experimental ? "Target device" : "Verified on"}</dt><dd>{model.recommendedDevices.join(", ")}</dd></>
               : <><dt>Device</dt><dd>{device}</dd></>}
             {model.minimumFreeBytes !== undefined && <><dt>Free space</dt>
               <dd>{gigabytes(Math.ceil(model.minimumFreeBytes / 1e7) * 1e7)} for a fresh install</dd></>}
             {model.projectorBytes !== undefined && <><dt>Includes</dt><dd>Vision projector · {formatTextModelDownloadSize(model.projectorBytes)}</dd></>}
-            {!gguf && <><dt>Files</dt><dd>Fern prepares the tokenizer and detokenizer</dd></>}
+            {model.format === "openvino-vlm" ? <><dt>Includes</dt><dd>Vision, tokenizer, and a dedicated OpenVINO runtime</dd></>
+              : !gguf && <><dt>Files</dt><dd>Fern prepares the tokenizer and detokenizer</dd></>}
           </dl>}
           {isExpanded && needsRepair && !installing && !paused && <p>Fern checks the download and replaces files that are missing or damaged.</p>}
           {isExpanded && showRequirements && gguf && <p>Fern may download the GGUF runtime on first use.</p>}
@@ -156,7 +157,8 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
     {status.models.length ? <div className="models-installed-list"><h3>Local text models</h3>{status.models.map((model) => {
       const managed = model.ownership === "managed";
       const label = managed ? "Remove download" : "Unlink model";
-      const format = model.format === "gguf" ? model.supportsVision ? "GGUF · Text and vision" : "GGUF · Text" : "OpenVINO";
+      const format = model.format === "gguf" ? model.supportsVision ? "GGUF · Text and vision" : "GGUF · Text"
+        : model.supportsVision ? "OpenVINO · Text and vision" : "OpenVINO";
       const readiness = textModelReadiness(runtime, model);
       return <article className="models-installed-row" key={model.id}>
         <div>

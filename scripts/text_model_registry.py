@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree
 from gguf_metadata import is_projector, model_files, quantization_label, read_metadata, validate_model_files
+import qwen4_openvino
 
 
 REQUIRED_FILES = (
@@ -74,7 +75,10 @@ def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any
     }
 
 
-def inspect_model(path: str | Path, *, projector_path: str | Path | None = None, validate_ir: bool = False) -> dict[str, Any]:
+def inspect_model(
+    path: str | Path, *, projector_path: str | Path | None = None, validate_ir: bool = False,
+    verified_files: dict[str, Path] | None = None,
+) -> dict[str, Any]:
     try:
         folder = Path(path).expanduser().resolve(strict=True)
     except OSError as error:
@@ -85,32 +89,42 @@ def inspect_model(path: str | Path, *, projector_path: str | Path | None = None,
         raise ValueError("A vision projector requires a GGUF language model.")
     if not folder.is_dir():
         raise ValueError("Choose a folder containing an OpenVINO text model.")
-    missing = [name for name in REQUIRED_FILES if not (folder / name).is_file()]
+    def source(name: str) -> Path:
+        return (verified_files or {}).get(name, folder / name)
+
+    vlm = not source("openvino_model.xml").is_file() and (
+        source("openvino_language_model.xml").is_file() or source("openvino_ngram_embeddings_model.xml").is_file()
+    )
+    required = qwen4_openvino.REQUIRED_FILES if vlm else REQUIRED_FILES
+    missing = [name for name in required if not source(name).is_file()]
     if missing:
         raise ValueError(
             "This folder is not a complete OpenVINO GenAI model export. Missing: "
             + ", ".join(missing) + ". Select the export directory itself, including its converted tokenizer and detokenizer."
         )
-    for name in REQUIRED_FILES:
-        if (folder / name).stat().st_size <= 0:
+    for name in required:
+        if source(name).stat().st_size <= 0:
             raise ValueError(f"The model file {name} is empty.")
     if validate_ir:
-        for name in ("openvino_model.xml", "openvino_tokenizer.xml", "openvino_detokenizer.xml"):
+        for name in (file for file in required if file.endswith(".xml")):
             try:
-                if ElementTree.parse(folder / name).getroot().tag != "net":
+                if ElementTree.parse(source(name)).getroot().tag != "net":
                     raise ValueError("Expected an OpenVINO IR network.")
             except Exception as error:
                 raise ValueError(f"{name} is not a valid OpenVINO IR XML file: {error}") from error
 
     try:
-        config = json.loads((folder / "config.json").read_text(encoding="utf-8-sig"))
-        tokenizer = json.loads((folder / "tokenizer_config.json").read_text(encoding="utf-8-sig"))
+        config = json.loads(source("config.json").read_text(encoding="utf-8-sig"))
+        tokenizer = json.loads(source("tokenizer_config.json").read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError("The model configuration files could not be read.") from error
     if not isinstance(config, dict) or not isinstance(tokenizer, dict):
         raise ValueError("The model configuration files have an invalid format.")
+    if vlm and config.get("model_type") not in qwen4_openvino.MODEL_TYPES:
+        raise ValueError("This OpenVINO vision export is not a supported Qwen4 model.")
     template = tokenizer.get("chat_template")
-    if not (isinstance(template, str) and template.strip()) and not ((folder / "chat_template.jinja").is_file() and (folder / "chat_template.jinja").stat().st_size):
+    template_file = source("chat_template.jinja")
+    if not (isinstance(template, str) and template.strip()) and not (template_file.is_file() and template_file.stat().st_size):
         raise ValueError("This model export does not include a chat template.")
 
     identity = os.path.normcase(str(folder)).encode("utf-8")
@@ -131,6 +145,7 @@ def inspect_model(path: str | Path, *, projector_path: str | Path | None = None,
         if isinstance(config.get("architectures"), list)
         else None,
         "modelType": config.get("model_type"),
+        **({"format": qwen4_openvino.FORMAT, "supportsVision": True} if vlm else {}),
     }
 
 

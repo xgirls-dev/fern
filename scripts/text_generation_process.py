@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from gguf_metadata import validate_model_files
+from qwen4_openvino import FORMAT as QWEN4_OPENVINO_FORMAT
 from text_runtime_errors import OUT_OF_MEMORY, has_memory_failure
 
 if TYPE_CHECKING:
@@ -33,6 +34,8 @@ def build_text_worker_command(scripts: Path, model: dict[str, Any], device: str)
     command = [str(Path(sys.executable)), "-u", str(scripts / "text_generation_worker.py"), path, launch_device]
     if projector := model.get("projectorPath"):
         command.append(str(projector))
+    elif model.get("format") == QWEN4_OPENVINO_FORMAT:
+        command.append("--qwen4-openvino")
     return command
 
 

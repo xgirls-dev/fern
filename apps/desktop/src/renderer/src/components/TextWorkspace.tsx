@@ -1447,7 +1447,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                         ? "Download paused — resume whenever you are ready."
                         : install?.status === "failed"
                           ? (install.error || "Download interrupted. Retry to continue.")
-                          : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes ? "Chat & vision" : "Fast local chat"} · Matched to your ${studio.computeDevice === "CPU" ? "CPU" : "local GPU"}`}
+                          : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes || starterModel.supportsVision ? "Chat & vision" : "Fast local chat"} · Matched to your ${studio.computeDevice === "CPU" ? "CPU" : "local GPU"}`}
                   </p>
                   {installing ? (
                     <div className="text-ftue-progress" role="status" aria-live="polite">

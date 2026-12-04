@@ -1,8 +1,10 @@
 import hashlib
+import io
 import json
 import sys
 import tempfile
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +38,72 @@ class FakeResponse:
 
 
 class TextModelDownloadTests(unittest.TestCase):
+    def test_qwen4_runtime_extracts_only_a_verified_wheel(self):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("openvino/__init__.py", "fixture")
+        payload = buffer.getvalue()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(download.qwen4_openvino.urllib.request, "urlopen", side_effect=lambda *_args, **_kw: io.BytesIO(payload)),
+        ):
+            target = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "checksum verification"):
+                download.qwen4_openvino._install_wheel("openvino/fixture.whl", "0" * 64, target, lambda: None)
+            self.assertEqual(list(target.iterdir()), [])
+            download.qwen4_openvino._install_wheel("openvino/fixture.whl", hashlib.sha256(payload).hexdigest(), target, lambda: None)
+            self.assertEqual((target / "openvino" / "__init__.py").read_text(), "fixture")
+            self.assertFalse((target / "package.whl").exists())
+
+    def test_official_qwen4_openvino_manifest_is_pinned(self):
+        spec = download.model_spec("qwen4-35b-a3b-openvino")
+        self.assertEqual(spec["repo"], "OpenVINO/Qwen4-35B-A3B-int4-ov")
+        self.assertEqual(spec["revision"], "78cfc0cd7567ba7bb1d5b8823bb7de06d1ecde15")
+        self.assertEqual(download.model_download_details(spec)["bytes"], 40_438_401_755)
+        self.assertTrue(spec["supportsVision"] and spec["experimental"])
+        self.assertIn("openvino_ngram_embeddings_model.bin", {file["path"] for file in spec["files"]})
+        self.assertNotIn("openvino_model.xml", download.model_package_files(spec))
+
+    def test_openvino_vlm_installs_without_conversion_and_repairs_only_damaged_files(self):
+        model_id = "qwen4-35b-a3b-openvino"
+        original = download.model_spec(model_id)
+        files = {
+            name: (b"<net/>" if name.endswith(".xml") else b"fixture")
+            for name in download.qwen4_openvino.REQUIRED_FILES
+        }
+        files["config.json"] = b'{"model_type":"qwen4_exp"}'
+        files["tokenizer_config.json"] = b"{}"
+        spec = {**original, "files": [
+            {"path": name, "size": len(data), "algorithm": "sha256", "digest": hashlib.sha256(data).hexdigest()}
+            for name, data in files.items()
+        ]}
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(download, "model_spec", return_value=spec),
+            patch.object(download.qwen4_openvino, "ensure_runtime") as runtime,
+            patch.object(download.qwen4_openvino, "installed_runtime", return_value=Path(directory)),
+            patch.object(download, "convert_tokenizers") as convert,
+            patch.object(download.urllib.request, "urlopen",
+                         side_effect=lambda req, **_: FakeResponse(files[req.full_url.rsplit("/", 1)[-1]], 200)) as fetch,
+        ):
+            root = Path(directory).resolve()
+            folder = download.install_model(model_id, root, lambda _: None)
+            self.assertEqual(fetch.call_count, len(files))
+            self.assertTrue(download.installed_model(model_id, root))
+            model = download.inspect_model(folder)
+            self.assertEqual(model["format"], download.qwen4_openvino.FORMAT)
+            self.assertTrue(model["supportsVision"])
+            self.assertFalse(json.loads((folder / download.INSTALL_MARKER).read_text())["tokenizersConvertedByFern"])
+            damaged = "openvino_ngram_embeddings_model.bin"
+            (folder / damaged).write_bytes(b"changed")
+            fetch.reset_mock()
+            self.assertEqual(download.install_model(model_id, root, lambda _: None, repair=True), folder)
+            fetch.assert_called_once()
+            self.assertTrue(fetch.call_args.args[0].full_url.endswith("/" + damaged))
+            self.assertEqual((folder / damaged).read_bytes(), files[damaged])
+            self.assertEqual(runtime.call_count, 2)
+            convert.assert_not_called()
+
     def test_qwen4_download_is_pinned_and_available_on_windows(self):
         spec = download.model_spec("qwen4-35b-a3b-gguf")
         self.assertEqual(spec["repo"], "ggml-org/Qwen4-35B-A3B-GGUF")

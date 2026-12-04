@@ -23,7 +23,7 @@ ALLOWED_BACKEND = {
     'qwen21_turbo_openvino.py',
     'qwen21_turbo_download.py', 'qwen21_turbo_model_catalog.json',
     'tts_model_download.py', 'tts_model_catalog.json', 'requirements-qwen3-tts-runtime.txt',
-    'text_generation_worker.py', 'text_generation_process.py', 'text_model_registry.py', 'text_runtime_errors.py',
+    'text_generation_worker.py', 'text_generation_process.py', 'text_model_registry.py', 'text_runtime_errors.py', 'qwen4_openvino.py',
     'text_model_download.py', 'text_model_catalog.json', 'gguf_metadata.py', 'gguf_runtime.py', 'chat_image_tools.py', 'chat_context.py', 'chat_documents.py',
     'hardware_inventory.py', 'model_deck.py', 'local_ai_server.py', 'local_embeddings.py', 'mlx_runtime.py', 'hf_model_hub.py', 'mcp_hub.py', 'fern_mcp_server.py', 'fern_cli.py',
     'requirements-qwen21-turbo-export.txt', 'requirements-qwen21-turbo-overlay.txt',

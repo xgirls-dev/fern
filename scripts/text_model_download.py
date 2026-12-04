@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Callable
 
+import qwen4_openvino
 from text_model_registry import REQUIRED_FILES, inspect_model
 
 CATALOG_PATH = Path(__file__).with_name("text_model_catalog.json")
@@ -82,7 +83,9 @@ def catalog() -> dict:
 
 def available_on_platform(spec: dict) -> bool:
     platforms = spec.get("platforms")
-    return platforms is None or sys.platform in platforms
+    return (platforms is None or sys.platform in platforms) and (
+        spec.get("format") != qwen4_openvino.FORMAT or qwen4_openvino.supported()
+    )
 
 
 def model_spec(model_id: str) -> dict:
@@ -108,7 +111,7 @@ def model_spec(model_id: str) -> dict:
         if not expected_length or not re.fullmatch(rf"[a-f0-9]{{{expected_length}}}", file.get("digest", "")):
             raise ValueError("The text model manifest contains an invalid checksum.")
         seen.add(file["path"])
-    required = REQUIRED_MODEL_FILES
+    required = qwen4_openvino.REQUIRED_FILES if spec.get("format") == qwen4_openvino.FORMAT else REQUIRED_MODEL_FILES
     if spec.get("format") == "gguf":
         model = spec.get("modelFile")
         projector = spec.get("projectorFile")
@@ -126,7 +129,8 @@ def model_spec(model_id: str) -> dict:
 def model_download_details(spec: dict) -> dict[str, int | list[str]]:
     files = spec["files"]
     size = sum(file["size"] for file in files)
-    details: dict[str, int | list[str]] = {"bytes": size, "minimumFreeBytes": size + MINIMUM_FREE_BYTES}
+    reserve = MINIMUM_FREE_BYTES + (qwen4_openvino.RUNTIME_RESERVE_BYTES if spec.get("format") == qwen4_openvino.FORMAT else 0)
+    details: dict[str, int | list[str]] = {"bytes": size, "minimumFreeBytes": size + reserve}
     if devices := spec.get("recommendedDevices"):
         details["recommendedDevices"] = devices
     projector = next((file for file in files if file["path"] == spec.get("projectorFile")), None)
@@ -165,7 +169,7 @@ def managed_download_id(root: Path, model: dict, specs: dict) -> str | None:
 
 def model_package_files(spec: dict) -> set[str]:
     names = {file["path"] for file in spec["files"]}
-    if spec["format"] != "gguf":
+    if spec["format"] not in ("gguf", qwen4_openvino.FORMAT):
         names.update(REQUIRED_FILES)
     return names
 
@@ -364,6 +368,9 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
     marker = folder / INSTALL_MARKER
     files = spec["files"]
     gguf = spec["format"] == "gguf"
+    vlm = spec["format"] == qwen4_openvino.FORMAT
+    preconverted = gguf or vlm
+    runtime_root = qwen4_openvino.runtime_root(root) if vlm else None
     reused = set()
     if repair:
         model, _ = model_files(folder, spec)
@@ -373,7 +380,7 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         check_package_paths(folder, names)
         check_package_paths(stage, names | {f"{item['path']}.part" for item in files} | {INSTALL_MARKER})
         progress("Checking downloaded files…")
-        if gguf:
+        if preconverted:
             reused = {item["path"] for item in files if verified(folder / item["path"], item, pause, timings=timings)}
     elif marker.is_file():
         try:
@@ -382,8 +389,10 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                 model, projector = model_files(folder, spec)
                 with _measure(timings, "prepareMs"):
                     inspect_model(model, projector_path=projector)
-                if gguf and any((folder / item["path"]).stat().st_size != item["size"] for item in files):
-                    raise ValueError("An installed GGUF file has an unexpected length.")
+                if preconverted and any((folder / item["path"]).stat().st_size != item["size"] for item in files):
+                    raise ValueError("An installed model file has an unexpected length.")
+                if runtime_root is not None:
+                    qwen4_openvino.ensure_runtime(runtime_root, progress, lambda: check_download_pause(pause))
                 progress(PREPARING_MODEL_FILES)
                 progress("Recommended text model is already installed.")
                 return folder
@@ -400,11 +409,15 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                               else 0))
         for item in needed
     )
-    required_free = required_missing + (MINIMUM_FREE_BYTES if not repair or needed or not gguf else 0)
+    required_free = required_missing + (MINIMUM_FREE_BYTES if not repair or needed or not preconverted else 0)
+    if runtime_root is not None and not qwen4_openvino.installed_runtime(runtime_root):
+        required_free += qwen4_openvino.RUNTIME_RESERVE_BYTES
     if shutil.disk_usage(root).free < required_free:
         needed_gb = math.ceil(required_free / 10_000_000) / 100
         action = "repairing" if repair else "installing"
         raise RuntimeError(f"Free at least {needed_gb:.2f} GB before {action} this text model.")
+    if runtime_root is not None:
+        qwen4_openvino.ensure_runtime(runtime_root, progress, lambda: check_download_pause(pause))
     if repair:
         if needed:
             progress(f"Repairing {spec['name']}…")
@@ -415,7 +428,7 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         target = stage / file["path"]
         partial = target.with_name(target.name + ".part")
         source = folder / file["path"]
-        if repair and not gguf and not partial.exists() and verified(source, file, pause, timings=timings):
+        if repair and not preconverted and not partial.exists() and verified(source, file, pause, timings=timings):
             progress(f"Reusing {source.name}…")
             with source.open("rb") as reader, partial.open("wb") as writer:
                 while block := reader.read(4 * 1024 * 1024):
@@ -433,9 +446,12 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
             projector = folder / projector.name
     try:
         with _measure(timings, "prepareMs"):
-            if not gguf:
+            if not preconverted:
                 convert_tokenizers(stage, progress)
-            inspect_model(model, projector_path=projector, validate_ir=True)
+            if vlm:
+                inspect_model(model, validate_ir=True, verified_files={name: folder / name for name in reused})
+            else:
+                inspect_model(model, projector_path=projector, validate_ir=True)
     except ValueError as error:
         raise RuntimeError(f"The downloaded export failed Fern's model validation: {error}") from error
     metadata = {
@@ -444,7 +460,7 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         "repo": spec["repo"],
         "revision": spec["revision"],
         "format": spec["format"],
-        "tokenizersConvertedByFern": not gguf,
+        "tokenizersConvertedByFern": not preconverted,
         "verifiedChecksums": True,
     }
     with _measure(timings, "publishMs"):
@@ -525,7 +541,7 @@ def installed_model(model_id: str, model_root: str | Path) -> bool:
     folder = Path(model_root).resolve() / spec["folder"]
     try:
         metadata = json.loads((folder / INSTALL_MARKER).read_text(encoding="utf-8"))
-        if spec.get("format") == "gguf":
+        if spec.get("format") in ("gguf", qwen4_openvino.FORMAT):
             return metadata.get("modelId") == model_id and metadata.get("revision") == spec["revision"] and all(
                 (folder / file["path"]).stat().st_size == file["size"] for file in spec["files"]
             )

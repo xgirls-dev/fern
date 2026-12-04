@@ -234,7 +234,7 @@ export interface TextModel {
   path: string;
   architecture?: string | null;
   modelType?: string | null;
-  format?: "gguf";
+  format?: "gguf" | "openvino-vlm";
   quantization?: string | null;
   supportsVision?: boolean;
   supportsReasoning?: boolean;
@@ -311,6 +311,7 @@ export function isTextModelInstalling(install: TextModelInstall | undefined):
 export interface RecommendedTextModel {
   id: string; name: string; repo: string; bytes: number; installed: boolean; format?: string;
   minimumFreeBytes?: number; projectorBytes?: number; supportsTools?: boolean;
+  supportsVision?: boolean; experimental?: boolean;
   recommendedDevices?: ("CPU" | "GPU")[];
   hasPartialDownload?: boolean; repairModelId?: string | null; registeredModelId?: string | null;
 }

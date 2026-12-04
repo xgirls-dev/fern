@@ -326,13 +326,49 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
             server.close()
 
 
+def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list[Any], list[str]]:
+    import numpy as np
+    import openvino as ov
+    from PIL import Image, ImageOps
+
+    # Bound the number of re-encoded images and keep the newest references,
+    # including an attachment in the current turn.
+    recent_images = [index for index, turn in enumerate(messages) if turn.get("imagePath")][-4:]
+    turns = []
+    images = []
+    names = []
+    for index, turn in enumerate(messages):
+        content = turn["content"]
+        if index in recent_images:
+            path = Path(turn["imagePath"])
+            with Image.open(path) as image:
+                rgb = ImageOps.exif_transpose(image).convert("RGB")
+                rgb.thumbnail((1024, 1024))
+                images.append(ov.Tensor(np.array(rgb, dtype=np.uint8)))
+            content = f"<ov_genai_image_{len(images) - 1}>\n{content}"
+            names.append(path.name)
+        turns.append({"role": turn["role"], "content": content})
+    history = genai.ChatHistory(turns)
+    history.set_extra_context({"enable_thinking": False, "reasoning_effort": "off"})
+    return history, images, names
+
+
 def run(model_path: str, device: str, projector_path: str = "") -> int:
     folder = Path(model_path).resolve(strict=True)
     if folder.is_file() and folder.suffix.lower() == ".gguf":
         projector = Path(projector_path).resolve(strict=True) if projector_path else None
         return run_gguf(folder, device, projector)
 
+    vlm = projector_path == "--qwen4-openvino"
     try:
+        if vlm:
+            import qwen4_openvino
+
+            def runtime_progress(text: str) -> None:
+                emit({"type": "phase", "stage": "setting-up-runtime", "text": text})
+
+            packages = qwen4_openvino.ensure_runtime(qwen4_openvino.runtime_root(), runtime_progress)
+            sys.path.insert(0, str(packages))
         emit({"type": "phase", "stage": "selecting-device"})
         device = resolve_text_device(device)
     except Exception as error:
@@ -368,8 +404,15 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 runtime_timing["runtimeSetupMs"] = runtime_setup_ms
                 emit({"type": "phase", "stage": "loading-model", "text": "Loading the OpenVINO model…"})
                 load_started = time.perf_counter()
-                pipeline = genai.LLMPipeline(str(folder), device)
-                tokenizer = pipeline.get_tokenizer()
+                if vlm:
+                    scheduler = genai.SchedulerConfig()
+                    scheduler.enable_prefix_caching = False
+                    scheduler.max_num_batched_tokens = 4096
+                    scheduler.max_num_seqs = 1
+                    pipeline = genai.VLMPipeline(str(folder), device, scheduler_config=scheduler)
+                else:
+                    pipeline = genai.LLMPipeline(str(folder), device)
+                    tokenizer = pipeline.get_tokenizer()
                 runtime_timing["modelReadyMs"] = (time.perf_counter() - load_started) * 1000
                 emit({"type": "residency", "model": {"backend": "openvino", "device": device}})
 
@@ -391,10 +434,13 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                     return sum(len(turn["content"]) for turn in turns)
                 budget = min(80_000, characters(messages) + min(request["contextSize"] * 2, 12_000))
                 messages, sources, _ = add_document_context(messages, passages, budget, characters, chars_per_unit=1)
-            prompt = tokenizer.apply_chat_template(messages, True)
+            if vlm:
+                history, images, image_names = qwen4_chat_history(genai, messages)
+            else:
+                prompt = tokenizer.apply_chat_template(messages, True)
 
             config = pipeline.get_generation_config()
-            config.apply_chat_template = False
+            config.apply_chat_template = vlm
             raw_max = int(request.get("maxNewTokens") or 0)
             config.max_new_tokens = raw_max if raw_max > 0 else 8192
             config.temperature = max(float(request["temperature"]), 0.01)
@@ -411,19 +457,27 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
 
             parts: list[str] = []
 
-            def stream(token: str) -> bool:
+            def stream(token: str):
                 if token and "firstOutputChunkMs" not in runtime_timing:
                     runtime_timing["firstOutputChunkMs"] = (time.perf_counter() - started) * 1000
                 parts.append(token)
                 emit({"type": "token", "text": token})
-                return False
+                return genai.StreamingStatus.RUNNING if vlm else False
 
             # A one-element batch returns DecodedResults (single strings return
             # only text in supported release runtimes), retaining true metrics.
             emit({"type": "phase", "stage": "waiting-for-first-token", "text": "Waiting for the first token…"})
             started = time.perf_counter()
             runtime_timing["contextPreparationMs"] = (started - preparing) * 1000
-            result = pipeline.generate([prompt], config, stream)
+            if vlm:
+                try:
+                    result = pipeline.generate(history, images=images, generation_config=config, streamer=stream)
+                finally:
+                    # ChatHistory is rebuilt from each Fern request. Keep model
+                    # weights warm while clearing the previous chat's KV and images.
+                    pipeline.finish_chat()
+            else:
+                result = pipeline.generate([prompt], config, stream)
             elapsed = max(time.perf_counter() - started, 0.001)
             output = result.texts[0] if result.texts else "".join(parts)
             metrics = result.perf_metrics
@@ -448,6 +502,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 "device": device,
                 "text": output,
                 **({"documentSources": sources} if sources else {}),
+                **({"context": {"images": len(image_names), "imageNames": image_names}} if vlm else {}),
                 "inputTokens": input_tokens,
                 "outputTokens": output_tokens,
                 "finishReason": finish_reason,

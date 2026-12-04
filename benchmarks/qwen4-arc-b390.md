@@ -54,4 +54,8 @@ node benchmarks/qwen4-arc-b390.mjs
 
 Set `FERN_BENCH_INSTALLER` to include an installer SHA-256 in the report. The script writes `artifacts/qwen4-arc-b390.json` by default. Keep other GPU workloads idle for the comparison.
 
+## OpenVINO preview
+
+To measure the official OpenVINO INT4 export on the same Windows Arc machine, use a Fern package that includes the OpenVINO preview. Set `FERN_QWEN4_BACKEND=openvino` and point `FERN_QWEN4_ASSETS` to the files from the pinned OpenVINO revision. The benchmark verifies the **40.44 GB** model manifest, sets up the pinned OpenVINO runtime, and checks a cold text reply, three warm replies, and two image answers on the GPU. It writes `artifacts/qwen4-openvino-arc-b390.json`. The measurements above use Vulkan. [Official pinned OpenVINO export](https://huggingface.co/OpenVINO/Qwen4-35B-A3B-int4-ov/tree/78cfc0cd7567ba7bb1d5b8823bb7de06d1ecde15) · [OpenVINO notebook](https://github.com/openvinotoolkit/openvino_notebooks/tree/latest/notebooks/qwen4)
+
 [Qwen4 model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [Pinned Q4_K_M and BF16 files](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/139730111990ae9f6dee8c4660d15a3b7a127c95) · [llama.cpp b12974](https://github.com/ggml-org/llama.cpp/releases/tag/b12974)

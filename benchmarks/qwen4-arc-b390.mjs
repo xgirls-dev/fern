@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -9,7 +9,11 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron } from "@playwright/test";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const artifact = path.resolve(process.env.FERN_BENCH_OUTPUT ?? "artifacts/qwen4-arc-b390.json");
+const backend = process.env.FERN_QWEN4_BACKEND ?? "vulkan";
+assert(["vulkan", "openvino"].includes(backend), "Choose vulkan or openvino as FERN_QWEN4_BACKEND.");
+const openvino = backend === "openvino";
+const artifact = path.resolve(process.env.FERN_BENCH_OUTPUT ??
+  (openvino ? "artifacts/qwen4-openvino-arc-b390.json" : "artifacts/qwen4-arc-b390.json"));
 const setup = process.env.FERN_BENCH_INSTALLER;
 const exe = process.env.FERN_E2E_EXECUTABLE;
 const assets = process.env.FERN_QWEN4_ASSETS;
@@ -17,12 +21,14 @@ assert(process.platform === "win32" && exe && assets,
   "Set FERN_E2E_EXECUTABLE and FERN_QWEN4_ASSETS on the Windows Arc machine.");
 const stage = await mkdtemp(path.join(os.tmpdir(), "fern-qwen4-bench-"));
 const data = path.join(stage, "data");
-const modelId = "qwen4-35b-a3b-gguf";
-const downloads = path.join(data, "models", "text", modelId + ".download");
+const modelId = openvino ? "qwen4-35b-a3b-openvino" : "qwen4-35b-a3b-gguf";
+const catalog = JSON.parse(await readFile(path.join(root, "scripts/text_model_catalog.json"), "utf8"));
+const model = catalog[modelId];
+const downloads = path.join(data, "models", "text", model.folder + ".download");
 await mkdir(downloads, { recursive: true });
 await mkdir(path.dirname(artifact), { recursive: true });
-for (const file of ["Qwen4-35B-A3B-Q4_K_M.gguf", "mmproj-Qwen4-35B-A3B-BF16.gguf"]) {
-  // The normal managed installer rechecks both SHA-256 digests before it registers the files.
+for (const { path: file } of model.files) {
+  // The normal managed installer verifies the pinned files before registration.
   const source = path.join(assets, file);
   const target = path.join(downloads, file);
   try {
@@ -39,7 +45,8 @@ const env = {
 };
 delete env.ELECTRON_RUN_AS_NODE;
 const threadId = `text-thread-qwen4-benchmark-${randomUUID()}`;
-const report = { contextTokens: 4096, samples: [] };
+const report = { backend, modelRepo: model.repo, modelRevision: model.revision, contextTokens: 4096, samples: [] };
+if (openvino) report.contextPolicy = "Fern request context. The OpenVINO scheduler batches up to 4096 tokens.";
 
 async function sha256(file) {
   const digest = createHash("sha256");
@@ -85,17 +92,20 @@ try {
   report.system = { gpu: hardware.primaryGpu?.name, ramBytes: hardware.memory?.totalBytes };
   const before = await api("text/status");
   const entry = before.recommendedModels.find(model => model.id === modelId);
-  assert(entry && !entry.installed && entry.bytes === 36_910_737_504);
+  assert(entry && !entry.installed && entry.bytes === model.files.reduce((total, file) => total + file.size, 0));
+  const installStart = performance.now();
   await api("text/models/install", { modelId });
   const installation = await until(async () => {
     const snapshot = await api("text/status");
     if (snapshot.modelInstall.status === "failed") throw new Error(snapshot.modelInstall.error);
     return snapshot.modelInstall.status === "complete" && snapshot;
-  }, Date.now() + 240_000, "Managed model checksum and registration");
+  }, Date.now() + (openvino ? 600_000 : 240_000), "Managed model checksum and registration");
   const curated = installation.recommendedModels.find(model => model.id === modelId);
   const installed = installation.models.find(model => model.id === curated.registeredModelId);
   assert(curated.installed && installed.ownership === "managed" && installed.supportsVision);
   report.downloadBytes = entry.bytes;
+  report.setupSeconds = (performance.now() - installStart) / 1000;
+  report.setupTimings = installation.modelInstall.timings;
 
   async function run(name, content, verify, image) {
     const begin = performance.now();
@@ -108,14 +118,14 @@ try {
     const job = await until(async () => {
       const response = await api("text/job");
       const status = response.status ? response : response.job;
-      return status && ["complete", "failed", "cancelled"].includes(status.status) && status;
-    }, Date.now() + 180_000, name);
+      return status?.id === requestId && ["complete", "failed", "stopped"].includes(status.status) && status;
+    }, Date.now() + (openvino ? 600_000 : 180_000), name);
     assert.equal(job.status, "complete", JSON.stringify(job));
     assert(verify(job.result.text), job.result.text);
     const resident = job.residentModel;
-    assert.equal(resident.backend, "vulkan");
+    assert.equal(resident.backend, backend);
     assert.equal(resident.device, "GPU");
-    assert.deepEqual(resident.modelPlacement, { gpuLayers: 41, totalLayers: 41 });
+    if (!openvino) assert.deepEqual(resident.modelPlacement, { gpuLayers: 41, totalLayers: 41 });
     const timing = job.result.runtimeTiming;
     const sample = {
       name, seconds: (performance.now() - begin) / 1000,
