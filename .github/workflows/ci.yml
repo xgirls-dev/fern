@@ -29,7 +29,9 @@ jobs:
           name: ci-production-renderer
           path: apps/desktop/out/renderer
           if-no-files-found: error
-          retention-days: 1
+          # A renderer job can be rerun for 30 days using the original build.
+          retention-days: 30
+          overwrite: true
 
   backend:
     name: Windows Python backend checks
@@ -80,7 +82,8 @@ jobs:
           name: renderer-results-${{ matrix.shard }}
           path: artifacts/ux-verification/renderer-shard-${{ matrix.shard }}.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
+          overwrite: true
 
   validate:
     if: ${{ always() }}
@@ -113,3 +116,4 @@ jobs:
           path: artifacts/ux-verification/results.json
           if-no-files-found: error
           retention-days: 7
+          overwrite: true
