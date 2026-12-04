@@ -9,6 +9,7 @@ interface RuntimeLoadingDialogProps {
   onDismiss: () => void;
   runtime: RuntimeStatus | null;
   onRetry: () => void;
+  retryLabel?: string;
   onOpenPreferences: () => void;
   connecting: boolean;
   connectionError?: string | null;
@@ -33,13 +34,16 @@ export function RuntimeLoadingDialog({
   onDismiss,
   runtime,
   onRetry,
+  retryLabel,
   onOpenPreferences,
   connecting,
   connectionError,
 }: RuntimeLoadingDialogProps) {
   const dialogRef = useRef<HTMLElement>(null);
   const failed = connecting ? !!connectionError : runtime?.status === "failed" || runtime?.status === "blocked";
-  const message = connecting ? "Waiting for the local Fern service." : runtime?.message ?? "Checking the image runtime…";
+  const message = connecting
+    ? failed ? "Fern couldn’t reach the local service." : "Waiting for the local Fern service."
+    : runtime?.message ?? "Checking the image runtime…";
   const device = runtime?.device ?? null;
   const logs = runtime?.logs ?? [];
   useModalFocus(true, dialogRef, onDismiss);
@@ -94,7 +98,7 @@ export function RuntimeLoadingDialog({
           <div className="runtime-loading-actions">
             <div className="runtime-loading-buttons">
               <Button variant="primary" onClick={onRetry}>
-                {connecting ? "Retry connection" : "Check again"}
+                {retryLabel ?? (connecting ? "Retry connection" : "Check again")}
               </Button>
               {!connecting ? <Button variant="secondary" onClick={onOpenPreferences}>
                 Open Preferences

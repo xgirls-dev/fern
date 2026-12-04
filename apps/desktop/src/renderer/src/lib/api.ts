@@ -65,22 +65,24 @@ export function resolveAssetUrl(
 }
 
 export async function fetchStatus(
-  device?: DeviceId,
-  model = "9b",
-  pollImages = true,
-  request?: PendingImageRequest | null,
+  device: DeviceId,
+  model: string | undefined,
+  pollImages: boolean,
+  request: PendingImageRequest | null,
+  connection: AbortSignal,
 ): Promise<FluxStatusResponse> {
   const includeImages = pollImages && Date.now() - imagesFetchedAt > 3000;
-  const query = new URLSearchParams({ device: device ?? "AUTO", model, images: includeImages ? "1" : "0" });
+  const query = new URLSearchParams({ device, model: model ?? "9b", images: includeImages ? "1" : "0" });
   if (request) {
     query.set("requestId", request.id);
     query.set("threadId", request.threadId);
   }
   const base = apiBaseUrl;
   const response = await fetch(`${base}/api/flux2/status?${query}`, {
-    signal: AbortSignal.timeout(15_000),
+    signal: AbortSignal.any([connection, AbortSignal.timeout(15_000)]),
   });
   const data = repairMojibakeDeep(await response.json());
+  connection.throwIfAborted();
   if (!response.ok) {
     throw new Error(data.error || "Failed to fetch status");
   }
@@ -98,12 +100,13 @@ export async function fetchStatus(
 
 export async function startGeneration(
   payload: GenerationPayload,
+  connection: AbortSignal,
 ): Promise<ImageRequestJob | undefined> {
   const response = await fetch(`${apiBaseUrl}/api/flux2/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(IMAGE_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.any([connection, AbortSignal.timeout(IMAGE_REQUEST_TIMEOUT_MS)]),
   });
   if (!response.ok) {
     const data = repairMojibakeDeep(await response.json().catch(() => ({})));
@@ -112,11 +115,12 @@ export async function startGeneration(
   return repairMojibakeDeep(await response.json()).job;
 }
 
-export async function stopGeneration(jobId: string): Promise<void> {
+export async function stopGeneration(jobId: string, connection: AbortSignal): Promise<void> {
   const response = await fetch(`${apiBaseUrl}/api/flux2/stop`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jobId }),
+    signal: AbortSignal.any([connection, AbortSignal.timeout(15_000)]),
   });
   const data = repairMojibakeDeep(await response.json().catch(() => ({})));
   if (!response.ok) {

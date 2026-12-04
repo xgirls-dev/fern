@@ -853,6 +853,14 @@ export function App() {
     : connectionError
       ? "Fern’s local service is unavailable."
       : !studio.status ? "Connecting to Fern…" : null;
+  const restartLabel = studio.backendFailure && studio.restartBackend
+    ? studio.backendFailure.stage === "running" ? "Restart local service" : "Retry starting Fern"
+    : null;
+  const restartFromConnectionDetails = () => {
+    setRuntimeDismissed(true);
+    if (activeSection === "create") requestAnimationFrame(() => document.getElementById("prompt")?.focus());
+    void studio.restartBackend?.();
+  };
   const chatPlaceholder = activeSection === "text" ? <div className="dashboard-loading">
     {!text.storageReady && text.storageError ? <>
       <span role="alert">{text.storageError}</span>
@@ -1306,7 +1314,9 @@ export function App() {
                         restoringReferences={studio.referenceLoading}
                         running={studio.activeThreadRunning}
                         submitting={studio.submitting}
+                        checkingPreviousRender={studio.checkingPreviousRender}
                         ready={
+                          studio.ready &&
                           studio.modelInstalled &&
                           !studio.connecting &&
                           !studio.referenceLoading &&
@@ -1481,7 +1491,8 @@ export function App() {
           runtime={studio.runtimeStatus}
           connecting={studio.connecting || !studio.ready || !studio.status}
           connectionError={connectionError}
-          onRetry={() => void studio.retryRuntime()}
+          retryLabel={restartLabel ?? undefined}
+          onRetry={restartLabel ? restartFromConnectionDetails : () => void studio.retryRuntime()}
           onOpenPreferences={() => {
             setRuntimeDismissed(true);
             openPreferences();
@@ -1516,10 +1527,13 @@ export function App() {
         {runtimeDismissed && !studio.running && (connectionError || showImageRuntimeStatus) ? (
           <div className="runtime-banner" role="status">
             <span>
-              {connectionStatus ?? (studio.status?.model.checking
+              {activeSection === "create" && restartLabel ? "Local service unavailable." : connectionStatus ?? (studio.status?.model.checking
                 ? studio.status.model.runtimeNote
                 : studio.runtimeStatus?.message ?? "Generation is unavailable.")}
             </span>
+            {activeSection === "create" && restartLabel ? (
+              <Button variant="secondary" className="ui-button--sm" onClick={restartFromConnectionDetails}>{restartLabel}</Button>
+            ) : null}
             <Button variant="secondary" className="ui-button--sm" onClick={() => setRuntimeDismissed(false)}>
               {connectionError || connectionPending ? "Connection details" : "Generation status"}
             </Button>

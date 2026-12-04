@@ -73,6 +73,7 @@ interface PromptComposerProps {
   running: boolean;
   busyElsewhere: boolean;
   submitting: boolean;
+  checkingPreviousRender: boolean;
   ready: boolean;
   inspectorOpen: boolean;
   onSettingsChange: (patch: Partial<StudioSettings>) => void;
@@ -92,6 +93,7 @@ export function PromptComposer({
   running,
   busyElsewhere,
   submitting,
+  checkingPreviousRender,
   ready,
   inspectorOpen,
   onSettingsChange,
@@ -112,6 +114,10 @@ export function PromptComposer({
   const seedInput = useRef<HTMLInputElement>(null);
   const hasReferences = referenceImages.length > 0;
   const generateModifier = window.studio.platform === "darwin" ? "Cmd" : "Ctrl";
+  const submitStatus = running ? "Generation in progress"
+    : checkingPreviousRender ? "Checking previous render"
+    : submitting ? "Starting generation"
+    : null;
   const maxReferences = maxReferenceImages(settings.model);
   const referencesInvalid = referenceImages.length > maxReferences;
   const missingReference = referenceImages.some(({ dataUrl }) => !dataUrl);
@@ -510,15 +516,8 @@ export function PromptComposer({
                 loading={running || submitting}
                 disabled={!canSubmit}
                 ariaBusy={running || submitting}
-                ariaLabel={
-                  running
-                    ? "Generation in progress"
-                    : submitting
-                      ? "Starting generation"
-                      : "Generate image"
-                }
-                tooltip={running ? "Generation in progress" : submitting ? "Starting generation"
-                  : ready ? `Generate image · ${generateModifier} Enter` : "Generate image"}
+                ariaLabel={submitStatus ?? "Generate image"}
+                tooltip={submitStatus ?? (ready ? `Generate image · ${generateModifier} Enter` : "Generate image")}
               />
             </div>
           }

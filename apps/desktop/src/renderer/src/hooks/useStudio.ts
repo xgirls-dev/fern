@@ -171,6 +171,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [ready, setReady] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [backendFailure, setBackendFailure] = useState<BackendFailure | null>(null);
+  const backendConnection = useRef<AbortController | null>(null);
   const [workspace, setWorkspace] = useState(() =>
     loadThreadWorkspace(loadSettings()),
   );
@@ -538,13 +539,15 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const refresh = useCallback(async () => {
+    const connection = backendConnection.current?.signal;
+    if (!connection || connection.aborted) return false;
     if (refreshingRef.current) {
       refreshQueuedRef.current = true;
       return;
     }
     refreshingRef.current = true;
     refreshQueuedRef.current = false;
-    const requestedDevice = computeDevice === "CPU" ? "CPU" : "AUTO";
+    const requestedDevice = computeDeviceRef.current === "CPU" ? "CPU" : "AUTO";
     const requestedModel = settingsRef.current.model;
     const waiting = pendingImageRef.current;
     const polledAt = Date.now();
@@ -555,7 +558,9 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
         requestedModel,
         imagePollingActiveRef.current,
         waiting,
+        connection,
       );
+      if (connection.aborted) return false;
       if (
         requestedDevice !== (computeDeviceRef.current === "CPU" ? "CPU" : "AUTO") ||
         requestedModel !== settingsRef.current.model
@@ -630,6 +635,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       }
       return true;
     } catch (err) {
+      if (connection.aborted) return false;
       const message =
         err instanceof Error ? err.message : "Status refresh failed";
       if (err instanceof DOMException && err.name === "AbortError") return false;
@@ -651,7 +657,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
         queueMicrotask(() => void refreshRef.current());
       }
     }
-  }, [commitWorkspace, computeDevice, forgetImageRequest]);
+  }, [commitWorkspace, forgetImageRequest]);
   refreshRef.current = refresh;
 
   const setImagePollingActive = useCallback((active: boolean) => {
@@ -709,6 +715,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       if (cancelled || connectedUrl === url) return;
       connection?.abort();
       connection = new AbortController();
+      backendConnection.current = connection;
       connectedUrl = url;
       reportedFailure = false;
       setApiBaseUrl(url);
@@ -743,6 +750,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const restartBackend = useCallback(async () => {
     if (!window.studio.retryBackend) return;
     setBackendFailure(null);
+    setConnectionError(null);
     setConnecting(true);
     try {
       await window.studio.retryBackend();
@@ -860,7 +868,9 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const generate = useCallback(async () => {
-    if (submitting || running || referenceLoading || pendingImageRef.current || referenceImagesRef.current.some(({ dataUrl }) => !dataUrl)) return;
+    const connection = backendConnection.current?.signal;
+    if (!ready || connecting || !connection || connection.aborted || submitting || running || referenceLoading ||
+      pendingImageRef.current || referenceImagesRef.current.some(({ dataUrl }) => !dataUrl)) return;
     const generationThreadId = workspaceRef.current.activeId;
     if (!settings.prompt.trim()) {
       setError("Prompt is required.");
@@ -958,7 +968,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     }
 
     try {
-      const job = await startGeneration(payload);
+      const job = await startGeneration(payload, connection);
+      if (connection.aborted) return;
       if ((!job || job.id !== request.id) && pendingImageRef.current === request) forgetImageRequest();
       commitWorkspace((current) => ({
         ...current,
@@ -975,6 +986,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       }
       await refresh();
     } catch (err) {
+      if (connection.aborted) return;
       if (err instanceof ApiResponseError && err.status >= 400 && err.status < 500) {
         if (pendingImageRef.current === request) forgetImageRequest();
         setError(err.message);
@@ -992,6 +1004,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     refresh,
     running,
     computeDevice,
+    connecting,
+    ready,
     settings,
     submitting,
     updateThreadSettings,
@@ -1003,14 +1017,16 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
 
   const stopGeneration = useCallback(async () => {
     const jobId = status?.job.id;
-    if (!running || stopping || !jobId) return;
+    const connection = backendConnection.current?.signal;
+    if (!running || stopping || !jobId || !connection || connection.aborted) return;
     setStopping(true);
     setError(null);
     setNotice("Stopping generation...");
     try {
-      await requestStopGeneration(jobId);
-      await refresh();
+      await requestStopGeneration(jobId, connection);
+      if (!connection.aborted) await refresh();
     } catch (err) {
+      if (connection.aborted) return;
       setError(
         err instanceof Error ? err.message : "Could not stop generation",
       );
@@ -1237,6 +1253,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     preview,
     setPreview,
     submitting: submitting || (ready && !!pendingImage && !running),
+    checkingPreviousRender: ready && !!pendingImage && !running && !submitting,
     stopping,
     running,
     runtimeLoading,
