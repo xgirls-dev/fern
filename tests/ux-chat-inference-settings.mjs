@@ -5,7 +5,7 @@ import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
 
 const model = { id: "gemma", name: "Gemma", installed: true, format: "gguf", maxContextSize: 65536, supportsVision: true, supportsTools: true };
-const { page, state, errors, close } = await fixture({
+const { page, state, errors, dir, close } = await fixture({
   textStatus: { models: [model], imageToolModels: [{ id: "kromoss-opd-dmd2", label: "Kromoss" }, { id: "4b", label: "Klein 4B" },
     { id: "qwen21-turbo", label: "Qwen Turbo", defaultWidth: 1024, defaultHeight: 1024, defaultSteps: 8, defaultGuidance: 1 },
     { id: "custom-example", label: "My SDXL", defaultWidth: 896, defaultHeight: 768, defaultSteps: 28, defaultGuidance: 7,
@@ -166,8 +166,37 @@ try {
   await expect(output).toHaveValue("15100");
   await button("Configure chat model").click();
   await expect(context).toHaveValue("28000");
+  await button("Close chat model loader").click();
+  await button("Image").click();
+  const imagePicker = page.getByLabel("Image generation model", { exact: true });
+  await chooseSelectOption(imagePicker, "Kromoss");
+  await expect(imagePicker).toHaveText("Kromoss");
+  const driverReason = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry.";
+  const imageModels = state.textStatus.imageToolModels;
+  state.textStatus.imageToolModels = imageModels.filter(({ id }) => id !== "kromoss-opd-dmd2");
+  state.textStatus.imageToolUnavailableReasons = { "kromoss-opd-dmd2": driverReason };
+  const driverStatus = inspector.getByRole("status").filter({ hasText: driverReason });
+  await expect(driverStatus).toBeVisible({ timeout: 12_000 });
+  await page.reload();
+  await button("Chat settings").click();
+  await button("Image").click();
+  await expect(imagePicker).toHaveText("Model unavailable");
+  await expect(driverStatus).toBeVisible();
+  await page.screenshot({ path: `${dir}/chat-image-vulkan-unavailable.png` });
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill("Continue with a text reply.");
+  await button("Send message").click();
+  await expect.poll(() => state.textRequests.length).toBe(2);
+  assert.equal(state.textRequests[1].imageModel, undefined);
+  assert.equal(state.textRequests[1].imageSettings, undefined);
+  state.textStatus.job = {
+    ...state.textStatus.job, status: "complete", partialText: "Text reply.",
+    result: { inputTokens: 5, outputTokens: 2, generationSeconds: 1, tokensPerSecond: 2 },
+  };
+  await expect(page.getByText("Text reply.", { exact: true })).toBeVisible();
+  await chooseSelectOption(imagePicker, "Klein 4B");
+  await expect(inspector.getByText(driverReason, { exact: true })).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log("Chat accepts, submits, and persists custom GGUF context and output lengths.");
+  console.log("Chat settings persist, report unavailable Vulkan models, and continue sending text.");
 } finally {
   await close();
 }

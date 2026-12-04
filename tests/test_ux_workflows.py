@@ -66,11 +66,37 @@ class UxWorkflowTests(unittest.TestCase):
             patch.object(api_server, "qwen_turbo_model_ready", return_value=True),
             patch.object(api_server, "qwen_turbo_runtime_status", return_value=(True, {"GPU"})),
         ):
-            result = api_server.chat_image_catalog()
+            result, unavailable = api_server.chat_image_catalog()
         self.assertEqual([item["id"] for item in result], ["4b", pony["id"], api_server.QWEN_TURBO_MODEL_ID, custom["id"]])
+        self.assertEqual(unavailable, {})
         self.assertEqual(result[1]["defaultSteps"], pony["steps"])
         self.assertEqual(result[2]["defaultSteps"], 8)
         self.assertEqual(result[3]["dimensionMultiple"], api_server.custom_image_registry.FAMILIES["sdxl"]["multiple"])
+
+    def test_chat_image_catalog_checks_the_vulkan_driver_for_managed_and_linked_models(self):
+        managed = {"id": "z-image-turbo", "label": "Z-Image Turbo", "installed": True}
+        openvino = {"id": "4b", "label": "Klein 4B", "installed": True}
+        linked = {"id": "custom-gguf-example", "label": "Linked SDXL", "installed": True, "family": "sdxl-gguf",
+                  "defaultWidth": 512, "defaultHeight": 512, "defaultSteps": 8, "defaultGuidance": 1}
+        with (
+            patch.object(api_server, "apple_silicon", return_value=False),
+            patch.object(api_server.MODEL_MANAGER, "snapshot", return_value=[managed, openvino]),
+            patch.object(api_server.custom_image_registry.MODEL_REGISTRY, "snapshot", return_value=[linked]),
+            patch.object(api_server, "qwen_turbo_model_ready", return_value=False),
+            patch.object(api_server.INTEL_MEDIA, "device_status") as probe,
+        ):
+            for state, reason in (("checking", "Checking for Intel Vulkan…"),
+                                  ("unavailable", "Update the Intel graphics driver."),
+                                  ("available", None)):
+                with self.subTest(state=state):
+                    probe.reset_mock(return_value=True)
+                    probe.return_value = (state, reason)
+                    models, unavailable = api_server.chat_image_catalog(wait_for=managed["id"])
+                    expected = [managed["id"], openvino["id"], linked["id"]] if reason is None else [openvino["id"]]
+                    self.assertEqual([model["id"] for model in models], expected)
+                    self.assertEqual(unavailable, {} if reason is None else {managed["id"]: reason, linked["id"]: reason})
+                    self.assertEqual(probe.call_args_list[0].kwargs, {"wait": True})
+                    self.assertEqual(probe.call_args_list[1].kwargs, {"wait": False})
 
     def test_chat_renders_additional_image_families_with_gpu_and_catalog_defaults(self):
         model = api_server.tame_pony.MODEL_KEY

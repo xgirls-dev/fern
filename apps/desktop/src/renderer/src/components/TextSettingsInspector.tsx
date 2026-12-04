@@ -88,6 +88,10 @@ export function TextSettingsInspector({
   onOpenCompute, onOpenPersonas, canUseImageSetup, imageModels, imageModel, imageSettings,
   imageErrors, updateImageSettings,
 }: TextSettingsInspectorProps) {
+  const imageUnavailableReasons = studio.status.imageToolUnavailableReasons ?? {};
+  const imageUnavailableReason = studio.computeDevice !== "GPU" || imageModel || activeThread.imageModel === "off"
+    ? undefined
+    : activeThread.imageModel === "auto" ? Object.values(imageUnavailableReasons)[0] : imageUnavailableReasons[activeThread.imageModel];
   return (
     <aside
       id={inspectorId}
@@ -190,6 +194,7 @@ export function TextSettingsInspector({
               ]}
               onChange={(imageModel) => studio.updateThread(activeThread.id, { imageModel })} />
           </label>
+          {imageUnavailableReason ? <p className="text-panel-description" role="status">{imageUnavailableReason}</p> : null}
           {!canUseImageSetup ? <Button variant="ghost" className="text-compute-link" onClick={onOpenCompute}>Open compute settings</Button>
             : !imageModels.length ? <Button variant="ghost" className="text-compute-link" onClick={openImageSetup}>Browse image models</Button>
             : imageModel && imageSettings ? <>

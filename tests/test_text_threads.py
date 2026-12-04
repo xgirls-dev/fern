@@ -1088,7 +1088,7 @@ for line in sys.stdin:
         server = ThreadingHTTPServer(('127.0.0.1', 0), api.Handler)
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
-        def post(messages, request_id, path='/api/text/generate', **extra):
+        def post(messages, request_id, path='/api/text/generate', *, expected_error=None, **extra):
             data = {'requestId': request_id, 'threadId': 'text-thread-test', 'modelId': self.model['id'], 'messages': messages}
             data.update(extra)
             request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}{path}', data=json.dumps(data).encode(), headers={'Content-Type': 'application/json'})
@@ -1096,10 +1096,13 @@ for line in sys.stdin:
                 with urllib.request.urlopen(request) as response:
                     return response.status
             except urllib.error.HTTPError as error:
+                if expected_error is not None:
+                    self.assertEqual(json.load(error)["error"], expected_error)
                 return error.code
         try:
             with patch.object(api, 'TEXT_MODEL_REGISTRY', self.registry), patch.object(api, 'run_text_generation'), patch.object(api, 'text_runtime_snapshot', return_value={}), patch.object(api, 'start_qwen_turbo_setup') as start_qwen_setup, patch.dict(api.TEXT_JOB, {'status': 'idle'}, clear=True), patch.dict(api.TTS_JOB, {'status': 'idle'}), patch.dict(api.FLUX_JOB, {'status': 'idle', 'output': None}), patch.dict(api.QWEN_JOB, {'status': 'idle'}):
-                gguf_model = {**self.model, "format": "gguf", "maxContextSize": 65_536, "installed": True}
+                gguf_model = {**self.model, "format": "gguf", "maxContextSize": 65_536, "installed": True,
+                              "supportsTools": True, "supportsVision": True}
                 long_turn = {"role": "user", "content": "long input " * 2_000}
                 history = [{"role": role, "content": "History"} for role in ("user", "assistant")]
                 with (
@@ -1114,6 +1117,20 @@ for line in sys.stdin:
                     self.assertEqual(payload["messages"][-1], long_turn)
                     self.assertEqual(len(payload["messages"]), 321)
                     self.assertEqual(post([long_turn], "oversized-output", contextSize=24_789, maxNewTokens=24_790), 400)
+                    start.reset_mock()
+                    z_image = {"id": "z-image-turbo", "label": "Z-Image Turbo", "installed": True}
+                    driver_reason = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry."
+                    with (
+                        patch.object(api, "apple_silicon", return_value=False),
+                        patch.object(api.MODEL_MANAGER, "snapshot", return_value=[z_image]),
+                        patch.object(api, "qwen_turbo_model_ready", return_value=False),
+                        patch.object(api.custom_image_registry.MODEL_REGISTRY, "snapshot", return_value=[]),
+                        patch.object(api.INTEL_MEDIA, "device_status", return_value=("unavailable", driver_reason)) as probe,
+                    ):
+                        self.assertEqual(post([{"role": "user", "content": "Create an image."}], "vulkan-missing",
+                                              imageModel=z_image["id"], expected_error=driver_reason), 400)
+                        probe.assert_called_once_with(z_image["id"], wait=True)
+                        start.assert_not_called()
                 self.assertEqual(post([{'role': role, 'content': 'hi'} for role in ['user', 'user', 'assistant']], 'invalid'), 400)
                 self.assertEqual(post([{'role':'user','content':'hi'}], 'bad-seed', seed=-1), 400)
                 self.assertEqual(post([{'role': 'user', 'content': 'hi'}], 'expired', admitBefore=1), 400)

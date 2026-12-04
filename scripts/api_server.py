@@ -867,15 +867,26 @@ def tts_snapshot() -> dict[str, Any]:
     return job
 
 
-def chat_image_catalog() -> list[dict[str, Any]]:
-    """List installed image models that can use the chat render path."""
+def chat_image_catalog(*, wait_for: str | None = None) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """List installed image models for Chat and explain unavailable Intel media models."""
     installed = {item["id"]: item for item in MODEL_MANAGER.snapshot() if item.get("installed")}
+    unavailable: dict[str, str] = {}
     if apple_silicon():
         item = installed.get(APPLE_IMAGE_ID)
-        return [{"id": APPLE_IMAGE_ID, "label": item["label"]}] if item and apple_image.device_available() else []
+        models = [{"id": APPLE_IMAGE_ID, "label": item["label"]}] if item and apple_image.device_available() else []
+        return models, unavailable
+
+    def device_ready(model_id: str) -> bool:
+        if not uses_intel_media(model_id):
+            return True
+        _, reason = INTEL_MEDIA.device_status(model_id, wait=model_id == wait_for)
+        if reason is not None:
+            unavailable[model_id] = reason
+        return reason is None
+
     models = [
         {"id": key, "label": installed[key]["label"]} for key in IMAGE_MODEL_PRIORITY
-        if key in installed and key != APPLE_IMAGE_ID and (key not in INTEL_MEDIA_CATALOG or intel_media_supported())
+        if key in installed and key != APPLE_IMAGE_ID and device_ready(key)
     ]
     for model in tame_pony.MODEL_KEYS:
         if model in installed:
@@ -892,13 +903,13 @@ def chat_image_catalog() -> list[dict[str, Any]]:
     except ValueError:
         custom_models = []
     for item in custom_models:
-        if not item or not item.get("installed") or (is_gguf_id(item["id"]) and not intel_media_supported()):
+        if not item or not item.get("installed") or not device_ready(item["id"]):
             continue
         family = custom_image_registry.FAMILIES[item["family"]]
         models.append({key: item[key] for key in ("id", "label", "defaultWidth", "defaultHeight", "defaultSteps", "defaultGuidance")} | {
             "minimumDimension": family["minimum"], "maximumDimension": family["maximum"], "dimensionMultiple": family["multiple"],
         })
-    return models
+    return models, unavailable
 
 
 def text_job_snapshot() -> dict[str, Any]:
@@ -1042,6 +1053,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
         })
     gguf_available = gguf_runtime_supported()
     resident_models = MODEL_DECK.resident_models()
+    image_models, unavailable_image_models = chat_image_catalog()
     return {
         "job": job,
         "supportsJobPolling": True,
@@ -1052,7 +1064,8 @@ def text_runtime_snapshot() -> dict[str, Any]:
         "supportsModelUnload": True,
         "models": models,
         "recommendedModels": recommended,
-        "imageToolModels": chat_image_catalog(),
+        "imageToolModels": image_models,
+        "imageToolUnavailableReasons": unavailable_image_models,
         "defaultModelId": "gemma-4-e4b-gguf" if apple_silicon() else DEFAULT_TEXT_MODEL_ID,
         "modelInstall": model_install,
         "residentModel": primary_text_resident(resident_models),
@@ -3894,7 +3907,12 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Select a vision-capable chat model with tool calling and its vision projector.")
                     if device == "CPU":
                         raise ValueError("Select GPU in Preferences to use the image tool in chat.")
-                    if not isinstance(image_model, str) or not any(item["id"] == image_model for item in chat_image_catalog()):
+                    if not isinstance(image_model, str):
+                        raise ValueError("Select an installed image model in Chat settings.")
+                    image_models, unavailable_image_models = chat_image_catalog(wait_for=image_model)
+                    if image_model in unavailable_image_models:
+                        raise ValueError(unavailable_image_models[image_model])
+                    if not any(item["id"] == image_model for item in image_models):
                         raise ValueError("Select an installed image model in Chat settings.")
                 context_size = validate_context_size(payload.get("contextSize"), model.get("maxContextSize"))
                 load_options = validate_gguf_load_options(
@@ -4055,7 +4073,7 @@ class Handler(BaseHTTPRequestHandler):
                 generation = None
                 if parsed.path.endswith("generate"):
                     if not tts_model_ready(model):
-                        raise ValueError("Set up this Qwen3-TTS model before generating speech.")
+                        raise ValueError(tts_setup_unavailable() or "Set up this Qwen3-TTS model before generating speech.")
                     text = payload.get("text")
                     if not isinstance(text, str) or not text.strip() or len(text) > 10_000:
                         raise ValueError("Enter text between 1 and 10,000 characters.")

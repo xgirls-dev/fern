@@ -321,6 +321,7 @@ export interface TextRuntimeStatus {
   recommendedModels?: RecommendedTextModel[];
   defaultModelId?: string;
   imageToolModels?: ChatImageModel[];
+  imageToolUnavailableReasons?: Record<string, string>;
   modelInstall?: TextModelInstall;
   residentModel?: TextModelResidency | null;
   residentModels?: TextSlotResidency[];

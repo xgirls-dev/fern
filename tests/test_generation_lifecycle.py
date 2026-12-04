@@ -164,6 +164,18 @@ class GenerationLifecycleTests(unittest.TestCase):
                 body = json.dumps({"model": "custom-0.6b", "threadId": "test-audio", "text": "Hello", "device": "CPU", **extra}).encode()
                 return json.load(urllib.request.urlopen(urllib.request.Request(base + path, data=body, headers={"Content-Type": "application/json"})))
             try:
+                platform_reason = "Qwen3-TTS setup is unavailable in the Linux beta."
+                with (
+                    patch.object(api_server, "tts_setup_unavailable", return_value=platform_reason),
+                    patch.object(api_server, "tts_model_ready", return_value=False),
+                    patch.object(api_server.TTS_GENERATION_WORKER, "generate") as unready_generate,
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as unavailable:
+                        post("/api/tts/generate")
+                    with unavailable.exception as error:
+                        self.assertEqual(error.code, 400)
+                        self.assertEqual(json.load(error)["error"], platform_reason)
+                    unready_generate.assert_not_called()
                 with patch.object(api_server, "OUTPUTS", outputs), patch.object(api_server, "tts_model_ready", return_value=True), patch.object(api_server.TTS_GENERATION_WORKER, "generate", side_effect=generate), patch.object(api_server.TTS_GENERATION_WORKER, "interrupt", side_effect=interrupted.set), patch.object(api_server.TTS_GENERATION_WORKER, "close"):
                     first = str(uuid.uuid4())
                     self.assertEqual(post("/api/tts/generate", requestId=first)["job"]["id"], first)

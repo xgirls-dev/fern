@@ -23,6 +23,8 @@ import text_generation_worker  # noqa: E402
 class CrossPlatformReleaseAuditTests(unittest.TestCase):
     @unittest.skipUnless(intel_media.supported(), "Requires native Windows x64 device discovery")
     def test_windows_without_an_intel_adapter_explains_unavailable_vulkan(self) -> None:
+        import api_server
+
         adapters = hardware_inventory.probe_hardware()["gpus"]
         if any(adapter["vendor"] == "intel" for adapter in adapters):
             self.skipTest("An Intel adapter is present on this machine")
@@ -33,6 +35,16 @@ class CrossPlatformReleaseAuditTests(unittest.TestCase):
             self.assertFalse(status["runtimeReady"])
             self.assertFalse(status["adapters"][0]["available"])
             self.assertEqual(status["setupUnavailableReason"], intel_media.VULKAN_NOTE)
+            installed_model = {"id": intel_media.Z_IMAGE_ID, "label": "Z-Image Turbo", "installed": True}
+            with (
+                patch.object(api_server, "INTEL_MEDIA", worker),
+                patch.object(api_server.MODEL_MANAGER, "snapshot", return_value=[installed_model]),
+                patch.object(api_server.custom_image_registry.MODEL_REGISTRY, "snapshot", return_value=[]),
+                patch.object(api_server, "qwen_turbo_model_ready", return_value=False),
+            ):
+                models, unavailable = api_server.chat_image_catalog()
+            self.assertEqual(models, [])
+            self.assertEqual(unavailable, {intel_media.Z_IMAGE_ID: intel_media.VULKAN_NOTE})
 
     def test_packaged_ltx_verifier_rejects_truncated_and_changed_binaries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
