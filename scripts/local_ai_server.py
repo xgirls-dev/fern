@@ -1,11 +1,13 @@
 """OpenAI (/v1/*) and Anthropic (/v1/messages) compatible local developer API server for Fern."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import math
 import queue
+import struct
 import threading
 import time
 import urllib.parse
@@ -20,6 +22,24 @@ MAX_INSPECTOR_ENTRIES = 60
 DEFAULT_DEVELOPER_PORT = 1234
 MAX_EMBEDDING_INPUTS = 128
 MAX_EMBEDDING_TOTAL_CHARS = 1_000_000
+EMBEDDING_MODEL = "fern-local-embed"
+
+
+class ModelNotFound(ValueError):
+    pass
+
+
+class RequiredToolCallMissing(RuntimeError):
+    pass
+
+
+def _requested_model(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Model must be a non-empty string.")
+    name = value.strip()
+    return None if name.casefold() == "auto" else name
 
 
 def _is_loopback_host_header(host_header: str | None) -> bool:
@@ -75,49 +95,104 @@ def _is_loopback_origin(origin: str | None) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
-def _normalize_openai_messages(raw_messages: Any) -> tuple[str | None, list[dict[str, str]]]:
+def _message_text(content: Any) -> str:
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") in {"text", "input_text"}:
+                if not isinstance(block.get("text"), str):
+                    raise ValueError("Text blocks require a string 'text' field.")
+                parts.append(block["text"])
+            else:
+                raise ValueError("This endpoint accepts text content blocks only.")
+        return "\n".join(part for part in parts if part)
+    if content is None or isinstance(content, str):
+        return content or ""
+    raise ValueError("Message content must be a string or a list of text blocks.")
+
+
+def _input_tool_calls(calls: Any) -> list[dict[str, Any]]:
+    if not isinstance(calls, list) or not calls:
+        raise ValueError("Assistant tool_calls must be a non-empty list of function calls.")
+    for call in calls:
+        function = call.get("function") if isinstance(call, dict) else None
+        if (not isinstance(function, dict) or call.get("type") != "function"
+                or not isinstance(call.get("id"), str) or not call["id"].strip()
+                or not isinstance(function.get("name"), str) or not function["name"].strip()
+                or not isinstance(function.get("arguments"), str)):
+            raise ValueError("Each tool call requires a function name, JSON argument string, and call ID.")
+    return calls
+
+
+def _verified_tool_calls(result: dict[str, Any], choice: Any) -> list[dict[str, Any]]:
+    calls = _normalize_openai_tool_calls(result.get("toolCalls"))
+    if choice == "required" and not calls:
+        raise RequiredToolCallMissing("The selected model returned no function call for the required tool request.")
+    if isinstance(choice, dict):
+        requested = choice["function"]["name"]
+        if not any(call["function"]["name"] == requested for call in calls):
+            raise RequiredToolCallMissing(f"The selected model did not call the required function {requested!r}.")
+    return calls
+
+
+def _reject_tool_options(
+    payload: dict[str, Any],
+    message: str = "Function tools require a tool-capable GGUF model through /v1/chat/completions.",
+) -> None:
+    if (payload.get("tools") or payload.get("functions")
+            or payload.get("tool_choice") not in (None, "none") or payload.get("function_call") not in (None, "none")):
+        raise ValueError(message)
+
+
+def _normalize_openai_messages(
+    raw_messages: Any, *, allow_tools: bool = False,
+) -> tuple[str | None, list[dict[str, Any]]]:
     if not isinstance(raw_messages, list) or not raw_messages:
         raise ValueError("Provide a non-empty 'messages' list.")
     system_parts: list[str] = []
-    messages: list[dict[str, str]] = []
+    messages: list[dict[str, Any]] = []
     for item in raw_messages:
         if not isinstance(item, dict):
             raise ValueError("Each message must be an object.")
         role = str(item.get("role") or "").strip().lower()
-        content = item.get("content")
-        if isinstance(content, list):
-            text_parts = []
-            for block in content:
-                if isinstance(block, dict) and block.get("type") in ("text", "input_text"):
-                    text_parts.append(str(block.get("text") or ""))
-                elif isinstance(block, str):
-                    text_parts.append(block)
-            text = "\n".join(part for part in text_parts if part)
-        else:
-            text = "" if content is None else str(content)
+        text = _message_text(item.get("content"))
+        calls = item.get("tool_calls")
+        has_calls = calls not in (None, [])
+        if item.get("function_call") is not None or role == "function":
+            raise ValueError("Use function tools and tool call IDs through /v1/chat/completions.")
+        if (role == "tool" or has_calls) and not allow_tools:
+            raise ValueError("Tool messages are supported through /v1/chat/completions with a GGUF model.")
         if role in ("system", "developer"):
+            if has_calls:
+                raise ValueError("Only assistant messages can contain tool calls.")
             if text.strip():
                 system_parts.append(text.strip())
         elif role in ("user", "assistant", "tool"):
-            messages.append({"role": "user" if role == "tool" else role, "content": text})
+            message: dict[str, Any] = {"role": role, "content": text}
+            if has_calls:
+                if role != "assistant":
+                    raise ValueError("Only assistant messages can contain tool calls.")
+                message["tool_calls"] = _input_tool_calls(calls)
+            if role == "tool":
+                call_id = item.get("tool_call_id")
+                if not isinstance(call_id, str) or not call_id.strip():
+                    raise ValueError("Tool messages require a tool_call_id.")
+                message["tool_call_id"] = call_id
+                if isinstance(item.get("name"), str):
+                    message["name"] = item["name"]
+            messages.append(message)
+        else:
+            raise ValueError("Provide each message with a supported role.")
     if not messages:
         raise ValueError("Provide at least one user or assistant message.")
     return ("\n\n".join(system_parts) if system_parts else None), messages
 
 
-def _normalize_anthropic_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[str, str]]]:
+def _normalize_anthropic_messages(payload: dict[str, Any]) -> tuple[str | None, list[dict[str, Any]]]:
     system_raw = payload.get("system")
-    system_prompt: str | None = None
-    if isinstance(system_raw, str) and system_raw.strip():
-        system_prompt = system_raw.strip()
-    elif isinstance(system_raw, list):
-        parts = [
-            str(block.get("text") or "")
-            for block in system_raw
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        if any(parts):
-            system_prompt = "\n\n".join(p for p in parts if p)
+    system_prompt = _message_text(system_raw).strip() or None
     _, messages = _normalize_openai_messages(payload.get("messages"))
     return system_prompt, messages
 
@@ -293,15 +368,36 @@ class LocalAIServerManager:
                         raise ValueError("JSON body must be an object.")
                     return parsed
 
-                def _resolve_model(self, requested: str | None) -> dict[str, Any]:
+                def _send_request_error(self, error: Exception, *, anthropic: bool = False) -> int:
+                    missing = isinstance(error, ModelNotFound)
+                    status = 404 if missing else 400
+                    detail = {"message": str(error), "type": "invalid_request_error"}
+                    if anthropic:
+                        if missing:
+                            detail["type"] = "not_found_error"
+                        self._send_json(status, {"type": "error", "error": detail})
+                    else:
+                        if missing:
+                            detail["code"] = "model_not_found"
+                        self._send_json(status, {"error": detail})
+                    return status
+
+                def _resolve_model(self, requested: Any) -> dict[str, Any]:
+                    requested = _requested_model(requested)
                     models = [m for m in manager._list_models() if m.get("installed", True)]
+                    if requested is not None:
+                        target = requested.casefold()
+                        exact = next((model for model in models if str(model.get("id", "")).casefold() == target), None)
+                        if exact is not None:
+                            return exact
+                        named = [model for model in models if str(model.get("name", "")).casefold() == target]
+                        if len(named) == 1:
+                            return named[0]
+                        if named:
+                            raise ValueError(f"Several installed models are named {requested!r}. Use a model ID from /v1/models.")
+                        raise ModelNotFound(f"No installed text model matches {requested!r}.")
                     if not models:
                         raise ValueError("No local text models are installed in Fern. Install a model in Models -> Text first.")
-                    if requested:
-                        target = requested.strip().lower()
-                        for model in models:
-                            if str(model.get("id", "")).lower() == target or str(model.get("name", "")).lower() == target:
-                                return model
                     resident = manager._resident_model()
                     if resident:
                         for model in models:
@@ -347,6 +443,10 @@ class LocalAIServerManager:
                                 "loaded": model["id"] == resident_id,
                                 "context_length": model.get("maxContextSize") or 8192,
                             })
+                        if parsed.path == "/v1/models":
+                            data.append({"id": EMBEDDING_MODEL, "object": "model", "created": created,
+                                         "owned_by": "fern", "name": "Fern local hashed text embeddings",
+                                         "type": "embedding"})
                         self._send_json(200, {"object": "list", "data": data})
                         manager.record_request({
                             "id": uuid.uuid4().hex[:10],
@@ -426,7 +526,7 @@ class LocalAIServerManager:
                         self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
 
                 def _handle_openai_responses(self) -> None:
-                    """OpenAI Responses API (/v1/responses) compatible with Codex CLI and OpenAI Agents SDK."""
+                    """Serve text responses using the OpenAI Responses format."""
                     started = time.perf_counter()
                     resp_id = f"resp_{uuid.uuid4().hex[:20]}"
                     msg_id = f"msg_{uuid.uuid4().hex[:20]}"
@@ -436,6 +536,7 @@ class LocalAIServerManager:
                         body = self._read_json()
                         stream = bool(body.get("stream", False))
                         model = self._resolve_model(body.get("model"))
+                        _reject_tool_options(body)
                         model_id = str(model["id"])
                         instructions = str(body.get("instructions") or "").strip() or None
                         raw_input = body.get("input")
@@ -460,7 +561,7 @@ class LocalAIServerManager:
                             "responseFormat": (body.get("text") or {}).get("format") if isinstance(body.get("text"), dict) else None,
                         }
                     except Exception as error:
-                        self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
+                        self._send_request_error(error)
                         return
 
                     cancel = threading.Event()
@@ -612,10 +713,13 @@ class LocalAIServerManager:
                     started = time.perf_counter()
                     try:
                         body = self._read_json()
+                        model_name = _requested_model(body.get("model"))
+                        if model_name is not None and model_name.casefold() != EMBEDDING_MODEL:
+                            raise ModelNotFound(f"No embedding model matches {model_name!r}. Use {EMBEDDING_MODEL}.")
                         raw_input = body.get("input")
                         if isinstance(raw_input, str):
                             texts = [raw_input]
-                        elif isinstance(raw_input, list) and all(isinstance(x, str) for x in raw_input):
+                        elif isinstance(raw_input, list) and raw_input and all(isinstance(x, str) for x in raw_input):
                             texts = raw_input
                         else:
                             raise ValueError("Field 'input' must be a string or list of strings.")
@@ -623,18 +727,25 @@ class LocalAIServerManager:
                             raise ValueError(f"At most {MAX_EMBEDDING_INPUTS} inputs are allowed per embeddings request.")
                         if sum(len(t) for t in texts) > MAX_EMBEDDING_TOTAL_CHARS:
                             raise ValueError("Total embedding input length exceeds 1,000,000 characters.")
-                        model_name = str(body.get("model") or "fern-local-embed")
-                        dims = int(body.get("dimensions") or 384)
-                        dims = max(64, min(dims, 2048))
-                        data = [
-                            {"object": "embedding", "index": idx, "embedding": _hash_embedding(text, dims)}
-                            for idx, text in enumerate(texts)
-                        ]
+                        dims = body.get("dimensions", 384)
+                        if type(dims) is not int or not 64 <= dims <= 2048:
+                            raise ValueError("Embedding dimensions must be an integer from 64 to 2048.")
+                        encoding = body.get("encoding_format", "float")
+                        if encoding not in ("float", "base64"):
+                            raise ValueError("Embedding encoding_format must be float or base64.")
+                        data = []
+                        for idx, text in enumerate(texts):
+                            vector = _hash_embedding(text, dims)
+                            if encoding == "base64":
+                                item = base64.b64encode(struct.pack(f"<{dims}f", *vector)).decode("ascii")
+                            else:
+                                item = vector
+                            data.append({"object": "embedding", "index": idx, "embedding": item})
                         tokens = sum(max(1, len(text.split())) for text in texts)
                         self._send_json(200, {
                             "object": "list",
                             "data": data,
-                            "model": model_name,
+                            "model": EMBEDDING_MODEL,
                             "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
                         })
                         manager.record_request({
@@ -642,14 +753,14 @@ class LocalAIServerManager:
                             "timestamp": time.time(),
                             "method": "POST",
                             "path": "/v1/embeddings",
-                            "model": model_name,
+                            "model": EMBEDDING_MODEL,
                             "status": 200,
                             "latencyMs": round((time.perf_counter() - started) * 1000, 1),
                             "promptTokens": tokens,
                             "stream": False,
                         })
                     except Exception as error:
-                        self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
+                        self._send_request_error(error)
 
                 def _handle_openai_completions(self) -> None:
                     """OpenAI legacy /v1/completions endpoint for IDE FIM & coding plugins."""
@@ -660,9 +771,11 @@ class LocalAIServerManager:
                     try:
                         body = self._read_json()
                         stream = bool(body.get("stream", False))
-                        prompt_raw = body.get("prompt")
-                        prompt = prompt_raw[0] if isinstance(prompt_raw, list) and prompt_raw else str(prompt_raw or "")
-                        if not prompt.strip():
+                        _reject_tool_options(body)
+                        prompt = body.get("prompt")
+                        if isinstance(prompt, list) and len(prompt) == 1:
+                            prompt = prompt[0]
+                        if not isinstance(prompt, str) or not prompt.strip():
                             raise ValueError("Provide a non-empty 'prompt' string.")
                         model = self._resolve_model(body.get("model"))
                         model_id = str(model["id"])
@@ -681,7 +794,7 @@ class LocalAIServerManager:
                             "responseFormat": body.get("response_format"),
                         }
                     except Exception as error:
-                        self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
+                        self._send_request_error(error)
                         return
                     cancel = threading.Event()
                     created = int(time.time())
@@ -800,7 +913,32 @@ class LocalAIServerManager:
                         stream = bool(body.get("stream", False))
                         model = self._resolve_model(body.get("model"))
                         model_id = str(model["id"])
-                        system_prompt, messages = _normalize_openai_messages(body.get("messages"))
+                        allow_tools = (str(model.get("format") or "gguf").lower() == "gguf"
+                                       and model.get("supportsTools") is True)
+                        if not allow_tools:
+                            _reject_tool_options(body, "Choose a GGUF model with function tool support.")
+                        if body.get("functions") or body.get("function_call") not in (None, "none"):
+                            raise ValueError("Use 'tools' and 'tool_choice' for GGUF chat function calls.")
+                        tools = body.get("tools")
+                        if tools is not None and (not isinstance(tools, list) or any(
+                            not isinstance(tool, dict) or tool.get("type") != "function"
+                            or not isinstance(tool.get("function"), dict)
+                            or not isinstance(tool["function"].get("name"), str)
+                            or not tool["function"]["name"].strip() for tool in tools
+                        )):
+                            raise ValueError("Chat tools must be a list of function definitions.")
+                        choice = body.get("tool_choice")
+                        if isinstance(choice, dict):
+                            function = choice.get("function")
+                            names = [tool["function"]["name"] for tool in tools or []]
+                            if (choice.get("type") != "function" or not isinstance(function, dict)
+                                    or function.get("name") not in names):
+                                raise ValueError("tool_choice must name one of the supplied functions.")
+                        elif choice not in (None, "none", "auto", "required"):
+                            raise ValueError("tool_choice must be none, auto, required, or a named function.")
+                        if choice == "required" and not tools:
+                            raise ValueError("A required tool choice needs at least one function.")
+                        system_prompt, messages = _normalize_openai_messages(body.get("messages"), allow_tools=allow_tools)
                         max_tokens = body.get("max_completion_tokens") or body.get("max_tokens") or 1024
                         stop = body.get("stop")
                         stop_sequences = [stop] if isinstance(stop, str) else (stop if isinstance(stop, list) else [])
@@ -814,14 +952,14 @@ class LocalAIServerManager:
                             "seed": int(body["seed"]) if body.get("seed") is not None else None,
                             "stopSequences": [str(s) for s in stop_sequences[:8]],
                             "responseFormat": body.get("response_format"),
-                            "tools": body.get("tools") if isinstance(body.get("tools"), list) else None,
-                            "toolChoice": body.get("tool_choice"),
+                            "tools": tools,
+                            "toolChoice": choice,
                         }
                     except Exception as error:
-                        self._send_json(400, {"error": {"message": str(error), "type": "invalid_request_error"}})
+                        status = self._send_request_error(error)
                         manager.record_request({
                             "id": req_id, "timestamp": time.time(), "method": "POST", "path": "/v1/chat/completions",
-                            "model": model_id, "status": 400, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                            "model": model_id, "status": status, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
                             "stream": stream, "error": str(error),
                         })
                         return
@@ -841,7 +979,7 @@ class LocalAIServerManager:
                             msg: dict[str, Any] = {"role": "assistant", "content": content}
                             if reasoning:
                                 msg["reasoning_content"] = reasoning
-                            tool_calls = _normalize_openai_tool_calls(result.get("toolCalls"))
+                            tool_calls = _verified_tool_calls(result, choice)
                             if tool_calls:
                                 msg["tool_calls"] = tool_calls
                             finish_reason = "tool_calls" if msg.get("tool_calls") else (result.get("finishReason") or "stop")
@@ -869,10 +1007,12 @@ class LocalAIServerManager:
                                 "tokensPerSecond": round(tps, 1), "stream": False,
                             })
                         except Exception as error:
-                            self._send_json(500, {"error": {"message": str(error), "type": "server_error"}})
+                            status = 422 if isinstance(error, RequiredToolCallMissing) else 500
+                            error_type = "invalid_request_error" if status == 422 else "server_error"
+                            self._send_json(status, {"error": {"message": str(error), "type": error_type}})
                             manager.record_request({
                                 "id": req_id, "timestamp": time.time(), "method": "POST", "path": "/v1/chat/completions",
-                                "model": model_id, "status": 500, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
+                                "model": model_id, "status": status, "latencyMs": round((time.perf_counter() - started) * 1000, 1),
                                 "stream": False, "error": str(error),
                             })
                         return
@@ -894,9 +1034,9 @@ class LocalAIServerManager:
                                 lambda text: events.put(("reasoning", text)),
                                 cancel,
                             )
-                            events.put(("done", res))
+                            events.put(("done", (res, _verified_tool_calls(res, choice))))
                         except Exception as exc:
-                            events.put(("error", str(exc)))
+                            events.put(("error", exc))
 
                     t = threading.Thread(target=worker, daemon=True)
                     t.start()
@@ -933,8 +1073,7 @@ class LocalAIServerManager:
                                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
                                 self.wfile.flush()
                             elif kind == "done":
-                                result_meta = payload_item or {}
-                                tool_calls = _normalize_openai_tool_calls(result_meta.get("toolCalls"))
+                                result_meta, tool_calls = payload_item
                                 if tool_calls:
                                     tc_chunk = {
                                         "id": req_id, "object": "chat.completion.chunk", "created": created, "model": model_id,
@@ -974,7 +1113,7 @@ class LocalAIServerManager:
                                 self.wfile.flush()
                                 break
                             elif kind == "error":
-                                status_code = 500
+                                status_code = 422 if isinstance(payload_item, RequiredToolCallMissing) else 500
                                 err_msg = str(payload_item)
                                 self.wfile.write(f"data: {json.dumps({'error': {'message': err_msg}})}\n\n".encode("utf-8"))
                                 self.wfile.write(b"data: [DONE]\n\n")
@@ -1009,6 +1148,7 @@ class LocalAIServerManager:
                         stream = bool(body.get("stream", False))
                         model = self._resolve_model(body.get("model"))
                         model_id = str(model["id"])
+                        _reject_tool_options(body)
                         system_prompt, messages = _normalize_anthropic_messages(body)
                         max_tokens = body.get("max_tokens") or 1024
                         stop_sequences = body.get("stop_sequences") if isinstance(body.get("stop_sequences"), list) else []
@@ -1023,7 +1163,7 @@ class LocalAIServerManager:
                             "stopSequences": [str(s) for s in stop_sequences[:8]],
                         }
                     except Exception as error:
-                        self._send_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": str(error)}})
+                        self._send_request_error(error, anthropic=True)
                         return
 
                     cancel = threading.Event()

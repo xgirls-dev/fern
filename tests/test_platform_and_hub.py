@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import struct
 import sys
@@ -118,6 +119,7 @@ class LocalAIServerTests(unittest.TestCase):
             "path": "/models/qwen3.gguf",
             "format": "gguf",
             "installed": True,
+            "supportsTools": True,
             "maxContextSize": 32768,
         }]
 
@@ -151,7 +153,8 @@ class LocalAIServerTests(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
-            return err.code, json.loads(err.read().decode("utf-8"))
+            with err:
+                return err.code, json.loads(err.read().decode("utf-8"))
 
     def test_openai_and_anthropic_roundtrips_and_inspector(self) -> None:
         mgr = self._make_server()
@@ -240,6 +243,113 @@ class LocalAIServerTests(unittest.TestCase):
 
         code, _ = self._request_json(f"{base}/v1/models", headers={"x-api-key": "fern-secret-key"})
         self.assertEqual(code, 200)
+
+    def test_explicit_unknown_model_never_runs_resident_inference(self) -> None:
+        mgr = self._make_server()
+        base = mgr.status()["baseUrl"]
+        chat = {"messages": [{"role": "user", "content": "Hi"}]}
+        cases = {
+            "/v1/chat/completions": chat,
+            "/v1/completions": {"prompt": "Hi"},
+            "/v1/responses": {"input": "Hi"},
+            "/v1/messages": chat,
+        }
+        with mock.patch.object(mgr, "_run_completion") as generate:
+            for endpoint, prompt in cases.items():
+                with self.subTest(endpoint=endpoint):
+                    code, result = self._request_json(base + endpoint, {**prompt, "model": "missing"})
+                    self.assertEqual(code, 404)
+                    error = result["error"]
+                    if endpoint == "/v1/messages":
+                        self.assertEqual(result["type"], "error")
+                        self.assertEqual(error["type"], "not_found_error")
+                    else:
+                        self.assertEqual(error["code"], "model_not_found")
+                    self.assertIn("missing", error["message"])
+            generate.assert_not_called()
+        for selection in ({}, {"model": "auto"}, {"model": "qwen3-8b-local"}):
+            code, response = self._request_json(base + "/v1/chat/completions", {**chat, **selection})
+            self.assertEqual(code, 200)
+            self.assertEqual(response["model"], "qwen3-8b-local")
+        configured = mgr._list_models()
+        alternate = {"id": "other", "name": configured[0]["name"], "installed": True}
+        with mock.patch.object(mgr, "_list_models", return_value=[*configured, alternate]):
+            code, response = self._request_json(base + "/v1/chat/completions", {**chat, "model": "other"})
+            self.assertEqual(code, 200)
+            self.assertEqual(response["model"], "other")
+            code, _ = self._request_json(base + "/v1/chat/completions", {**chat, "model": alternate["name"]})
+            self.assertEqual(code, 400)
+
+    def test_gguf_chat_preserves_tool_ids_and_other_protocols_reject_tools(self) -> None:
+        mgr = self._make_server()
+        base = mgr.status()["baseUrl"]
+        calls = [{"id": "call_example", "type": "function",
+                  "function": {"name": "lookup", "arguments": "{}"}}]
+        turns = [
+            {"role": "user", "content": "Look up the inventory"},
+            {"role": "assistant", "content": None, "tool_calls": calls},
+            {"role": "tool", "tool_call_id": "call_example", "content": "6 items"},
+        ]
+        tools = [{"type": "function", "function": {"name": "lookup"}}]
+        with mock.patch.object(mgr, "_run_completion", return_value={"text": "6 items"}) as generate:
+            code, result = self._request_json(base + "/v1/chat/completions",
+                                              {"model": "auto", "messages": turns, "tools": tools})
+            self.assertEqual(code, 200)
+            self.assertEqual(result["choices"][0]["message"]["content"], "6 items")
+            spec = generate.call_args.args[0]
+            self.assertEqual(spec["tools"], tools)
+            self.assertEqual(spec["messages"][1]["tool_calls"], calls)
+            self.assertEqual(spec["messages"][2], turns[2])
+            for endpoint, prompt in (("/v1/messages", {"messages": turns[:1]}), ("/v1/responses", {"input": "Hi"})):
+                code, _ = self._request_json(base + endpoint, {**prompt, "model": "auto", "tools": tools})
+                self.assertEqual(code, 400)
+            code, _ = self._request_json(base + "/v1/messages", {
+                "model": "auto",
+                "messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_example"}]}],
+            })
+            self.assertEqual(code, 400)
+            self.assertEqual(generate.call_count, 1)
+
+    def test_embedding_model_is_named_and_output_encoding_is_honored(self) -> None:
+        mgr = self._make_server()
+        base = mgr.status()["baseUrl"]
+        _, catalog = self._request_json(base + "/v1/models")
+        available = {entry["id"]: entry for entry in catalog["data"]}
+        self.assertEqual(available["fern-local-embed"]["type"], "embedding")
+        endpoint = base + "/v1/embeddings"
+        code, error = self._request_json(endpoint, {"model": "unknown", "input": "Intel Arc"})
+        self.assertEqual(code, 404)
+        self.assertEqual(error["error"]["code"], "model_not_found")
+        params = {"model": "fern-local-embed", "input": "Intel Arc", "dimensions": 64}
+        code, data = self._request_json(endpoint, {**params, "encoding_format": "base64"})
+        self.assertEqual(code, 200)
+        self.assertEqual(data["model"], "fern-local-embed")
+        vector = struct.unpack("<64f", base64.b64decode(data["data"][0]["embedding"]))
+        _, floats = self._request_json(endpoint, params)
+        self.assertEqual(len(floats["data"][0]["embedding"]), 64)
+        for actual, expected in zip(vector, floats["data"][0]["embedding"]):
+            self.assertAlmostEqual(actual, expected)
+        self.assertEqual(self._request_json(endpoint, {**params, "dimensions": 16})[0], 400)
+        self.assertEqual(self._request_json(endpoint, {**params, "encoding_format": "other"})[0], 400)
+
+    def test_required_tool_missing_is_an_error_instead_of_a_successful_text_reply(self) -> None:
+        mgr = self._make_server()
+        endpoint = mgr.status()["baseUrl"] + "/v1/chat/completions"
+        payload = {
+            "messages": [{"role": "user", "content": "Look up the inventory."}],
+            "tools": [{"type": "function", "function": {"name": "lookup"}}],
+            "tool_choice": {"type": "function", "function": {"name": "lookup"}},
+        }
+        status, result = self._request_json(endpoint, payload)
+        self.assertEqual(status, 422)
+        self.assertIn("required function 'lookup'", result["error"]["message"])
+        request = urllib.request.Request(endpoint, data=json.dumps({**payload, "stream": True}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            events = response.read().decode()
+        self.assertIn("required function 'lookup'", events)
+        self.assertIn("data: [DONE]", events)
+        self.assertNotIn('"finish_reason": "stop"', events)
 
 
 class IdleTtlTests(unittest.TestCase):

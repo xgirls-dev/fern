@@ -328,7 +328,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               <span className="dev-card-icon"><Server size={16} aria-hidden="true" /></span>
               <div>
                 <h3>Local AI Server</h3>
-                <p>Drop-in OpenAI (<code>/v1/chat/completions</code>, <code>/v1/embeddings</code>) and Anthropic (<code>/v1/messages</code>) server.</p>
+                <p>Serve local text through OpenAI and Anthropic endpoints. Use a tool-capable GGUF model for OpenAI function calls. Embeddings use <code>fern-local-embed</code> to produce local hashed text vectors.</p>
               </div>
             </div>
             <div className="dev-card-header-actions">
