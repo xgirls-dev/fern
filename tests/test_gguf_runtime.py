@@ -542,6 +542,8 @@ class GGUFCompletionTests(unittest.TestCase):
             ("win32", "GPU", "qwen2", True, False, ["vulkan"]),
             ("win32", "GPU", "qwen2", False, False, ["openvino"]),
             ("win32", "GPU", "qwen3", True, False, ["openvino"]),
+            ("win32", "GPU", "qwen4exp", True, False, ["vulkan"]),
+            ("win32", "CPU", "qwen4exp", True, False, ["cpu"]),
             ("win32", "GPU", "gpt-oss", True, False, ["vulkan"]),
             ("win32", "GPU", "gpt-oss", False, False, ["openvino"]),
             ("win32", "CPU", "gemma4", True, False, ["cpu"]),
@@ -568,6 +570,7 @@ class GGUFCompletionTests(unittest.TestCase):
                     engine.process.pid = 42
                     self.assertEqual(run_gguf(Path("model.gguf"), device, None), 0)
                 self.assertEqual([call.args[1] for call in setup.call_args_list], expected)
+                self.assertEqual([call.kwargs["architecture"] for call in setup.call_args_list], [architecture] * len(expected))
                 self.assertEqual(probe.call_count, int(platform == "win32" and device != "CPU" and architecture in ("gemma4", "gpt-oss", "qwen2")))
                 self.assertEqual(engine.generate.call_count, 2)
                 self.assertEqual(sum(call.args[0]["type"] == "result" for call in emit.call_args_list), 2)
@@ -1002,6 +1005,29 @@ class VulkanRuntimeTests(unittest.TestCase):
                 ensure_runtime(root, "vulkan", Mock())
                 self.assertEqual(fetch.call_count, 3)
                 self.assertEqual((executable.parent / "mtmd.dll").read_bytes(), b"vision")
+
+    def test_qwen4_uses_a_verified_windows_runtime_without_replacing_the_existing_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def download(url, target, spec, progress):
+                with zipfile.ZipFile(target, "w") as archive:
+                    archive.writestr("llama-server.exe", b"server")
+                    archive.writestr("ggml-vulkan.dll", b"backend")
+
+            with patch("gguf_runtime.sys.platform", "win32"), \
+                 patch("gguf_runtime.runtime_supported", return_value=True), \
+                 patch("gguf_runtime.download_file", side_effect=download) as fetch:
+                qwen4 = ensure_runtime(root, "vulkan", Mock(), architecture="qwen4exp")
+                self.assertEqual(qwen4.parent.name, "llama-b12974-vulkan")
+                self.assertTrue(fetch.call_args.args[0].endswith("/b12974/llama-b12974-bin-win-vulkan-x64.zip"))
+                self.assertEqual(fetch.call_args.args[2]["size"], 38599402)
+                self.assertEqual(ensure_runtime(root, "cpu", Mock(), architecture="qwen4exp"), qwen4)
+                fetch.assert_called_once()
+                existing = ensure_runtime(root, "vulkan", Mock(), architecture="qwen3")
+                self.assertEqual(existing.parent.name, "llama-b12498-vulkan")
+                self.assertTrue(qwen4.is_file())
+                self.assertEqual(fetch.call_count, 2)
 
     @unittest.skipIf(os.name == "nt", "requires Unix permissions and symlinks")
     def test_linux_tar_preserves_executable_and_repairs_shared_library(self) -> None:

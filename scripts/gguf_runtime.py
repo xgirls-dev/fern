@@ -37,6 +37,9 @@ _DEVICE_PROBE_CACHE: dict[tuple[str, int, int, str, str], str] = {}
 
 
 _BUILD = "b12498"
+QWEN4_GGUF_ARCHITECTURE = "qwen4exp"
+_WINDOWS_QWEN4_BUILD = "b12974"
+_WINDOWS_QWEN4_VULKAN_ASSET = (38599402, "ea56fbda61c95ec5a139d9eb309c799ae4f7bbc016c80e1fbf3c158af86c8eb9")
 _RUNTIME_MANIFEST = ".fern-runtime.json"
 _WINDOWS_ASSETS = {
     "openvino": ("openvino-2026.4.1", 105523917, "a87a256dee25f612058e93a5bec14dad8c3cc0b891840f09453cd82782373c47"),
@@ -225,8 +228,12 @@ def _runtime_ready(install: Path, backend: str, *, packaged_metal: bool = False)
         return False
 
 
-def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) -> Path:
+def ensure_runtime(
+    root: Path, backend: str, progress: Callable[[str], None], *, architecture: str | None = None,
+) -> Path:
     windows = sys.platform == "win32"
+    build = _BUILD
+    asset_backend = backend
     if sys.platform == "darwin":
         intel_server = _intel_mac_gguf_server()
         if intel_server is None and not apple_silicon():
@@ -249,11 +256,16 @@ def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) ->
         install = root / f"llama-{_BUILD}-linux-{backend}"
         filename = f"llama-{_BUILD}-bin-{variant}-x64.tar.gz"
     else:
-        variant, size, checksum = _WINDOWS_ASSETS[backend]
-        install = root / f"llama-{_BUILD}-{variant}"
-        filename = f"llama-{_BUILD}-bin-win-{variant}-x64.zip"
+        if architecture == QWEN4_GGUF_ARCHITECTURE and backend in ("vulkan", "cpu"):
+            # The Vulkan archive also includes the CPU backend for explicit CPU and fallback use.
+            build, variant, asset_backend = _WINDOWS_QWEN4_BUILD, "vulkan", "vulkan"
+            size, checksum = _WINDOWS_QWEN4_VULKAN_ASSET
+        else:
+            variant, size, checksum = _WINDOWS_ASSETS[backend]
+        install = root / f"llama-{build}-{variant}"
+        filename = f"llama-{build}-bin-win-{variant}-x64.zip"
     executable = install / ("llama-server.exe" if windows else "llama-server")
-    if _runtime_ready(install, backend):
+    if _runtime_ready(install, asset_backend):
         return executable
     root.mkdir(parents=True, exist_ok=True)
     name = {"vulkan": "Vulkan", "metal": "Metal", "cpu": "CPU", "openvino": "OpenVINO"}[backend]
@@ -262,7 +274,7 @@ def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) ->
         stage = Path(directory)
         archive = stage / filename
         download_file(
-            f"https://github.com/ggml-org/llama.cpp/releases/download/{_BUILD}/{filename}",
+            f"https://github.com/ggml-org/llama.cpp/releases/download/{build}/{filename}",
             archive, {"path": filename, "size": size, "algorithm": "sha256", "digest": checksum}, progress,
         )
         extracted = stage / "files"
@@ -276,12 +288,12 @@ def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) ->
         if len(servers) != 1:
             raise RuntimeError("The verified GGUF runtime archive is missing llama-server.")
         runtime = servers[0].parent
-        if not windows or backend == "vulkan":
+        if not windows or asset_backend == "vulkan":
             files = {path.name: path.stat().st_size for path in runtime.iterdir() if path.is_file()}
             (runtime / _RUNTIME_MANIFEST).write_text(json.dumps(files), encoding="utf-8")
-            if not _runtime_ready(runtime, backend):
+            if not _runtime_ready(runtime, asset_backend):
                 raise RuntimeError(f"The verified archive is missing files for the GGUF {name} runtime.")
-        if _runtime_ready(install, backend):
+        if _runtime_ready(install, asset_backend):
             return executable
         previous = stage / "previous"
         try:
@@ -289,7 +301,7 @@ def ensure_runtime(root: Path, backend: str, progress: Callable[[str], None]) ->
                 install.rename(previous)
             runtime.rename(install)
         except OSError:
-            if not _runtime_ready(install, backend):
+            if not _runtime_ready(install, asset_backend):
                 if previous.exists() and not install.exists():
                     previous.rename(install)
                 raise

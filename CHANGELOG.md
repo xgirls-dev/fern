@@ -8,6 +8,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Added
 
+- Import Qwen4-35B-A3B GGUF on Windows. Fern uses a Qwen4-compatible llama.cpp runtime for Vulkan inference.
 - Open the chat model loader from the title bar to search installed models, configure a load, and manage GPU offload. GGUF models support a layer slider, exact layer counts, automatic fitting, full offload, and CPU-only loading.
 - Preview estimated GPU and system RAM use in the chat model loader before loading a GGUF. The preview updates with context length, GPU layers, and KV cache precision.
 - Keep a GGUF model’s KV cache in system RAM to free GPU memory for model weights. The load preview shows the effect before you reload.
