@@ -288,6 +288,8 @@ class GenerationLifecycleTests(unittest.TestCase):
                 self.assertIsNone(worker.process)
             first = worker.generate(cancel_event=threading.Event(), log=lambda _: None)
             process = worker.process.pid
+            with patch.object(api_server, "GENERATION_WORKER", worker):
+                self.assertIn("image", api_server._active_modalities())
             second = worker.generate(cancel_event=threading.Event(), log=lambda _: None)
             self.assertEqual(first[0].name, "image-1.png")
             self.assertEqual(second[0].name, "image-2.png")

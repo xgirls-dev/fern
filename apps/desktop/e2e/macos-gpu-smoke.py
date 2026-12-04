@@ -117,6 +117,8 @@ def run_checks(fern, root, proof, results):
                             **{key: image[key] for key in ("model", "device", "steps", "generationTime")}})
         return {**{key: samples[0][key] for key in ("model", "device", "steps", "generationTime")},
                 "setupSeconds": install_seconds, "samples": samples,
+                "gpu": fern.request("/api/hardware").get("primaryGpu"),
+                "commit": os.environ.get("GITHUB_SHA"),
                 "medianWarmSeconds": median(sample["wallSeconds"] for sample in samples[1:])}
 
     def text_check():

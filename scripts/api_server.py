@@ -923,7 +923,14 @@ def text_job_changed() -> None:
 
 def _worker_alive(worker: Any) -> bool:
     proc = getattr(worker, "_process", None) or getattr(worker, "process", None)
-    return proc is not None and proc.poll() is None
+    if proc is None:
+        return False
+    try:
+        is_alive = getattr(proc, "is_alive", None)
+        return is_alive() if is_alive is not None else proc.poll() is None
+    except ValueError:
+        # Image worker shutdown can close the process during this check.
+        return False
 
 
 def _active_modalities() -> list[str]:

@@ -32,6 +32,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Fixed
 
+- Keep the image worker available for repeated FLUX.2 and Tame Pony renders.
 - Load GPT-OSS directly on Vulkan on Windows with an Intel Arc B390, avoiding a failed OpenVINO warm-up.
 - Keep the loaded model’s context and GPU settings when it receives a request through the local API.
 - Keep models warm when load settings match the runtime defaults or a rejected speculative draft leaves the target ready.
