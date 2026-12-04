@@ -92,7 +92,7 @@ from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
 from text_model_download import model_download_details as text_model_download_details
-from text_model_download import PREPARING_MODEL_FILES, TextModelDownloadPaused, check_download_pause, has_partial_download
+from text_model_download import PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
 from text_model_download import managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
@@ -1014,7 +1014,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
         model_install = dict(TEXT_MODEL_INSTALL)
     recommended = []
     for model_id, spec in specs.items():
-        if apple_silicon() and spec["format"] != "gguf":
+        if not available_on_platform(spec) or (apple_silicon() and spec["format"] != "gguf"):
             continue
         folder = TEXT_MODEL_ROOT / spec["folder"]
         model_path, _ = text_model_files(folder, spec)
@@ -3620,6 +3620,8 @@ class Handler(BaseHTTPRequestHandler):
                 catalog = text_model_catalog()
                 if not isinstance(model_id, str) or model_id not in catalog:
                     raise ValueError("Choose a recommended text model.")
+                if not available_on_platform(catalog[model_id]):
+                    raise ValueError("This model download is unavailable on this platform.")
                 if not isinstance(repair, bool):
                     raise ValueError("Choose whether to install or repair the model.")
                 if apple_silicon() and catalog[model_id]["format"] != "gguf":

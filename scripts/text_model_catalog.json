@@ -27,6 +27,21 @@
       {"path":"qwen2.5-0.5b-instruct-q4_k_m.gguf","size":491400032,"algorithm":"sha256","digest":"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"}
     ]
   },
+  "qwen4-35b-a3b-gguf": {
+    "name": "Qwen4-35B-A3B · Q4_K_M",
+    "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "139730111990ae9f6dee8c4660d15a3b7a127c95",
+    "folder": "qwen4-35b-a3b-gguf",
+    "format": "gguf",
+    "platforms": ["win32"],
+    "recommendedDevices": ["GPU"],
+    "modelFile": "Qwen4-35B-A3B-Q4_K_M.gguf",
+    "projectorFile": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+    "files": [
+      {"path":"Qwen4-35B-A3B-Q4_K_M.gguf","size":36007915136,"algorithm":"sha256","digest":"064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea"},
+      {"path":"mmproj-Qwen4-35B-A3B-BF16.gguf","size":902822368,"algorithm":"sha256","digest":"1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab"}
+    ]
+  },
   "gemma-4-e4b-gguf": {
     "name": "Gemma 4 E4B · GGUF",
     "repo": "ggml-org/gemma-4-E4B-it-GGUF",

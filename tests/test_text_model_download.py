@@ -36,6 +36,16 @@ class FakeResponse:
 
 
 class TextModelDownloadTests(unittest.TestCase):
+    def test_qwen4_download_is_pinned_and_available_on_windows(self):
+        spec = download.model_spec("qwen4-35b-a3b-gguf")
+        self.assertEqual(spec["repo"], "ggml-org/Qwen4-35B-A3B-GGUF")
+        self.assertEqual(download.model_download_details(spec)["bytes"], 36_910_737_504)
+        self.assertEqual(download.model_download_details(spec)["projectorBytes"], 902_822_368)
+        for platform in ("win32", "darwin", "linux"):
+            with self.subTest(platform=platform), patch.object(download.sys, "platform", platform):
+                self.assertEqual(download.available_on_platform(spec), platform == "win32")
+                self.assertTrue(download.available_on_platform(download.model_spec("gemma-4-e4b-gguf")))
+
     def test_text_only_gguf_installs_and_repairs_without_tokenizer_conversion(self):
         model_id = "qwen2.5-0.5b-instruct-gguf"
         catalog = download.catalog()

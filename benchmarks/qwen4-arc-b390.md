@@ -1,0 +1,27 @@
+# Qwen4-35B-A3B on Intel Arc B390
+
+Fern ran Qwen4-35B-A3B through llama.cpp Vulkan on Windows with the ggml-org Q4_K_M checkpoint and a 4,096-token context. llama.cpp reported **41 of 41 layers offloaded**. The runtime held about 20.1 GiB of model weights in the Vulkan buffer and 13.1 GiB in system RAM. The Windows download is 36.9 GB including the BF16 vision projector.
+
+## Arc B390 measurements
+
+| Case | First output | Full reply | Output |
+| --- | ---: | ---: | --- |
+| Cold text, two source-build launches | 0.74–5.03 s after the model became ready | 27.53–45.99 s from request | Correct short answer |
+| Warm text stream, one source-build sample | 473 ms | 2.97 s | 70 output tokens, 24.5 tokens/s |
+| Vision, first and subsequent source-build requests | 2.77 s and 1.63 s after the engine became ready | 35.33 s and 1.86 s from request | Correct colors |
+
+Cold requests started a new engine. Operating-system disk and shader caches were available according to prior use on the host. Warm requests reused the running engine. The vision projector ran on CPU, and language inference stayed on Vulkan. The test host had an Intel Core Ultra X7 358H, an Arc B390 and 64 GB of shared system memory. These measurements apply to the tested settings and hardware.
+
+## Reproduce on Windows
+
+Install Fern and download **Qwen4-35B-A3B · Q4_K_M** from Models. Use the matching app executable and the two model files from the pinned ggml-org revision to run the benchmark from a Fern checkout with its Node dependencies installed. The script opens a fresh profile, verifies and registers the managed files, and runs one cold text request, three warm stream requests, and two vision requests. The output records the app hash, runtime timing splits, token counts, and GPU placement.
+
+```powershell
+$env:FERN_E2E_EXECUTABLE = 'C:\path\to\Fern.exe'
+$env:FERN_QWEN4_ASSETS = 'C:\path\to\qwen4-gguf-and-projector'
+node benchmarks/qwen4-arc-b390.mjs
+```
+
+Set `FERN_BENCH_INSTALLER` to include an installer SHA-256 in the report. The script writes `artifacts/qwen4-arc-b390.json` by default. Keep other GPU workloads idle for the comparison.
+
+[Qwen4 model card](https://huggingface.co/Qwen/Qwen4-35B-A3B) · [Pinned Q4_K_M and BF16 files](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/139730111990ae9f6dee8c4660d15a3b7a127c95) · [llama.cpp b12974](https://github.com/ggml-org/llama.cpp/releases/tag/b12974)
