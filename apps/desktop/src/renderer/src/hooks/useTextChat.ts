@@ -30,7 +30,7 @@ import { createTextThreadStorage } from "../lib/textThreadStorage";
 import { formatTextTranscript, type TranscriptDestination } from "../lib/textTranscript";
 import { captureTextFailure, textFailureCode } from "../lib/textFailure";
 import {
-  chatTokenLimits, closeChatPane, compareChatThread, ggufLoadOptions, modelDefaultsFromThread, normalizeChatSplit,
+  chatTokenLimits, closeChatPane, compareChatThread, ggufLoadOptions, ggufLoadSettingsIssue, modelDefaultsFromThread, normalizeChatSplit,
   chatPresetSettings, showChatThread, snapshotTextVersion, textSamplingOverrides, visibleChatPane, type ChatPane,
   TEXT_MESSAGE_CHARACTER_LIMIT,
   canContinueTextReply,
@@ -49,14 +49,17 @@ import {
   pendingTextReply,
   removeTextMessage,
   replaceLatestPromptVersion,
+  residentTextModel,
   resolveTextModel,
   restoreTextMessages,
+  sameGgufLoadOptions,
   showReplyVersion,
   textRuntimeIssue,
   textModelDefaultFields,
   textPromptHistory,
   textPromptExceedsLimit,
   textResponseMetrics,
+  type ChatModelLoadSettings,
   type ChatWebSource,
   type TextDevice,
   type TextJob,
@@ -76,11 +79,28 @@ const idleStatus: TextRuntimeStatus = {
 };
 const UNLOADING_MODEL = "Unloading model…";
 const QUIET_JOB_POLL_INTERVAL_MS = 2_000;
+type TextErrorRecovery = "image-settings" | "model-settings" | "model-load" | "model-unload";
 
 interface TextSubmission {
   id: string;
   threadId: string;
   modelLoad?: boolean;
+}
+
+interface ModelLoadAttempt extends TextSubmission {
+  settings: ChatModelLoadSettings;
+  loadSlotId?: "slot-b";
+  failure?: { message: string; code: string | null; device?: "AUTO" | "CPU" | "GPU"; restoredModelId?: string };
+}
+
+function setModelLoadAttempt(
+  attempts: Map<string, ModelLoadAttempt>, threadId: string, attempt?: ModelLoadAttempt,
+) {
+  if (!attempt && !attempts.has(threadId)) return attempts;
+  const next = new Map(attempts);
+  if (attempt) next.set(threadId, attempt);
+  else next.delete(threadId);
+  return next;
 }
 
 interface TextJobWatch {
@@ -140,6 +160,10 @@ function applyTextJobStatus(current: TextRuntimeStatus, job: TextJob): TextRunti
   if (sameTextJob(current.job, next)) return current;
   // Job-only responses carry the residency observed when that job settled.
   // Full status reads can see later evictions and remain authoritative.
+  if (isTerminalTextJob(next) && next.residentModels) {
+    const primary = next.residentModels.find(({ slotId }) => slotId === "slot-a") ?? null;
+    return { ...current, job: next, residentModel: primary, residentModels: next.residentModels };
+  }
   return {
     ...current, job: next,
     ...(isTerminalTextJob(next) && next.residentModel !== undefined ? { residentModel: next.residentModel } : {}),
@@ -298,11 +322,12 @@ function addEditedChat(workspace: TextThreadWorkspace, sourceId: string, branch:
 }
 
 export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU", imageGpuAvailable?: boolean) {
-  const [{ workspace, messageDeletions, status, lastRunningJob }, setChatState] = useState(() => ({
+  const [{ workspace, messageDeletions, status, lastRunningJob, modelLoadAttempts }, setChatState] = useState(() => ({
     workspace: createTextWorkspace(),
     messageDeletions: new Map<string, TextMessageDeletion[]>(),
     status: idleStatus,
     lastRunningJob: idleStatus.job,
+    modelLoadAttempts: new Map<string, ModelLoadAttempt>(),
   }));
   const setWorkspace = useCallback((update: SetStateAction<TextThreadWorkspace>) => {
     setChatState((current) => {
@@ -310,20 +335,53 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       return workspace === current.workspace ? current : { ...current, workspace };
     });
   }, []);
-  const setStatus = useCallback((update: SetStateAction<TextRuntimeStatus>) => {
+  const setStatus = useCallback((update: SetStateAction<TextRuntimeStatus>, checkMissingLoads = false) => {
     const observedAt = Date.now();
     setChatState((current) => {
       const status = typeof update === "function" ? update(current.status) : update;
-      if (status === current.status) return current;
+      if (status === current.status && !checkMissingLoads) return current;
       const job = status.job;
+      const attempt = job.threadId ? current.modelLoadAttempts.get(job.threadId) : undefined;
+      const loadSettled = attempt && !attempt.failure && isTerminalTextJob(job) && confirmsSubmission(job, attempt);
       // Commit the terminal status and transcript together so a completed reply
       // never renders once more as a pending response.
-      const settled = job === current.status.job ? current.workspace
+      let settled = job === current.status.job ? current.workspace
         : settleTextJob(current.workspace, job, current.lastRunningJob, status.models, observedAt);
+      if (loadSettled && job.status === "complete") {
+        settled = {
+          ...settled,
+          threads: settled.threads.map((thread) => thread.id === attempt.threadId
+            ? { ...thread, ...attempt.settings, pendingModelDefaults: undefined, updatedAt: observedAt }
+            : thread),
+        };
+      }
       const catalogChanged = status.models !== current.status.models || status.defaultModelId !== current.status.defaultModelId ||
         status.ggufAvailable !== current.status.ggufAvailable || status.runtimeAvailable !== current.status.runtimeAvailable;
       const workspace = catalogChanged ? applyPendingModelDefaults(settled, status) : settled;
-      return { ...current, status, workspace, lastRunningJob: job.status === "running" ? job : current.lastRunningJob };
+      let modelLoadAttempts = loadSettled ? setModelLoadAttempt(current.modelLoadAttempts, attempt.threadId,
+        job.status === "failed" ? {
+          ...attempt, failure: { message: job.error || "Could not load this model.",
+            code: textFailureCode(job.errorCode, job.error), device: job.failureDiagnostics?.device,
+            restoredModelId: job.restoredModelId ?? undefined },
+        } : undefined) : current.modelLoadAttempts;
+      if (checkMissingLoads) {
+        for (const [threadId, attempt] of modelLoadAttempts) {
+          if (attempt.failure || confirmsSubmission(job, attempt)) continue;
+          modelLoadAttempts = setModelLoadAttempt(modelLoadAttempts, threadId, {
+            ...attempt, failure: { message: "The text runtime lost this load. Review the settings and try again.", code: null },
+          });
+        }
+      }
+      if (status === current.status && modelLoadAttempts === current.modelLoadAttempts) return current;
+      return { ...current, status, workspace, modelLoadAttempts,
+        lastRunningJob: job.status === "running" ? job : current.lastRunningJob };
+    });
+  }, []);
+  const clearModelLoadAttempt = useCallback((threadId: string, id?: string) => {
+    setChatState((current) => {
+      const attempt = current.modelLoadAttempts.get(threadId);
+      if (!attempt || (id && attempt.id !== id)) return current;
+      return { ...current, modelLoadAttempts: setModelLoadAttempt(current.modelLoadAttempts, threadId) };
     });
   }, []);
   const [conversationStore] = useState(createTextThreadStorage);
@@ -348,9 +406,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   const modelActionRef = useRef(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const replyPaused = useTextReplyPause(status.job);
-  const [actionError, setError] = useState<{ message: string; threadId?: string; recovery?: "image-settings" } | null>(null);
-  const setActionError = useCallback((message: string | null, threadId?: string, recovery?: "image-settings") => {
-    setError(message ? { message, threadId, recovery } : null);
+  const [actionError, setError] = useState<{ message: string; threadId?: string; recovery?: TextErrorRecovery; modelId?: string } | null>(null);
+  const setActionError = useCallback((message: string | null, threadId?: string, recovery?: TextErrorRecovery, modelId?: string) => {
+    setError(message ? { message, threadId, recovery, modelId } : null);
   }, []);
   const dismissActionError = useCallback((shown: NonNullable<typeof actionError>) => {
     setError((current) => current === shown ? null : current);
@@ -389,7 +447,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     if (submission.current) finishSubmission(submission.current);
     const interrupted = liveJobRef.current;
     setWorkspace((current) => checkpointTextReply(current, interrupted));
-    setStatus((current) => current.residentModel ? { ...current, residentModel: null } : current);
+    setStatus((current) => current.residentModel || current.residentModels?.length
+      ? { ...current, residentModel: null, residentModels: undefined }
+      : current);
     setStatusLoaded(false);
     setStatusError(null);
     stopDispatched.current = null;
@@ -531,9 +591,16 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const poll = Symbol();
     activePoll.current = poll;
     try {
-      const snapshot = jobOnly ? undefined : await fetchTextStatus();
-      const job = snapshot ? snapshot.job : await fetchTextJob();
+      let snapshot = jobOnly ? undefined : await fetchTextStatus();
+      let job = snapshot ? snapshot.job : await fetchTextJob();
       if (activePoll.current !== poll) return;
+      const currentJob = statusRef.current.job;
+      if (jobOnly && job && currentJob.status === "running" && currentJob.modelLoad && job.id !== currentJob.id) {
+        // A missing load can mean the runtime restarted and lost all residency.
+        snapshot = await fetchTextStatus();
+        if (activePoll.current !== poll) return;
+        job = snapshot.job;
+      }
       if (!job || typeof job.status !== "string") throw new Error("The text runtime returned an invalid status.");
       const pending = submission.current;
       const confirmed = !pending || confirmsSubmission(job, pending);
@@ -542,7 +609,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       if (snapshot) {
         setStatus((current) => reuseUnchangedStatus(current, {
           ...snapshot, job: confirmed ? reconcileRunningTextJob(current.job, job) : current.job,
-        }));
+        }), confirmed);
         setStatusLoaded(true);
       } else if (confirmed) {
         setStatus((current) => applyTextJobStatus(current, job));
@@ -646,8 +713,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       watch.checkTerminalAt = performance.now() + QUIET_JOB_POLL_INTERVAL_MS;
       try {
         const job = await fetchTextJob();
-        // The stream owns live progress. Only the matching terminal job can settle it.
+        // The stream owns live progress, but a restarted runtime may lose the open load.
         if (job?.id === jobId && job.threadId === threadId && isTerminalTextJob(job)) onJob(job);
+        else if (job && job.id !== jobId && statusRef.current.job.id === jobId && statusRef.current.job.modelLoad) {
+          void pollStatus(false);
+        }
       } catch { /* The regular recovery path still handles connection failures. */ }
       finally { checkingTerminal = false; }
     };
@@ -697,6 +767,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       const pending = submission.current;
       if (pending?.id === requestId) finishSubmission(pending);
       if (awaiting.modelLoad) {
+        clearModelLoadAttempt(awaiting.threadId, requestId);
         stopDispatched.current = null;
         setStoppingId((current) => current === requestId ? null : current);
         return;
@@ -714,7 +785,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       setStoppingId((current) => current === requestId ? null : current);
       setStopFailure({ id: requestId, message: error instanceof Error ? error.message : "Could not stop text generation." });
     });
-  }, [finishSubmission, setStatus]);
+  }, [clearModelLoadAttempt, finishSubmission, setStatus]);
 
   useEffect(() => {
     if (!ready || !statusLoaded || !stoppingId) return;
@@ -970,7 +1041,8 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       clearChatReadingPositions();
       workspaceRef.current = fresh;
       scheduledWorkspace.current = fresh;
-      setChatState({ workspace: fresh, messageDeletions: new Map(), status: idleStatus, lastRunningJob: idleStatus.job });
+      setChatState({ workspace: fresh, messageDeletions: new Map(), status: idleStatus, lastRunningJob: idleStatus.job,
+        modelLoadAttempts: new Map() });
       setStorageReady(true);
       setStorageError(null);
     } finally { resettingStorage.current = false; }
@@ -1018,7 +1090,8 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     saveChatReadingPosition(id);
     dismissMessageDeletion(id);
     clearAttachment(id);
-  }, [busy, clearAttachment, dismissMessageDeletion, getThread, setActionError, setWorkspace, status.job.threadId]);
+    clearModelLoadAttempt(id);
+  }, [busy, clearAttachment, clearModelLoadAttempt, dismissMessageDeletion, getThread, setActionError, setWorkspace, status.job.threadId]);
 
   const importModel = useCallback(async (format: "openvino" | "gguf" = "openvino") => {
     if (modelActionRef.current) return;
@@ -1154,16 +1227,17 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   }, [setStatus]);
 
   const unloadModel = useCallback(async (modelId: string, threadId?: string) => {
-    if (busy || modelActionRef.current || submission.current || statusRef.current.residentModel?.modelId !== modelId) return;
+    if (busy || modelActionRef.current || submission.current || !residentTextModel(statusRef.current, modelId)) return;
     modelActionRef.current = true;
     setModelAction(UNLOADING_MODEL);
     setActionError(null);
     try {
-      const { residentModel } = await unloadTextModel(modelId);
+      const { residentModel, residentModels } = await unloadTextModel(modelId);
       invalidatePoll();
-      setStatus((current) => ({ ...current, residentModel }));
+      setStatus((current) => ({ ...current, residentModel,
+        residentModels: residentModels ?? current.residentModels?.filter((model) => model.modelId !== modelId) }));
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not unload this model.", threadId);
+      setActionError(error instanceof Error ? error.message : "Could not unload this model.", threadId, "model-unload", modelId);
       invalidatePoll();
       setRefreshKey((value) => value + 1);
     } finally {
@@ -1172,29 +1246,57 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [busy, invalidatePoll, setActionError, setStatus]);
 
-  const loadModel = useCallback(async (threadId: string) => {
+  const applyModelLoadSettings = useCallback((threadId: string, settings: ChatModelLoadSettings) => {
+    updateThread(threadId, settings);
+    setChatState((current) => current.modelLoadAttempts.get(threadId)?.failure
+      ? { ...current, modelLoadAttempts: setModelLoadAttempt(current.modelLoadAttempts, threadId) } : current);
+    setError((current) => current?.threadId === threadId && (current.recovery === "model-settings" || current.recovery === "model-load")
+      ? null : current);
+  }, [updateThread]);
+
+  const loadModel = useCallback(async (threadId: string, settings?: ChatModelLoadSettings, loadSlotId?: "slot-b") => {
     const status = statusRef.current;
     if (!ready || busy || !statusLoaded || statusError || !status.supportsModelLoad
       || modelActionRef.current || submission.current) return;
     const thread = getThread(threadId);
     if (!thread) return;
-    const modelId = resolveTextModel(status, thread);
+    const modelId = settings?.modelId ?? resolveTextModel(status, thread);
     const model = status.models.find((item) => item.id === modelId && item.installed);
     if (!model || textRuntimeIssue(status, model)) return;
-    const { contextSize } = chatTokenLimits(thread, model);
+    const configuration = settings ? { ...thread, ...settings } : thread;
+    const loadIssue = model.format === "gguf" && ggufLoadSettingsIssue(configuration.loadOptions);
+    if (loadIssue) {
+      setActionError(loadIssue, threadId, "model-settings");
+      return;
+    }
+    const { contextSize } = chatTokenLimits(configuration, model);
+    const loadOptions = model.format === "gguf" ? ggufLoadOptions(configuration.loadOptions, contextSize) : undefined;
     const requestId = crypto.randomUUID();
     const receipt = beginSubmission(requestId, threadId, true);
+    setChatState((current) => ({ ...current, modelLoadAttempts: setModelLoadAttempt(current.modelLoadAttempts, threadId, {
+      ...receipt, settings: { modelId: model.id, contextSize, loadOptions }, loadSlotId,
+    }) }));
     setActionError(null);
     try {
       const accepted = await loadTextModel({
         requestId, threadId, modelId: model.id, contextSize,
         device: computeDevice === "CPU" ? "CPU" : "AUTO",
-        ...(model.format === "gguf" ? { loadOptions: ggufLoadOptions(thread.loadOptions, contextSize) } : {}),
+        loadOptions, loadSlotId,
       });
       acceptJob(accepted, receipt);
+      return requestId;
     } catch (error) {
       if (await submissionIsMissing(receipt)) {
-        setActionError(error instanceof Error ? error.message : "Could not start loading this model.", threadId);
+        const message = error instanceof Error ? error.message : "Could not start loading this model.";
+        setChatState((current) => {
+          const attempt = current.modelLoadAttempts.get(threadId);
+          if (attempt?.id !== requestId) return current;
+          return { ...current, modelLoadAttempts: setModelLoadAttempt(current.modelLoadAttempts, threadId, {
+            ...attempt, failure: { message, code: textFailureCode(null, message) },
+          }) };
+        });
+      } else {
+        return requestId;
       }
     } finally {
       finishSubmission(receipt);
@@ -1206,8 +1308,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const { job } = status;
     if (!job.modelLoad || job.status !== "failed" || !job.id || reportedLoadFailure.current === job.id) return;
     reportedLoadFailure.current = job.id;
-    setActionError(job.error || "Could not load this model.", job.threadId ?? undefined);
-  }, [setActionError, status.job]);
+    if (job.threadId && modelLoadAttempts.get(job.threadId)?.id === job.id) return;
+    setActionError(job.error || "Could not load this model.", job.threadId ?? undefined, "model-load", job.modelId ?? undefined);
+  }, [modelLoadAttempts, setActionError, status.job]);
 
   const installRecommendedModel = useCallback(async (id: string, repair = false) => {
     if (modelActionRef.current) return;
@@ -1276,6 +1379,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       setActionError(runtimeIssue, thread.id);
       return;
     }
+    const loadIssue = model.format === "gguf" && ggufLoadSettingsIssue(thread.loadOptions);
+    if (loadIssue) {
+      setActionError(loadIssue, thread.id, "model-settings");
+      return;
+    }
     const messages = revision ? replaceLatestPromptVersion(thread, revision.messageId, { ...revision.version, content: text })
       : rewriteId && original ? [...thread.messages.slice(0, rewriteIndex), { ...original, content: text, createdAt: Date.now() }]
       : retry ? thread.messages.slice(0, thread.messages.map((message) => message.role).lastIndexOf("user") + 1)
@@ -1304,10 +1412,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       : undefined;
     const { contextSize, maxNewTokens } = chatTokenLimits(thread, model);
     const loadOptions = ggufLoadOptions(thread.loadOptions, contextSize);
-    const resident = status.residentModel;
+    const resident = residentTextModel(status, model.id);
     const canKeepPrefix = !revision && !rewriteId && !continueFrom && !sourceId && !imageModel && !thread.documents?.length &&
       resident?.modelId === model.id && resident.gguf?.contextSize === contextSize &&
-      JSON.stringify(loadOptions) === JSON.stringify(ggufLoadOptions(resident.gguf.loadOptions, contextSize));
+      (computeDevice !== "CPU" || resident.device === "CPU") &&
+      sameGgufLoadOptions(loadOptions, resident.gguf.loadOptions, contextSize);
     const history = textPromptHistory(messages, model, canKeepPrefix ? { contextSize, maxNewTokens, systemPrompt: thread.systemPrompt } : undefined);
     if (!history.messages.length) return;
     const imageSettings = imageModel ? chatImageSettings(imageModel, thread.imageRenderSettings?.[imageModel.id]) : undefined;
@@ -1479,6 +1588,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const message = thread?.messages.find((item) => item.id === messageId);
     const model = status.models.find((item) => item.id === thread?.modelId && item.installed);
     if (!thread || !message?.generatedImage || !model?.supportsVision || textRuntimeIssue(status, model)) return;
+    const loadIssue = model.format === "gguf" && ggufLoadSettingsIssue(thread.loadOptions);
+    if (loadIssue) {
+      setActionError(loadIssue, thread.id, "model-settings");
+      return;
+    }
 
     const requestId = crypto.randomUUID();
     const receipt = beginSubmission(requestId, thread.id);
@@ -1537,11 +1651,16 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [getThread, updateThread]);
 
-  const saveModelDefaults = useCallback((threadId: string, modelId: string) => {
-    const activeThread = getThread(threadId);
-    if (!activeThread) return;
-    const defaults = modelDefaultsFromThread(activeThread);
-    setWorkspace((current) => ({ ...current, modelDefaults: { ...current.modelDefaults, [modelId]: defaults } }));
+  const saveModelDefaults = useCallback(({ modelId, contextSize, loadOptions }: ChatModelLoadSettings, threadId?: string) => {
+    const thread = threadId ? getThread(threadId) : undefined;
+    const response = thread && resolveTextModel(statusRef.current, thread) === modelId ? thread : undefined;
+    setWorkspace((current) => ({
+      ...current,
+      modelDefaults: {
+        ...current.modelDefaults,
+        [modelId]: modelDefaultsFromThread({ ...(response ?? current.modelDefaults?.[modelId]), contextSize, loadOptions }),
+      },
+    }));
   }, [getThread]);
 
   const clearModelDefaults = useCallback((modelId: string) => {
@@ -1599,24 +1718,24 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     }
   }, [status.models]);
 
-  const openSplitPair = useCallback((primaryModelId: string | null, secondaryModelId: string | null) => {
+  const openSplitPair = useCallback((primarySettings: ChatModelLoadSettings | null, secondarySettings: ChatModelLoadSettings | null) => {
     if (!storageReady) return;
     setChatState((current) => {
       const { workspace, status } = current;
       const primaryId = workspace.activeId;
       let nextThreads = workspace.threads.map((thread) =>
-        thread.id === primaryId && primaryModelId
-          ? { ...thread, modelId: primaryModelId }
+        thread.id === primaryId && primarySettings
+          ? { ...thread, ...primarySettings, pendingModelDefaults: undefined }
           : thread,
       );
       let secondaryId = workspace.secondaryId;
       if (!secondaryId || secondaryId === primaryId || !nextThreads.some((t) => t.id === secondaryId)) {
-        const fresh = { ...createTextThread(), ...(secondaryModelId ? { modelId: secondaryModelId } : {}) };
+        const fresh = { ...createTextThread(), ...secondarySettings };
         nextThreads = [fresh, ...nextThreads];
         secondaryId = fresh.id;
-      } else if (secondaryModelId) {
+      } else if (secondarySettings) {
         nextThreads = nextThreads.map((thread) =>
-          thread.id === secondaryId ? { ...thread, modelId: secondaryModelId } : thread,
+          thread.id === secondaryId ? { ...thread, ...secondarySettings, pendingModelDefaults: undefined } : thread,
         );
       }
       const nextWorkspace = {
@@ -1702,15 +1821,33 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     });
   }, [storageReady]);
 
+  const submittingModelLoad = submitting && submission.current?.modelLoad ? submission.current : null;
+  const job = status.job;
+  const runningModelLoad = job.status === "running" && job.modelLoad ? job : null;
+  const load = submittingModelLoad ?? runningModelLoad;
+  const activeLoadJob = runningModelLoad?.id === load?.id ? runningModelLoad : null;
+  const stoppingModelLoad = !!load && (load.id === stoppingId || activeLoadJob?.phase === "Stopping generation…");
+  const activeLoadAttempt = load?.threadId ? modelLoadAttempts.get(load.threadId) : undefined;
+  const activeModelLoad = load?.threadId ? {
+    id: load.id,
+    threadId: load.threadId,
+    modelId: activeLoadJob?.modelId ?? (activeLoadAttempt?.id === load.id ? activeLoadAttempt.settings.modelId : null),
+    loadSlotId: activeLoadJob?.loadSlotId ?? (activeLoadAttempt?.id === load.id ? activeLoadAttempt.loadSlotId : undefined),
+    stopping: stoppingModelLoad,
+    phase: stoppingModelLoad ? "Cancelling model load…"
+      : activeLoadJob ? statusError ? "Reconnecting to the model load…" : activeLoadJob.phase || "Loading model…"
+        : "Starting model load…",
+  } : null;
+
   return {
     sidebarThreads,
     workspaceSnapshot: () => workspaceRef.current,
     threads: storageReady ? threads : [], activeThread, status, statusLoaded, modelAction, unloadingModel: modelAction === UNLOADING_MODEL, submitting, draftAttachments: attachmentStates, attachingDocument, attachmentReady, savingAttachment, statusError, actionError, dismissActionError, storageReady, storageError, retryStorage, busy, computeDevice,
-    submittingModelLoad: submitting && submission.current?.modelLoad ? submission.current : null,
+    submittingModelLoad, activeModelLoad, modelLoadAttempts, clearModelLoadAttempt,
     pendingReplyOutput: (thread: TextThread) => pendingTextReply(thread, liveJobRef.current),
     primaryThread, secondaryThread, activePane, splitPercent: workspace.splitPercent ?? 50, compareThread, openSplitPair, closePane, resizePanes, focusPane,
     folders: workspace.folders ?? EMPTY_CHAT_FOLDERS, organize,
-    modelDefaults: workspace.modelDefaults, saveModelDefaults, clearModelDefaults,
+    modelDefaults: workspace.modelDefaults, applyModelLoadSettings, saveModelDefaults, clearModelDefaults,
     chatPresets: workspace.presets, saveChatPreset, applyChatPreset, deleteChatPreset,
     attachDocuments, removeDocument, restoreVersion,
     replyPaused,

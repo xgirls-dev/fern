@@ -6,14 +6,34 @@ import { normalizeTextFailure, textFailureCode, type TextFailureDiagnostics } fr
 const DEFAULT_CONTEXT_SIZE = 8192;
 export const MIN_CHAT_CONTEXT = 1024;
 export const MAX_CHAT_CONTEXT = 2_147_483_647;
-export const KV_CACHE_TYPES = ["f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] as const;
+export const MAX_GPU_LAYERS = 999;
+const QUANTIZED_KV_CACHE_TYPES = ["q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"] as const;
+export const KV_CACHE_TYPES = ["f32", "f16", "bf16", "f8_e4m3", ...QUANTIZED_KV_CACHE_TYPES] as const;
 type CacheType = typeof KV_CACHE_TYPES[number];
 export interface GgufLoadOptions {
+  gpuLayers?: number | "auto";
   flashAttention?: "auto" | "on" | "off";
   promptBatch?: number;
   microBatch?: number;
   keyCacheType?: CacheType;
   valueCacheType?: CacheType;
+  offloadKvCache?: boolean;
+}
+
+export function kvValueNeedsFlashAttention(type?: CacheType) {
+  return QUANTIZED_KV_CACHE_TYPES.some((quantized) => quantized === type);
+}
+
+export function ggufLoadSettingsIssue(options?: GgufLoadOptions) {
+  if (options?.flashAttention === "off" && kvValueNeedsFlashAttention(options.valueCacheType)) {
+    return "Quantized KV values require Flash Attention. Choose Auto or On, or change KV value precision.";
+  }
+}
+
+export interface ChatModelLoadSettings {
+  modelId: string;
+  contextSize: number;
+  loadOptions?: GgufLoadOptions;
 }
 
 export type TextDevice = "AUTO" | "GPU" | "CPU";
@@ -215,10 +235,13 @@ export interface TextModel {
   architecture?: string | null;
   modelType?: string | null;
   format?: "gguf";
+  quantization?: string | null;
   supportsVision?: boolean;
   supportsReasoning?: boolean;
   supportsTools?: boolean;
   maxContextSize?: number | null;
+  blockCount?: number;
+  bytes?: number;
   ownership?: "managed" | "linked";
   installed: boolean;
   error?: string | null;
@@ -229,7 +252,10 @@ export interface TextModelResidency {
   backend: string;
   device: "CPU" | "GPU";
   gguf?: { contextSize: number; loadOptions: GgufLoadOptions };
+  modelPlacement?: { gpuLayers: number; totalLayers: number };
+  runtimeContext?: { allocatedTokens?: number; maxTokens?: number };
 }
+export type TextSlotResidency = TextModelResidency & { slotId: "slot-a" | "slot-b" };
 
 export interface TextJob {
   id: string | null;
@@ -244,6 +270,8 @@ export interface TextJob {
   toolEvents?: ChatToolCallEvent[];
   inspection?: boolean;
   modelLoad?: boolean;
+  loadSlotId?: "slot-b" | null;
+  restoredModelId?: string | null;
   startedAt: number | null;
   finishedAt: number | null;
   result: TextMessage["metrics"] | null;
@@ -252,6 +280,7 @@ export interface TextJob {
   failureDiagnostics?: TextFailureDiagnostics | null;
   unavailableDocumentIds?: string[] | null;
   residentModel?: TextModelResidency | null;
+  residentModels?: TextSlotResidency[] | null;
 }
 export interface TextModelInstall {
   id: string | null;
@@ -282,6 +311,7 @@ export interface TextRuntimeStatus {
   imageToolModels?: ChatImageModel[];
   modelInstall?: TextModelInstall;
   residentModel?: TextModelResidency | null;
+  residentModels?: TextSlotResidency[];
   runtimeAvailable: boolean;
   runtimeError: string | null;
   ggufAvailable?: boolean;
@@ -290,6 +320,7 @@ export interface TextRuntimeStatus {
   supportsJobEvents?: boolean;
   supportsPendingStop?: boolean;
   supportsModelLoad?: boolean;
+  supportsModelLoadSlot?: boolean;
   supportsModelUnload?: boolean;
   devices: TextDevice[];
   job: TextJob;
@@ -497,22 +528,26 @@ export function formatTextModelDownloadSize(bytes: number) {
 }
 
 export function textModelReadiness(
-  status: TextRuntimeAvailability & { residentModel?: TextRuntimeStatus["residentModel"]; runningModelId?: string | null },
+  status: TextRuntimeAvailability & Pick<TextRuntimeStatus, "residentModel" | "residentModels"> & { runningModelId?: string | null },
   model: TextModel,
 ) {
   if (!model.installed) return { label: "Files unavailable", usable: false, detail: model.error ?? "Add the model files again." };
   const issue = textRuntimeIssue(status, model);
   if (issue) return { label: "Runtime unavailable", usable: false, detail: issue };
-  if (status.runningModelId) {
-    return { label: status.runningModelId === model.id ? "In use" : "Ready to load", usable: true };
-  }
-  if (status.residentModel?.modelId === model.id) {
-    return { label: "Loaded", usable: true, resident: status.residentModel };
+  if (status.runningModelId === model.id) return { label: "In use", usable: true };
+  const resident = residentTextModel(status, model.id);
+  if (resident) {
+    return { label: "Loaded", usable: true, resident };
   }
   return { label: "Ready to load", usable: true };
 }
 
-export function chatTokenLimits(thread: TextThread, model?: TextModel) {
+export function residentTextModel(status: Pick<TextRuntimeStatus, "residentModel" | "residentModels">, modelId?: string) {
+  return status.residentModel?.modelId === modelId ? status.residentModel
+    : status.residentModels?.find((model) => model.modelId === modelId);
+}
+
+export function chatTokenLimits(thread: Pick<TextThread, "contextSize" | "maxNewTokens">, model?: TextModel) {
   const contextMaximum = Math.min(model?.maxContextSize || MAX_CHAT_CONTEXT, MAX_CHAT_CONTEXT);
   const contextSize = Math.min(thread.contextSize, contextMaximum);
   const outputMaximum = model?.format === "gguf" ? contextSize : 8192;
@@ -532,16 +567,38 @@ export function textSamplingOverrides(settings?: TextSamplingSettings): TextSamp
 
 export function ggufLoadOptions(options: GgufLoadOptions | undefined, contextSize: number): GgufLoadOptions {
   if (!options) return {};
-  const { flashAttention, promptBatch, microBatch, keyCacheType, valueCacheType } = options;
+  const { gpuLayers, flashAttention, promptBatch, microBatch, keyCacheType, valueCacheType, offloadKvCache } = options;
   const batch = hasNumber(promptBatch, 1, MAX_CHAT_CONTEXT, true) ? Math.min(promptBatch, contextSize) : undefined;
   return {
+    gpuLayers: gpuLayers === "auto" || hasNumber(gpuLayers, 0, MAX_GPU_LAYERS, true) ? gpuLayers : undefined,
     flashAttention: flashAttention === "on" || flashAttention === "off" || flashAttention === "auto" ? flashAttention : undefined,
     promptBatch: batch,
     microBatch: hasNumber(microBatch, 1, MAX_CHAT_CONTEXT, true)
       ? Math.min(microBatch, batch ?? Math.min(2048, contextSize)) : undefined,
     keyCacheType: keyCacheType && KV_CACHE_TYPES.includes(keyCacheType) ? keyCacheType : undefined,
     valueCacheType: valueCacheType && KV_CACHE_TYPES.includes(valueCacheType) ? valueCacheType : undefined,
+    offloadKvCache: offloadKvCache === false ? false : undefined,
   };
+}
+
+export function sameGgufLoadOptions(
+  left: GgufLoadOptions | undefined, right: GgufLoadOptions | undefined, contextSize: number,
+): boolean {
+  const effective = (options: GgufLoadOptions | undefined) => {
+    const profile = ggufLoadOptions(options, contextSize);
+    const promptBatch = profile.promptBatch ?? 2048;
+    // Match the pinned llama-server defaults used by the text worker.
+    return {
+      gpuLayers: profile.gpuLayers ?? "auto",
+      flashAttention: profile.flashAttention ?? "auto",
+      promptBatch,
+      microBatch: Math.min(promptBatch, profile.microBatch ?? 512),
+      keyCacheType: profile.keyCacheType ?? "f16",
+      valueCacheType: profile.valueCacheType ?? "f16",
+      offloadKvCache: profile.offloadKvCache ?? true,
+    };
+  };
+  return JSON.stringify(effective(left)) === JSON.stringify(effective(right));
 }
 
 export function resolveTextModel(status: TextRuntimeStatus, thread: Pick<TextThread, "modelId">): string | undefined {

@@ -1,17 +1,10 @@
-import { useId, type ReactNode, type Ref, type RefObject } from "react";
+import { useId, type ReactNode, type RefObject } from "react";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import type { useTextChat } from "../hooks/useTextChat";
 import { isComposingKey } from "../lib/keyboard";
-import { notify } from "../lib/notifications";
 import { MAX_IMAGE_PROMPT_SUFFIX, type ChatImageSettings } from "../lib/chatImageSettings";
 import { maxReferenceImages, supportsImageLoras } from "../lib/imageModels";
-import {
-  KV_CACHE_TYPES,
-  type GgufLoadOptions,
-  type TextModel,
-  type TextModelResidency,
-  type TextThread,
-} from "../lib/textThreads";
+import type { TextModel, TextThread } from "../lib/textThreads";
 import { ChatImageReferenceFields } from "./ChatImageReferenceFields";
 import { ChatPresets } from "./ChatPresets";
 import { ImageBatchField, ImageCanvasFields, ImageSamplingFields } from "./ImageGenerationFields";
@@ -24,16 +17,6 @@ import { Slider } from "./ui/Slider";
 import { TooltipIconButton } from "./ui/Tooltip";
 
 type TextStudio = ReturnType<typeof useTextChat>;
-
-function TokenField({ label, value, min, max, disabled, help, inputRef, onChange }: {
-  label: string; value: number; min: number; max: number; disabled: boolean; help?: string;
-  inputRef?: Ref<HTMLInputElement>;
-  onChange: (number: number) => void;
-}) {
-  return <NumberField label={label} value={value} min={min} max={max} integer disabled={disabled} help={help} inputRef={inputRef}
-    invalidHelp={`Use a whole number from ${min.toLocaleString()} to ${max.toLocaleString()}.`}
-    onChange={(next) => { if (next !== undefined) onChange(next); }} />;
-}
 
 const samplerNumberFields = [
   { key: "topK", label: "Top K", min: 0, max: 2_147_483_647, step: 1, placeholder: "Model default" },
@@ -76,35 +59,18 @@ export interface TextSettingsInspectorProps {
   fieldPrefix: string;
   panel: "settings" | "image";
   panelRef: RefObject<HTMLElement | null>;
-  modelSetting: RefObject<HTMLButtonElement | null>;
-  contextSetting: RefObject<HTMLInputElement | null>;
-  manageModels: RefObject<HTMLButtonElement | null>;
-  bindLoadModel: (button: HTMLButtonElement | null) => void;
-  bindUnloadModel: (button: HTMLButtonElement | null) => void;
   showPanel: (view: "settings" | "image") => void;
   closePanel: () => void;
   chatErrorNotice: ReactNode;
   busy: boolean;
-  loadingModel: boolean;
   activity: string;
   studio: TextStudio;
   activeThread: TextThread;
-  threadId: string;
   selectedModel: string;
   selected?: TextModel;
-  settingsModelOptions: Array<{ value: string; label: string; description?: string; disabled?: boolean }>;
-  showLoad: boolean;
-  canStop: boolean;
-  stopping: boolean;
-  reloadReason: string | null;
-  loadedModel?: TextModelResidency | null;
-  loadsOnNextReply?: boolean;
-  unloading: boolean;
   tokenLimits: { contextSize: number; contextMinimum: number; contextMaximum: number; maxNewTokens: number; outputMaximum: number };
-  loadOptions: GgufLoadOptions;
-  updateLoadOptions: (update: Partial<GgufLoadOptions>) => void;
   updateSampling: (update: Partial<NonNullable<TextThread["sampling"]>>) => void;
-  openModels: () => void;
+  openModelLoader: () => void;
   openImageSetup: () => void;
   onOpenCompute: () => void;
   onOpenPersonas: () => void;
@@ -117,15 +83,11 @@ export interface TextSettingsInspectorProps {
 }
 
 export function TextSettingsInspector({
-  inspectorId, fieldPrefix, panel, panelRef, modelSetting, contextSetting, manageModels,
-  bindLoadModel, bindUnloadModel, showPanel, closePanel, chatErrorNotice, busy, loadingModel,
-  activity, studio, activeThread, threadId, selectedModel, selected, settingsModelOptions,
-  showLoad, canStop, stopping, reloadReason, loadedModel, loadsOnNextReply, unloading,
-  tokenLimits, loadOptions, updateLoadOptions, updateSampling, openModels, openImageSetup,
+  inspectorId, fieldPrefix, panel, panelRef, showPanel, closePanel, chatErrorNotice, busy,
+  activity, studio, activeThread, selectedModel, selected, tokenLimits, updateSampling, openModelLoader, openImageSetup,
   onOpenCompute, onOpenPersonas, canUseImageSetup, imageModels, imageModel, imageSettings,
   imageErrors, updateImageSettings,
 }: TextSettingsInspectorProps) {
-  const { status } = studio;
   return (
     <aside
       id={inspectorId}
@@ -142,73 +104,15 @@ export function TextSettingsInspector({
     >
       <div className="inspector-heading">
         <SegmentedControl label="Chat inspector views" value={panel}
-          options={[{ value: "settings", label: "Model" }, { value: "image", label: "Image" }]} onChange={showPanel} />
+          options={[{ value: "settings", label: "Response" }, { value: "image", label: "Image" }]} onChange={showPanel} />
         <TooltipIconButton aria-label="Close chat settings" tooltip="Close chat settings" tooltipSide="bottom" onClick={closePanel}><X size={16} aria-hidden="true" /></TooltipIconButton>
       </div>
       {panel === "settings" && <div className="text-inspector-body">
         <p className="text-panel-description">System prompt, maximum output, and sampling apply to the next reply.</p>
         {chatErrorNotice}
-        {busy && !loadingModel && <p className="text-panel-description" role="status">{activity || studio.modelAction || "Settings are locked while a response is generating."}</p>}
+        {busy && <p className="text-panel-description" role="status">{activity || studio.modelAction || "Settings are locked while a response is generating."}</p>}
         <div className="text-settings-grid">
-          <label>Model<Select ref={modelSetting} aria-label="Settings model" value={selectedModel || null} placeholder="Choose a model" disabled={busy}
-            options={settingsModelOptions}
-            onChange={(id) => studio.selectModel(activeThread.id, id)} /></label>
-          <div className="text-model-setting-actions">
-            {showLoad && <Button ref={bindLoadModel} variant="secondary"
-              disabled={busy && !loadingModel} aria-disabled={loadingModel && (!canStop || stopping) || undefined}
-              onClick={() => {
-                if (loadingModel) {
-                  if (canStop && !stopping) studio.stop(threadId);
-                } else if (!busy) void studio.loadModel(threadId);
-              }}>
-              {loadingModel ? stopping ? "Cancelling…" : "Cancel load" : reloadReason ? "Reload model" : "Load model"}
-            </Button>}
-            <Button ref={manageModels} variant="ghost" onClick={openModels}>Manage models</Button>
-            {status.supportsModelUnload && loadedModel && <Button ref={bindUnloadModel} variant="ghost" disabled={busy && !unloading}
-              aria-disabled={unloading || undefined} onClick={() => { if (!busy) void studio.unloadModel(loadedModel.modelId, threadId); }}>
-              {unloading ? "Unloading…" : "Unload model"}
-            </Button>}
-          </div>
-          {(loadingModel || selected?.format === "gguf" || loadsOnNextReply || (status.supportsModelLoad && loadedModel)) && <p role="status" className="text-setting-help text-model-load-note">
-            {loadingModel ? activity : reloadReason
-              ? <><strong>Reloads on the next reply.</strong> {reloadReason}</>
-              : status.supportsModelLoad && loadedModel ? "Model loaded."
-                : loadsOnNextReply ? status.supportsModelLoad
-                  ? selected?.supportsVision ? "The vision projector loads with the first image." : "Sending a message also loads the model."
-                  : "The model loads on the next reply."
-                : "Changing context length or advanced loading options reloads a loaded model on the next reply."}
-          </p>}
-          {selected?.format === "gguf" && <TokenField key={`context-${activeThread.id}-${selected.id}`}
-            inputRef={contextSetting}
-            label="Context length (tokens)" value={tokenLimits.contextSize} min={tokenLimits.contextMinimum}
-            max={tokenLimits.contextMaximum} disabled={busy}
-            help={(selected.maxContextSize ? `Model limit ${tokenLimits.contextMaximum.toLocaleString()} tokens. ` : "") +
-              "Larger contexts use more memory."}
-            onChange={(contextSize) => studio.updateThread(activeThread.id, { contextSize })}
-          />}
-          {selected?.format === "gguf" && <Disclosure className="chat-advanced-settings" appearance="section" label="Advanced model loading">
-            <div className="text-settings-grid">
-              <label>Flash Attention
-                <Select<NonNullable<GgufLoadOptions["flashAttention"]>> aria-label="Flash Attention" value={loadOptions.flashAttention ?? "auto"} disabled={busy}
-                  options={[{ value: "auto", label: "Auto" }, { value: "on", label: "On" }, { value: "off", label: "Off" }]}
-                  onChange={(flashAttention) => updateLoadOptions({ flashAttention })} />
-              </label>
-              <SamplingNumberField key={`prompt-batch-${activeThread.id}`}
-                field={{ label: "Prompt batch size", min: 1, max: tokenLimits.contextSize, step: 1, placeholder: "Runtime default" }}
-                value={loadOptions.promptBatch} disabled={busy} onChange={(promptBatch) => updateLoadOptions({ promptBatch })} />
-              <SamplingNumberField key={`micro-batch-${activeThread.id}`}
-                field={{ label: "Microbatch size", min: 1, max: loadOptions.promptBatch ?? Math.min(2048, tokenLimits.contextSize), step: 1, placeholder: "Runtime default" }}
-                value={loadOptions.microBatch} disabled={busy} onChange={(microBatch) => updateLoadOptions({ microBatch })} />
-              {([{ key: "keyCacheType", label: "KV key precision" }, { key: "valueCacheType", label: "KV value precision" }] as const)
-                .map(({ key, label }) => <label key={key}>{label}
-                  <Select aria-label={label} value={loadOptions[key] ?? ""} disabled={busy}
-                    options={[{ value: "", label: "Runtime default" }, ...KV_CACHE_TYPES.map((type) => ({ value: type, label: type }))]}
-                    onChange={(value) => updateLoadOptions({ [key]: value || undefined })} />
-                </label>)}
-              <Button variant="ghost" className="text-compute-link" disabled={busy}
-                onClick={() => studio.updateThread(activeThread.id, { loadOptions: undefined })}>Reset model loading</Button>
-            </div>
-          </Disclosure>}
+          <Button variant="ghost" className="text-compute-link" onClick={openModelLoader}>Configure chat model</Button>
           <div className="field">
             <div className="text-system-prompt-header">
               <label htmlFor={fieldPrefix + "system-prompt"}>System prompt</label>
@@ -270,14 +174,7 @@ export function TextSettingsInspector({
               ) : null}
             </div>
           </Disclosure>
-          {selected && <div className="chat-model-defaults">
-            <Button variant="secondary" disabled={busy} onClick={() => {
-              studio.saveModelDefaults(activeThread.id, selected.id);
-              notify(`Saved defaults for ${selected.name}.`);
-            }}>Save model defaults</Button>
-            {studio.modelDefaults?.[selected.id] && <Button variant="ghost" className="text-compute-link" disabled={busy}
-              onClick={() => studio.clearModelDefaults(selected.id)}>Clear defaults</Button>}
-          </div>}
+
         </div>
       </div>}
       {panel === "image" && <div className="text-inspector-body">

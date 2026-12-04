@@ -6,6 +6,7 @@ import type { useQwen3Tts } from "../hooks/useQwen3Tts";
 import { ModelLibrary, type InstalledModel } from "./ModelLibrary";
 import { MemoryDeckView } from "./MemoryDeckView";
 import { TextModelLibrary } from "./TextModelLibrary";
+import type { ChatModelLoadSettings } from "../lib/textThreads";
 import { HubModelDiscovery } from "./HubModelDiscovery";
 import { SpeechModelRequirements } from "./SpeechModelRequirements";
 import type { ModelDeckSnapshot } from "../lib/api";
@@ -13,7 +14,7 @@ import type { ModelSetup, SetupSelection } from "../lib/modelSetup";
 import { formatTextModelDownloadSize, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
 export type ModelCategory = "deck" | "text" | "image" | "video" | "audio" | "discover";
-export function ModelsView({ active = true, category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable, onDeckChanged, onOpenSplitChat }: {
+export function ModelsView({ active = true, category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable, onDeckChanged, onOpenSplitChat, onEditLoadDefaults }: {
   active?: boolean;
   category: ModelCategory;
   onCategoryChange: (category: ModelCategory) => void;
@@ -22,7 +23,8 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
   onReturnToDraft: (selection?: SetupSelection) => void;
   imageGpuAvailable?: boolean;
   onDeckChanged?: (snapshot: ModelDeckSnapshot) => void;
-  onOpenSplitChat?: (slotAModelId: string | null, slotBModelId: string | null) => void;
+  onOpenSplitChat?: (primary: ChatModelLoadSettings | null, secondary: ChatModelLoadSettings | null) => void;
+  onEditLoadDefaults: (modelId: string, returnFocus: HTMLElement) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const audioRequirementsPrefix = useId();
@@ -145,13 +147,15 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
         <MemoryDeckView
           embedded
           active={active && tab === "deck"}
+          text={text}
           onOpenModels={() => onCategoryChange("text")}
           onDeckChanged={onDeckChanged}
           onOpenSplitChat={onOpenSplitChat}
         />
       ) : null}
       <div hidden={tab !== "image" && tab !== "video"}><ModelLibrary active={active && (tab === "image" || tab === "video")} category={tab === "video" ? "video" : "image"} recommendedId={setup && needsImage ? recommendedImage?.id : undefined} onCatalogChange={setImageCatalog} /></div>
-      <div hidden={tab !== "text"}>{tab === "text" || visitedTextTab ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined} onOpenDiscover={() => onCategoryChange("discover")} /> : null}</div>
+      <div hidden={tab !== "text"}>{tab === "text" || visitedTextTab ? <TextModelLibrary studio={text} recommendedId={setup ? recommendedText?.id : undefined}
+        onOpenDiscover={() => onCategoryChange("discover")} onEditLoadDefaults={onEditLoadDefaults} /> : null}</div>
       <div hidden={tab !== "discover"}>
         {tab === "discover" || visitedDiscoverTab ? (
           <HubModelDiscovery

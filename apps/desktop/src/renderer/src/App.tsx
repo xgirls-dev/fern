@@ -17,6 +17,7 @@ import { ActivityTerminal } from "./components/ActivityTerminal";
 import { ImageGenerationStatus } from "./components/ImageGenerationStatus";
 import { useGenerationActivity } from "./hooks/useGenerationActivity";
 import { CommandPalette } from "./components/CommandPalette";
+import { ChatModelLoader, type ChatModelLoaderOptions } from "./components/ChatModelLoader";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ShortcutSheet } from "./components/ShortcutSheet";
 import { GenerationControls } from "./components/GenerationControls";
@@ -39,9 +40,10 @@ import { useExternalDownloads } from "./lib/downloadActivity";
 import { notify } from "./lib/notifications";
 import { validateReference } from "./lib/reference";
 import { loadModelSetup, saveModelSetup, type SetupSelection, type SetupTask } from "./lib/modelSetup";
-import { hasTextThreadWork, isTextModelInstalling, metalChatDeviceLabel, textRuntimeIssue } from "./lib/textThreads";
+import { hasTextThreadWork, isTextModelInstalling, metalChatDeviceLabel, residentTextModel, resolveTextModel, textRuntimeIssue,
+  type ChatModelLoadSettings } from "./lib/textThreads";
 import { hasAudioThreadWork } from "./lib/ttsThreads";
-import { loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from "./lib/workspaceNavigation";
+import { chatModelShortcut, loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from "./lib/workspaceNavigation";
 import { fixedImagePreset, isKleinLoraModel, kleinLoraLabel, maxReferenceImages } from "./lib/imageModels";
 import { chatFolderPath } from "./lib/chatFolders";
 
@@ -83,6 +85,7 @@ export function App() {
   );
   const speechActivity = useGenerationActivity("speech", tts.status, studio.resetRevision);
   const text = useTextChat(studio.ready, compute.device, imageGpuAvailable);
+  const [modelLoader, setModelLoader] = useState<ChatModelLoaderOptions & { threadId: string }>();
   const [threadSearchSession] = useState(createThreadSearchSession);
   useEffect(() => threadSearchSession.clear, [threadSearchSession]);
   const [threadSearch, setThreadSearch] = useState<{ query: string; scope?: ThreadBrowserScope } | null>(null);
@@ -117,6 +120,7 @@ export function App() {
   };
   const lightboxOpen = Boolean(lightboxImage);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const commandPaletteOrigin = useRef<HTMLElement | null>(null);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
   const [developerServerPort, setDeveloperServerPort] = useState<number | null>(null);
   const [deckLoadedCount, setDeckLoadedCount] = useState<number>(0);
@@ -241,8 +245,8 @@ export function App() {
   const handleDeckChanged = useCallback((snap: { budget: { loadedCount: number } }) => {
     setDeckLoadedCount(snap.budget.loadedCount);
   }, []);
-  const handleOpenSplitChat = useCallback((slotAId: string | null, slotBId: string | null) => {
-    textRef.current.openSplitPair(slotAId, slotBId);
+  const handleOpenSplitChat = useCallback((primary: ChatModelLoadSettings | null, secondary: ChatModelLoadSettings | null) => {
+    textRef.current.openSplitPair(primary, secondary);
     setActiveSection("text");
   }, []);
   const handleServerStatusChange = useCallback((srv: { running: boolean; port: number }) => {
@@ -295,6 +299,8 @@ export function App() {
       sidebarToggleRef.current?.focus();
       closeSidebarOverlay("current");
     }
+    const origin = document.activeElement;
+    commandPaletteOrigin.current = origin instanceof HTMLElement && origin !== document.body ? origin : null;
     setCommandPaletteOpen(true);
   }, [sidebarOverlayOpen, sidebarToggleRef, closeSidebarOverlay]);
   const theme = studio.settings.theme;
@@ -362,6 +368,19 @@ export function App() {
   };
   const openModels = useCallback(() => setActiveSection("models"), []);
   const openDeck = useCallback(() => { setModelCategory("deck"); setActiveSection("models"); }, []);
+  const openChatModelLoader = useCallback((threadId = text.activeThread.id, options?: ChatModelLoaderOptions) => {
+    setModelLoader({ threadId, ...options });
+    void text.refreshModels();
+  }, [text.activeThread.id, text.refreshModels]);
+  const loadThreadId = text.activeModelLoad?.threadId;
+  const loadModelId = text.activeModelLoad?.modelId;
+  const currentLoadAttempt = text.modelLoadAttempts.get(text.activeThread.id);
+  const failedLoadModelId = currentLoadAttempt?.failure ? currentLoadAttempt.settings.modelId : undefined;
+  const openTitleModelLoader = useCallback((returnFocus?: HTMLElement | null) => {
+    const loadingThread = loadThreadId && text.threads.some(({ id }) => id === loadThreadId) ? loadThreadId : undefined;
+    const modelId = loadingThread ? loadModelId ?? undefined : failedLoadModelId;
+    openChatModelLoader(loadingThread, { anchored: true, modelId, returnFocus });
+  }, [failedLoadModelId, loadModelId, loadThreadId, openChatModelLoader, text.threads]);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
   const openComputePreferences = () => {
@@ -470,10 +489,10 @@ export function App() {
     } else {
       const thread = text.threads.find((item) => item.id === threadId);
       if (thread && !thread.archived) {
-        if (selection?.textModelId) text.updateThread(threadId, {
-          modelId: selection.textModelId,
-          ...(selection.imageModelId ? { imageModel: selection.imageModelId } : {}),
-        });
+        if (selection?.textModelId) {
+          text.selectModel(threadId, selection.textModelId);
+          if (selection.imageModelId) text.updateThread(threadId, { imageModel: selection.imageModelId });
+        }
         text.selectThread(threadId);
       }
       resumeChat();
@@ -654,10 +673,15 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
-        !(event.metaKey || event.ctrlKey) ||
+        event.defaultPrevented || !(event.metaKey || event.ctrlKey) ||
         document.querySelector('[aria-modal="true"]')
       )
         return;
+      if (!event.repeat && matchesShortcut(event, chatModelShortcut)) {
+        event.preventDefault();
+        openTitleModelLoader();
+        return;
+      }
       const actions = {
         commands: openCommands,
         image: activeSection === "text" ? newTextThread : activeSection === "tts" ? newAudioThread : activeSection === "video" ? newVideoThread : newThread,
@@ -675,7 +699,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSection, newThread, newAudioThread, newTextThread, newVideoThread, openLibrary, openCommands, toggleSidebar, onSidebarNavigate]);
+  }, [activeSection, newThread, newAudioThread, newTextThread, newVideoThread, openLibrary, openCommands, openTitleModelLoader, toggleSidebar, onSidebarNavigate]);
 
   // Codex / Linear keyboard ergonomics: Ctrl+/ shortcut sheet, G-chords, Ctrl+Shift+C copy latest reply, J/K turn jump.
   const chordAtRef = useRef(0);
@@ -834,28 +858,34 @@ export function App() {
   const residentEntry = residentModel
     ? text.status.models.find((item) => item.id === residentModel.modelId)
     : undefined;
-  const residentBackend = residentModel
-    ? residentModel.device === "CPU"
+  const currentChatModel = resolveTextModel(text.status, text.activeThread);
+  const chatResidency = text.statusError ? undefined : residentTextModel(text.status, currentChatModel);
+  const residentBackend = chatResidency
+    ? chatResidency.device === "CPU"
       ? "CPU"
-      : residentModel.backend === "metal"
+      : chatResidency.backend === "metal"
         ? metalChatDeviceLabel(window.studio.architecture)
-        : residentModel.backend === "vulkan"
-          ? "Intel Vulkan"
-          : residentModel.backend === "openvino"
+        : chatResidency.backend === "vulkan"
+          ? "Vulkan"
+          : chatResidency.backend === "openvino"
             ? "OpenVINO"
             : "GPU"
     : undefined;
-  const textIsBusy = !!text.submittingModelLoad || text.status.job.status === "running";
-  const runtimePill = useMemo(() => {
-    if (!residentEntry || !residentModel) return undefined;
-    const totalLoaded = Math.max(deckLoadedCount, 1);
-    return {
-      label: totalLoaded > 1 ? `${residentEntry.name} +${totalLoaded - 1}` : residentEntry.name,
-      detail: totalLoaded > 1 ? `${totalLoaded}/2 slots` : residentBackend,
-      state: textIsBusy ? ("busy" as const) : ("ready" as const),
-      onClick: openDeck,
-    };
-  }, [deckLoadedCount, openDeck, residentBackend, residentEntry, residentModel, textIsBusy]);
+  const modelLoaderThread = modelLoader && text.threads.find((thread) => thread.id === modelLoader.threadId);
+  const loadingChatModel = text.activeModelLoad;
+  const modelIsResident = !!chatResidency;
+  const titleModelId = loadingChatModel ? loadModelId : failedLoadModelId ?? currentChatModel;
+  const runtimePill = {
+    label: text.status.models.find((model) => model.id === titleModelId)?.name
+      ?? (loadingChatModel ? "Loading model" : "Choose a chat model"),
+    detail: loadingChatModel ? loadingChatModel.stopping ? "Cancelling" : text.statusError ? "Reconnecting" : "Loading"
+      : failedLoadModelId ? "Load failed" : modelIsResident ? deckLoadedCount > 1 ? `${deckLoadedCount}/2 slots` : residentBackend
+        : currentChatModel ? "Unloaded" : undefined,
+    phase: loadingChatModel?.phase,
+    state: loadingChatModel ? "busy" as const : modelIsResident && !failedLoadModelId ? "ready" as const : "idle" as const,
+    open: !!modelLoaderThread,
+    onClick: openTitleModelLoader,
+  };
   const toggleComputeDevice = useCallback(() => {
     compute.updatePreference({ device: compute.device === "GPU" ? "CPU" : "GPU" });
   }, [compute]);
@@ -1017,6 +1047,7 @@ export function App() {
                     imageGpuAvailable={imageGpuAvailable}
                     onDeckChanged={handleDeckChanged}
                     onOpenSplitChat={handleOpenSplitChat}
+                    onEditLoadDefaults={(modelId, returnFocus) => openChatModelLoader(text.activeThread.id, { modelId, editDefaults: true, returnFocus })}
                   />
                 </Suspense>
               </ErrorBoundary>
@@ -1112,6 +1143,7 @@ export function App() {
                     sidebarCollapsed={sidebarIsCollapsed}
                     onOpenThreadSearch={openChatThreadSearch}
                     onSetupModels={openModelSetup}
+                    onOpenModelLoader={openChatModelLoader}
                     focusRequested={chatFocusRequested}
                     onFocusRequestHandled={clearChatFocusRequest}
                     findRequest={chatFindRequest}
@@ -1515,8 +1547,8 @@ export function App() {
         onOpenThreadSearch={searchThreadsByQuery}
         running={studio.running}
         audioRunning={tts.status.status === "running" || tts.status.status === "setting_up" || tts.status.status === "stopping"}
-        textRunning={!!text.submittingModelLoad || text.status.job.status === "running" || text.threads.some((thread) => !!thread.pendingJobId)}
-        textModelLoading={!!text.submittingModelLoad || (text.status.job.status === "running" && text.status.job.modelLoad === true)}
+        textRunning={!!loadingChatModel || text.status.job.status === "running" || text.threads.some((thread) => !!thread.pendingJobId)}
+        textModelLoading={!!loadingChatModel}
         sidebarCollapsed={sidebarIsCollapsed}
         onClose={() => setCommandPaletteOpen(false)}
         onNewRender={newThread}
@@ -1530,6 +1562,7 @@ export function App() {
         onExportChat={activeSection === "text" && text.activeThread.messages.length
           ? (destination) => void text.exportTranscript(text.activeThread.id, destination) : undefined}
         onOpenLibrary={openLibrary}
+        onOpenChatModels={() => openTitleModelLoader(commandPaletteOrigin.current)}
         onOpenDeck={openDeck}
         onOpenDeveloper={openDeveloper}
         onOpenData={openStorage}
@@ -1538,7 +1571,7 @@ export function App() {
         onToggleSidebar={toggleSidebar}
         onStop={() => void studio.stopGeneration()}
         onStopAudio={() => void tts.stopJob()}
-        onStopText={() => void text.stop(text.submittingModelLoad?.threadId ?? text.status.job.threadId ?? text.activeThread.id)}
+        onStopText={() => void text.stop(loadThreadId ?? text.status.job.threadId ?? text.activeThread.id)}
         residentModelName={residentEntry?.name}
         onUnloadTextModel={text.status.supportsModelUnload && residentModel ? () => void text.unloadModel(residentModel.modelId) : undefined}
         computeDevice={compute.device}
@@ -1547,6 +1580,17 @@ export function App() {
         onToggleFont={() => uiFont.updateFont(uiFont.font === "geist" ? "inter" : "geist")}
         onOpenShortcuts={() => setShortcutSheetOpen(true)}
       />}
+      {modelLoader && modelLoaderThread && <ChatModelLoader key={`${modelLoader.threadId}:${modelLoader.editDefaults ? "defaults" : "chat"}:${modelLoader.modelId ?? ""}`} studio={text} thread={modelLoaderThread}
+        initialModelId={modelLoader.modelId ?? (modelLoader.focusContext ? resolveTextModel(text.status, modelLoaderThread) : undefined)}
+        focusContext={modelLoader.focusContext} returnFocus={modelLoader.returnFocus} editDefaults={modelLoader.editDefaults}
+        anchored={modelLoader.anchored}
+        busyElsewhere={studio.running || studio.submitting || audioBusy || video.running}
+        onClose={() => setModelLoader(undefined)}
+        onBrowse={() => {
+          setModelLoader(undefined);
+          openModelSetup(modelLoaderThread.draftImage || modelLoaderThread.draftContextImage ? "chat-vision" : "chat", modelLoaderThread.id);
+        }}
+        onOpenDeck={() => { setModelLoader(undefined); openDeck(); }} />}
       <ShortcutSheet open={shortcutSheetOpen} onClose={() => setShortcutSheetOpen(false)} />
     </div>
   );

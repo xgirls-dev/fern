@@ -173,7 +173,10 @@ export async function chatApi(page, base, route, body) {
 
 export async function measureCachedConversation(page, readJob, { modelId, backend, device, supportsReasoning, onTurn }) {
   await page.getByRole("button", { name: "Chat settings", exact: true }).click();
-  await page.getByRole("spinbutton", { name: /^Context length/ }).fill("1536");
+  await page.getByRole("button", { name: "Configure chat model", exact: true }).click();
+  const loader = page.getByRole("dialog", { name: "Chat model loader", exact: true });
+  await loader.getByRole("spinbutton", { name: "Context length (tokens)" }).fill("1536");
+  await loader.getByRole("button", { name: /^Use (in chat|on next reply)$/ }).click();
   await page.getByRole("spinbutton", { name: /^Maximum output/ }).fill("24");
   await page.getByLabel("Temperature value", { exact: true }).fill("0");
   await page.getByRole("button", { name: "Close chat settings", exact: true }).click();
@@ -326,24 +329,30 @@ export async function measureUnloadAndReload(page, readStatus, modelId, { prompt
   const button = (name) => page.getByRole("button", { name, exact: true });
   const composer = page.getByRole("textbox", { name: "Message", exact: true });
   const send = button("Send message");
-  const unload = button("Unload model");
   const before = await readStatus();
   assert.equal(before.residentModel?.modelId, modelId);
 
   await composer.fill(prompt);
-  await button("Chat settings").click();
-  const unloaded = page.waitForResponse((response) => response.request().method() === "POST" &&
-    new URL(response.url()).pathname === "/api/text/models/unload");
-  await unload.click();
-  const receipt = await unloaded;
+  const modelPicker = page.getByRole("button", { name: /^Chat models: / });
+  const usePicker = await modelPicker.isVisible();
+  await (usePicker ? modelPicker : button("Chat settings")).click();
+  const unload = usePicker
+    ? page.getByRole("dialog", { name: "Chat model loader", exact: true }).getByRole("button", { name: /^Unload / })
+    : button("Unload model");
+  await expect(unload).toBeVisible();
+  const [receipt] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/text/models/unload"),
+    unload.click(),
+  ]);
   assert(receipt.ok(), `Model unload returned HTTP ${receipt.status()}.`);
   assert.equal((await receipt.json()).residentModel, null);
   const unloadRequestMs = receipt.request().timing().responseEnd;
   assert(Number.isFinite(unloadRequestMs) && unloadRequestMs >= 0);
   await expect(unload).toHaveCount(0);
-  await expect(composer).toHaveValue(prompt);
   assert.equal((await readStatus()).residentModel, null);
-  await button("Close chat settings").click();
+  await button(usePicker ? "Close chat model loader" : "Close chat settings").click();
+  await expect(composer).toHaveValue(prompt);
 
   const timing = await observeChatReply(send);
   const request = page.waitForRequest((entry) => entry.method() === "POST" &&

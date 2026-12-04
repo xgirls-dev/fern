@@ -1,4 +1,5 @@
 import { chooseSelectOption } from "./select-option.mjs";
+import { chatModelLoader, useChatModelOnNextReply } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
@@ -11,7 +12,8 @@ const { page, state, errors, close } = await fixture({
       minimumDimension: 512, maximumDimension: 1536, dimensionMultiple: 8 }],
     runtimeAvailable: true, ggufAvailable: true, job: { id: null, status: "idle" } },
 });
-const context = page.getByRole("spinbutton", { name: /^Context length/ });
+const loader = chatModelLoader(page);
+const context = loader.getByRole("spinbutton", { name: /^Context length/ });
 const output = page.getByRole("spinbutton", { name: /^Maximum output/ });
 const button = (name) => page.getByRole("button", { name, exact: true });
 
@@ -19,11 +21,18 @@ try {
   await page.locator(".sidebar-new-button").click();
   await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
   await button("Chat settings").click();
+  await button("Configure chat model").click();
   assert.equal(await context.inputValue(), "8192");
   assert.equal(await context.getAttribute("max"), "65536");
   await context.fill("65537");
   assert.equal(await context.getAttribute("aria-invalid"), "true");
   await context.fill("24789");
+  await page.getByText("Advanced model loading", { exact: true }).click();
+  await chooseSelectOption(page.getByLabel("Flash Attention", { exact: true }), "On");
+  await page.getByLabel("Prompt batch size", { exact: true }).fill("1024");
+  await page.getByLabel("Microbatch size", { exact: true }).fill("256");
+  await chooseSelectOption(page.getByLabel("KV key precision", { exact: true }), "q8_0");
+  await useChatModelOnNextReply(page);
   assert.equal(await output.getAttribute("max"), "24789");
   await output.fill("15100");
   const temperature = page.getByRole("slider", { name: "Temperature", exact: true });
@@ -34,11 +43,6 @@ try {
   await expect(page.getByLabel("Temperature value", { exact: true })).toHaveValue("0.01");
   await page.getByLabel("Temperature value", { exact: true }).fill("0.137");
   await page.getByLabel("Top P value", { exact: true }).fill("0.035");
-  await page.getByText("Advanced model loading", { exact: true }).click();
-  await chooseSelectOption(page.getByLabel("Flash Attention", { exact: true }), "On");
-  await page.getByLabel("Prompt batch size", { exact: true }).fill("1024");
-  await page.getByLabel("Microbatch size", { exact: true }).fill("256");
-  await chooseSelectOption(page.getByLabel("KV key precision", { exact: true }), "q8_0");
   await page.getByText("Advanced sampling", { exact: true }).click();
   await page.getByLabel("Top K", { exact: true }).fill("32");
   await page.getByLabel("Min P", { exact: true }).fill("0.07");
@@ -58,7 +62,9 @@ try {
   await page.getByText("Chat presets", { exact: true }).click();
   await page.getByLabel("New preset name", { exact: true }).fill("Concise answers");
   await button("Save as preset").click();
-  await button("Save model defaults").click();
+  await button("Configure chat model").click();
+  await button("Save as default").click();
+  await button("Close chat model loader").click();
   await button("Image").click();
   await chooseSelectOption(page.getByRole("combobox", { name: "Resolution", exact: true }), "1024 × 768 · Landscape 4:3");
   assert.equal(await page.getByLabel("Width", { exact: true }).inputValue(), "1024");
@@ -117,12 +123,16 @@ try {
 
   await page.reload();
   await button("Chat settings").click();
+  await button("Configure chat model").click();
   assert.equal(await context.inputValue(), "24789");
+  await button("Close chat model loader").click();
   assert.equal(await output.inputValue(), "15100");
   assert.equal(await page.getByLabel("Temperature value", { exact: true }).inputValue(), "0.137");
   assert.equal(await page.getByLabel("Top P value", { exact: true }).inputValue(), "0.035");
+  await button("Configure chat model").click();
   await page.getByText("Advanced model loading", { exact: true }).click();
   assert.equal(await page.getByLabel("KV key precision", { exact: true }).innerText(), "q8_0");
+  await button("Close chat model loader").click();
   await page.getByText("Advanced sampling", { exact: true }).click();
   assert.equal(await page.getByLabel("Top K", { exact: true }).inputValue(), "32");
   await button("Image").click();
@@ -137,24 +147,25 @@ try {
   await page.locator(".sidebar-new-button").click();
   await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
   await expect(previousReply).toHaveCount(0);
-  if (!(await context.isVisible())) {
-    const inspector = page.getByRole("complementary", { name: "Chat settings panel" });
-    if (await inspector.isVisible()) await button("Model").click();
-    else await button("Chat settings").click();
-  }
-  assert.equal(await context.inputValue(), "24789");
+  const inspector = page.getByRole("complementary", { name: "Chat settings panel" });
+  if (await inspector.isVisible()) await button("Response").click();
+  else await button("Chat settings").click();
   assert.equal(await output.inputValue(), "15100");
   const systemPrompt = page.getByLabel("System prompt", { exact: true });
   assert.equal(await systemPrompt.inputValue(), "");
+  await button("Configure chat model").click();
+  assert.equal(await context.inputValue(), "24789");
   await context.fill("28000");
+  await useChatModelOnNextReply(page);
   await output.fill("1000");
   const presets = page.getByText("Chat presets", { exact: true });
   if (!(await page.getByLabel("Saved preset").isVisible())) await presets.click();
   await chooseSelectOption(page.getByLabel("Saved preset"), "Concise answers");
   await button("Apply preset").click();
   await expect(systemPrompt).toHaveValue("Keep the answer concise.");
-  await expect(context).toHaveValue("28000");
   await expect(output).toHaveValue("15100");
+  await button("Configure chat model").click();
+  await expect(context).toHaveValue("28000");
   assert.deepEqual(errors, []);
   console.log("Chat accepts, submits, and persists custom GGUF context and output lengths.");
 } finally {

@@ -9,8 +9,10 @@ import type { BackendFailure } from "../../../preload/types";
 import { getApiBaseUrl, resolveAssetUrl } from "../lib/api";
 import { notify } from "../lib/notifications";
 import { readReference } from "../lib/reference";
-import { dimensionsForAspect, VIDEO_ASPECT_RATIOS, type useVideo } from "../hooks/useVideo";
+import { alignVideoDimension, dimensionsForAspect, MAX_VIDEO_STEPS, MIN_VIDEO_STEPS, VIDEO_ASPECT_RATIOS, type useVideo } from "../hooks/useVideo";
 import { isComposingKey } from "../lib/keyboard";
+import { ClipThumbnail, ClipVideo } from "./ClipVideo";
+import { GenerationTimer } from "./GenerationTimer";
 import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, Select } from "./ui/controls";
 import {
   ComposerClearButton,
@@ -107,7 +109,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
     ? [job.output, ...(clips ?? [])] : clips ?? [];
   const clip = allClips.find((item) => item.id === selected) ?? allClips[0];
   const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
-    && !pending && !video.loadingReference;
+    && !pending && !video.loadingReference && video.stepsValid;
+  const stepSummary = video.stepsValid && video.steps !== undefined ? ` · ${video.steps} steps` : "";
   const serviceStatus = backendConnecting ? "Connecting to the local service…" : recovering ? "Checking for your last clip…" : null;
   useEffect(() => heading.current?.focus(), []);
 
@@ -179,8 +182,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             <h3>Create a clip</h3>
             <span className="ui-mono-badge">
               {video.resolvedDims
-                ? `${video.resolvedDims.width} × ${video.resolvedDims.height}${video.steps ? ` · ${video.steps} steps` : ""} · ${format?.fps ?? 16} fps`
-                : `Match image${video.steps ? ` · ${video.steps} steps` : ""} · ${format?.fps ?? 16} fps`}
+                ? `${video.resolvedDims.width} × ${video.resolvedDims.height}${stepSummary} · ${format?.fps ?? 16} fps`
+                : `Match image${stepSummary} · ${format?.fps ?? 16} fps`}
             </span>
           </div>
           <fieldset disabled={running || pending || loadingImage}>
@@ -286,23 +289,31 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                 )}
               </div>
               <div className="video-field">
+                <label htmlFor="video-steps">Steps</label>
+                <Input id="video-steps" type="number" inputMode="numeric" min={MIN_VIDEO_STEPS} max={MAX_VIDEO_STEPS}
+                  step={1} disabled={!format} value={video.stepInput} placeholder={video.suggestedSteps?.toString()}
+                  aria-invalid={!video.stepsValid} aria-describedby={video.stepsValid ? undefined : "video-steps-error"}
+                  onChange={(event) => video.setStepOverride(event.target.value)}
+                  onBlur={() => { if (!video.stepInput) video.setStepOverride(undefined); }} />
+                {!video.stepsValid && <small id="video-steps-error" className="field-error">
+                  Enter a whole number from {MIN_VIDEO_STEPS} to {MAX_VIDEO_STEPS}.
+                </small>}
+              </div>
+            </div>
+            <div className="video-format-row">
+              {video.qualityPresets.length > 0 && <div className="video-field">
+                <label htmlFor="video-quality">{video.hasResolutionPresets ? "Resolution preset" : "Step preset"}</label>
+                <Select id="video-quality" value={video.qualityPreset}
+                  disabled={running || pending || loadingImage}
+                  options={video.qualityPresets.map(({ id, label }) => ({ value: id, label }))}
+                  onChange={video.setQualityPreset} />
+              </div>}
+              <div className="video-field">
                 <label htmlFor="video-seed">Seed</label>
                 <Input id="video-seed" value={video.seed} onChange={(event) => video.setSeed(event.target.value)}
                   type="number" inputMode="numeric" min={0} max={2147483647} step={1} required />
               </div>
             </div>
-            {format?.qualityPresets && format.qualityPresets.length > 0 ? (
-              <div className="video-field">
-                <label htmlFor="video-quality">Speed &amp; quality</label>
-                <Select
-                  id="video-quality"
-                  value={video.qualityPreset}
-                  disabled={running || pending || loadingImage}
-                  options={format.qualityPresets.map((preset) => ({ value: preset.id, label: preset.label }))}
-                  onChange={video.setQualityPreset}
-                />
-              </div>
-            ) : null}
             {format?.supportsAudio ? (
               <div className="video-field">
                 <label className="video-checkbox-label">
@@ -358,7 +369,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                     inputMode="numeric"
                     min={256}
                     max={1280}
-                    step={format?.dimensionStep ?? 16}
+                    step={video.dimensionStep}
+                    aria-describedby="video-dimension-help"
                     value={widthDraft}
                     onChange={(event) => {
                       const raw = event.target.value;
@@ -369,11 +381,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                       }
                     }}
                     onBlur={() => {
-                      const step = format?.dimensionStep ?? 16;
                       const parsed = Number(widthDraft);
-                      const clamped = Number.isFinite(parsed) && parsed > 0
-                        ? Math.max(256, Math.min(1280, Math.round(parsed / step) * step))
-                        : video.width;
+                      const clamped = alignVideoDimension(Number.isFinite(parsed) && parsed > 0 ? parsed : video.width, video.dimensionStep);
                       video.setWidth(clamped);
                       setWidthDraft(String(clamped));
                     }}
@@ -387,7 +396,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                     inputMode="numeric"
                     min={256}
                     max={1280}
-                    step={format?.dimensionStep ?? 16}
+                    step={video.dimensionStep}
+                    aria-describedby="video-dimension-help"
                     value={heightDraft}
                     onChange={(event) => {
                       const raw = event.target.value;
@@ -398,16 +408,16 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                       }
                     }}
                     onBlur={() => {
-                      const step = format?.dimensionStep ?? 16;
                       const parsed = Number(heightDraft);
-                      const clamped = Number.isFinite(parsed) && parsed > 0
-                        ? Math.max(256, Math.min(1280, Math.round(parsed / step) * step))
-                        : video.height;
+                      const clamped = alignVideoDimension(Number.isFinite(parsed) && parsed > 0 ? parsed : video.height, video.dimensionStep);
                       video.setHeight(clamped);
                       setHeightDraft(String(clamped));
                     }}
                   />
                 </div>
+                <small id="video-dimension-help" className="video-status video-dimension-help">
+                  Dimensions round up to multiples of {video.dimensionStep} px.
+                </small>
               </div>
             ) : null}
             {format && frames !== format.defaultFrames ? (
@@ -459,6 +469,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             <span className="video-status" role="status">{loadingImage ? "Reading first frame…" : available && (running ? job?.phase
               : interrupted ? "Video generation was interrupted. Generate again to retry this clip."
               : job?.status === "cancelled" ? "Generation stopped." : "")}</span>
+            {active && available && running && job?.startedAt != null && <GenerationTimer startedAt={job.startedAt} />}
           </div>
         </form>
 
@@ -474,7 +485,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
           </div>
           {clip ? <>
             <div className="video-preview">
-              <video key={clip.id} controls playsInline preload="metadata" src={resolveAssetUrl(clip.url)}
+              <ClipVideo key={clip.id} controls playsInline preload="metadata" src={resolveAssetUrl(clip.url)}
                 poster={resolveAssetUrl(clip.posterUrl)} aria-label="Generated video" onError={() => setPlaybackError(clip.id)}
                 onLoadedMetadata={() => setPlaybackError((previous) => previous === clip.id ? null : previous)} />
             </div>
@@ -543,8 +554,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
               {allClips.map((item) => <button key={item.id} type="button" className="video-history-clip"
                 aria-label={item.prompt} aria-pressed={clip?.id === item.id}
                 onClick={() => { setSelected(item.id); setRemoving(null); }}>
-                <img src={resolveAssetUrl(item.posterUrl)} alt="" loading="lazy" />
-                <span title={item.prompt}>{item.prompt}</span>
+                <ClipThumbnail src={resolveAssetUrl(item.url)} poster={resolveAssetUrl(item.posterUrl)} />
+                <span className="video-history-title" title={item.prompt}>{item.prompt}</span>
               </button>)}
             </div>
           </section> : null}

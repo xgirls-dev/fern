@@ -9,7 +9,6 @@ import hf_model_hub
 import local_ai_server
 import mcp_agent_loop
 import mlx_runtime
-from chat_context import DEFAULT_CONTEXT_SIZE
 
 
 def handle_dev_get(
@@ -141,14 +140,22 @@ def handle_dev_post(
             handler.send_json(400, {"error": str(error)}, no_store=True)
         return True
 
-    if path == "/api/deck/load":
+    if path in ("/api/deck/load", "/api/deck/estimate"):
         try:
             payload = handler.read_json_body()
             slot_id = str(payload.get("slotId") or "slot-a").strip()
             model_id = str(payload.get("modelId") or "").strip()
             device = str(payload.get("device") or "AUTO").strip().upper()
-            context_size = int(payload.get("contextSize") or DEFAULT_CONTEXT_SIZE)
-            snap = model_deck.load_slot(slot_id, model_id, device=device, context_size=context_size)
+            if path.endswith("/estimate"):
+                estimate = model_deck.estimate_load(
+                    model_id, device=device, context_size=payload.get("contextSize"), load_options=payload.get("loadOptions"),
+                    slot_id=str(payload["slotId"]).strip() if payload.get("slotId") is not None else None,
+                )
+                handler.send_json(200, estimate, no_store=True)
+                return True
+            snap = model_deck.load_slot(
+                slot_id, model_id, device=device, context_size=payload.get("contextSize"), load_options=payload.get("loadOptions"),
+            )
             handler.send_json(202, snap, no_store=True)
         except RuntimeError as error:
             handler.send_json(409, {"error": str(error)}, no_store=True)

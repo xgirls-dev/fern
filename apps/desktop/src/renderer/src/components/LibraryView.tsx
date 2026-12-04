@@ -15,6 +15,7 @@ import { trashName } from "../lib/trash";
 import type { AudioOutput } from "../lib/ttsThreads";
 import type { ImageRecord } from "../lib/types";
 import { AudioWaveform } from "./AudioWaveform";
+import { ClipVideo } from "./ClipVideo";
 import { GalleryImageActions, GalleryImageActionTrigger } from "./ImageActions";
 import { Button, IconButton, InlineConfirmation, Input, PageHeader, SegmentedControl, Select } from "./ui/controls";
 import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
@@ -204,7 +205,7 @@ function LibraryVideoTile({
             </span>
           </button>
         ) : null}
-        <video
+        <ClipVideo
           controls={!selecting}
           playsInline
           preload="metadata"

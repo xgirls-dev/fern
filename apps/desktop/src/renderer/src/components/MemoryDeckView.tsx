@@ -19,22 +19,14 @@ import {
   type DeckSlotState,
   type ModelDeckSnapshot,
 } from "../lib/api";
+import type { useTextChat } from "../hooks/useTextChat";
 import { notify } from "../lib/notifications";
+import { ggufLoadOptions, type ChatModelLoadSettings } from "../lib/textThreads";
+import { ChatModelLoader } from "./ChatModelLoader";
 import { Button, PageHeader, SegmentedControl, Select } from "./ui/controls";
 import "./MemoryDeckView.css";
 
-const CONTEXT_OPTIONS = [
-  { value: 4096, label: "4k" },
-  { value: 8192, label: "8k" },
-  { value: 16384, label: "16k" },
-  { value: 32768, label: "32k" },
-] as const;
-
-const DEVICE_OPTIONS = [
-  { value: "AUTO", label: "Auto" },
-  { value: "GPU", label: "GPU" },
-  { value: "CPU", label: "CPU" },
-] as const;
+const ESTIMATE_CONTEXT = 8192;
 
 const TTL_OPTIONS = [
   { value: 0, label: "Never" },
@@ -55,11 +47,18 @@ function estimateForContext(model: DeckCatalogModel, contextSize: number): numbe
   return model.estimatedTotalBytes;
 }
 
+function slotSettings(slot?: DeckSlotState): ChatModelLoadSettings | null {
+  if (slot?.status !== "loaded" || !slot.modelId) return null;
+  return { modelId: slot.modelId, contextSize: slot.contextSize,
+    loadOptions: slot.format === "gguf" ? ggufLoadOptions(slot.loadOptions, slot.contextSize) : undefined };
+}
+
 export interface MemoryDeckViewProps {
   active: boolean;
   embedded?: boolean;
   onOpenModels: () => void;
-  onOpenSplitChat: (slotAModelId: string | null, slotBModelId: string | null) => void;
+  text: ReturnType<typeof useTextChat>;
+  onOpenSplitChat: (primary: ChatModelLoadSettings | null, secondary: ChatModelLoadSettings | null) => void;
   onDeckChanged?: (snapshot: ModelDeckSnapshot) => void;
 }
 
@@ -67,6 +66,7 @@ export function MemoryDeckView({
   active,
   embedded = false,
   onOpenModels,
+  text,
   onOpenSplitChat,
   onDeckChanged,
 }: MemoryDeckViewProps) {
@@ -74,8 +74,7 @@ export function MemoryDeckView({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [targetContext, setTargetContext] = useState<number>(8192);
-  const [targetDevice, setTargetDevice] = useState<"AUTO" | "GPU" | "CPU">("AUTO");
+  const [loadTarget, setLoadTarget] = useState<{ slotId: DeckSlotId; modelId: string }>();
   const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
 
   const refresh = useCallback(
@@ -109,19 +108,12 @@ export function MemoryDeckView({
     return () => window.clearInterval(timer);
   }, [active, anySlotLoading, refresh]);
 
-  const handleLoad = async (
-    slotId: DeckSlotId,
-    modelId: string,
-    device: "AUTO" | "GPU" | "CPU" = targetDevice,
-    contextSize: number = targetContext,
-  ) => {
-    setBusyAction(`load:${slotId}:${modelId}`);
+  const handleLoad = async (slotId: DeckSlotId, settings: ChatModelLoadSettings, cpuOnly: boolean) => {
+    setBusyAction(`load:${slotId}:${settings.modelId}`);
     try {
-      const snap = await loadDeckSlot({ slotId, modelId, device, contextSize });
+      const snap = await loadDeckSlot({ slotId, ...settings, device: cpuOnly && settings.loadOptions?.gpuLayers !== 0 ? "CPU" : "AUTO" });
       setDeck(snap);
       onDeckChanged?.(snap);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), "error");
     } finally {
       setBusyAction(null);
     }
@@ -202,6 +194,7 @@ export function MemoryDeckView({
   const slots = deck?.slots;
   const slotA = slots?.[0];
   const slotB = slots?.[1];
+  const targetSlot = slots?.find((slot) => slot.slotId === loadTarget?.slotId);
 
   const hoveredModel = useMemo(() => {
     if (!hoveredModelId || !deck) return null;
@@ -226,13 +219,10 @@ export function MemoryDeckView({
     let previewLabel = "";
 
     if (hoveredModel && budget) {
-      previewBytes = targetDevice === "CPU" ? 0 : estimateForContext(hoveredModel, targetContext);
+      previewBytes = estimateForContext(hoveredModel, ESTIMATE_CONTEXT);
       const remaining = budget.remainingGpuBytes;
       const projectedUsed = budget.usedByModelsBytes + previewBytes;
-      if (targetDevice === "CPU") {
-        previewFit = "fits";
-        previewLabel = `${hoveredModel.name} · CPU RAM (${formatGb(estimateForContext(hoveredModel, targetContext))})`;
-      } else if (previewBytes <= remaining * 0.94) {
+      if (previewBytes <= remaining * 0.94) {
         previewFit = "fits";
         const left = Math.max(0, budget.gpuAvailableBytes - projectedUsed);
         previewLabel = `+${formatGb(previewBytes)} (${hoveredModel.name}) · ${formatGb(left)} GPU left`;
@@ -249,7 +239,7 @@ export function MemoryDeckView({
     }
 
     return { aPct, bPct, imgPct, imgBytes, previewPct, previewFit, previewLabel };
-  }, [budget, deck?.residentImageModel?.estimatedTotalBytes, hoveredModel, targetContext, targetDevice]);
+  }, [budget, deck?.residentImageModel?.estimatedTotalBytes, hoveredModel]);
 
   const anyLoadedOrLoading = Boolean(slots?.some((s) => s.status === "loaded" || s.status === "loading") || deck?.residentImageModel);
   const canSwap = Boolean(slots && (slotA?.status === "loaded" || slotB?.status === "loaded") && !anySlotLoading);
@@ -307,26 +297,15 @@ export function MemoryDeckView({
                   {formatGb(slot.weightsBytes)} weights + {formatGb(slot.kvCacheBytes)} KV ={" "}
                   <strong>{formatGb(slot.estimatedTotalBytes)}</strong>
                 </span>
+                {slot.estimatedGpuBytes != null && slot.estimatedGpuBytes > 0 && slot.estimatedRamBytes != null &&
+                  <span>{formatGb(slot.estimatedGpuBytes)} GPU · {formatGb(slot.estimatedRamBytes)} RAM estimated</span>}
               </div>
             </div>
             <div className="deck-slot-controls">
-              <div className="deck-slot-pickers">
-                <SegmentedControl
-                  label={`${slot.label} context length`}
-                  value={String(slot.contextSize || 8192)}
-                  options={CONTEXT_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
-                  onChange={(next) => {
-                    if (slot.modelId) {
-                      void handleLoad(
-                        slotId,
-                        slot.modelId,
-                        (slot.device === "CPU" ? "CPU" : "GPU") as "AUTO" | "GPU" | "CPU",
-                        Number(next),
-                      );
-                    }
-                  }}
-                />
-              </div>
+              <Button variant="secondary" className="ui-button--sm" disabled={busyAction !== null || !text.statusLoaded}
+                onClick={() => { if (slot.modelId) setLoadTarget({ slotId, modelId: slot.modelId }); }}>
+                Configure load
+              </Button>
               <Button
                 variant="secondary"
                 className="ui-button--sm"
@@ -405,7 +384,7 @@ export function MemoryDeckView({
             ? "Open Split Chat with Slot A and Slot B side-by-side"
             : "Load models into both Slot A and Slot B to launch dual-model Split Chat"
         }
-        onClick={() => onOpenSplitChat(slotA?.modelId ?? null, slotB?.modelId ?? null)}
+        onClick={() => onOpenSplitChat(slotSettings(slotA), slotSettings(slotB))}
       >
         <Columns size={14} aria-hidden="true" />
         Open Split Chat
@@ -523,7 +502,7 @@ export function MemoryDeckView({
           <div
             className="deck-bar-track"
             role="meter"
-            aria-label="Allocated GPU memory"
+            aria-label="Estimated GPU memory use"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.min(100, budget?.utilizationPct ?? 0)}
@@ -664,23 +643,10 @@ export function MemoryDeckView({
             <div>
               <h3 className="deck-section-title">Installed Models</h3>
               <p className="deck-catalog-subtitle">
-                Fit verdicts calculate against your remaining GPU headroom at the selected context length.
+                Full-offload estimates use 8,192 context tokens.
               </p>
             </div>
-            <div className="deck-slot-pickers">
-              <SegmentedControl
-                label="Target load context"
-                value={String(targetContext)}
-                options={CONTEXT_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
-                onChange={(v) => setTargetContext(Number(v))}
-              />
-              <SegmentedControl
-                label="Target load device"
-                value={targetDevice}
-                options={DEVICE_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))}
-                onChange={(v) => setTargetDevice(v as "AUTO" | "GPU" | "CPU")}
-              />
-            </div>
+
           </div>
 
           {!deck ? (
@@ -690,7 +656,7 @@ export function MemoryDeckView({
           ) : deck.installedModels?.length ? (
             <div className="deck-catalog-list">
               {deck.installedModels.map((model) => {
-                const estBytes = estimateForContext(model, targetContext);
+                const estBytes = estimateForContext(model, ESTIMATE_CONTEXT);
                 const remGpu = budget?.remainingGpuBytes ?? 0;
                 const availGpu = budget?.gpuAvailableBytes ?? 0;
                 const loadedSlot = model.loadedSlot;
@@ -700,9 +666,6 @@ export function MemoryDeckView({
                 if (loadedSlot) {
                   fitClass = "ui-mono-badge ui-mono-badge--brand";
                   fitText = loadedSlot === "slot-a" ? "In Slot A" : "In Slot B";
-                } else if (targetDevice === "CPU") {
-                  fitClass = "ui-mono-badge";
-                  fitText = "CPU RAM";
                 } else if (availGpu > 0 && estBytes <= remGpu * 0.94) {
                   fitClass = "ui-mono-badge ui-mono-badge--brand";
                   fitText = "Fits remaining GPU";
@@ -744,7 +707,7 @@ export function MemoryDeckView({
                       <div className="deck-model-sub">
                         <span>{formatGb(model.weightsBytes)} on disk</span>
                         <span>·</span>
-                        <span>{Math.round(targetContext / 1024)}k ctx estimate</span>
+                        <span>8k ctx estimate</span>
                       </div>
                     </div>
 
@@ -767,16 +730,16 @@ export function MemoryDeckView({
                           <Button
                             variant="secondary"
                             className="ui-button--sm"
-                            disabled={busyAction !== null}
-                            onClick={() => void handleLoad("slot-a", model.id)}
+                            disabled={busyAction !== null || !text.statusLoaded}
+                            onClick={() => setLoadTarget({ slotId: "slot-a", modelId: model.id })}
                           >
                             Load A
                           </Button>
                           <Button
                             variant="secondary"
                             className="ui-button--sm"
-                            disabled={busyAction !== null}
-                            onClick={() => void handleLoad("slot-b", model.id)}
+                            disabled={busyAction !== null || !text.statusLoaded}
+                            onClick={() => setLoadTarget({ slotId: "slot-b", modelId: model.id })}
                           >
                             Load B
                           </Button>
@@ -845,6 +808,18 @@ export function MemoryDeckView({
           />
         </footer>
       </div>
+      {loadTarget && active && <ChatModelLoader key={`${loadTarget.slotId}:${loadTarget.modelId}`}
+        studio={text} thread={text.activeThread} initialModelId={loadTarget.modelId}
+        busyElsewhere={anySlotLoading || busyAction !== null}
+        deckTarget={{
+          slotId: loadTarget.slotId,
+          label: loadTarget.slotId === "slot-a" ? "Slot A" : "Slot B",
+          settings: targetSlot?.modelId === loadTarget.modelId ? slotSettings(targetSlot) ?? undefined : undefined,
+          cpuOnly: targetSlot?.device === "CPU",
+          load: (settings, cpuOnly) => handleLoad(loadTarget.slotId, settings, cpuOnly),
+        }}
+        onClose={() => setLoadTarget(undefined)}
+        onBrowse={() => { setLoadTarget(undefined); onOpenModels(); }} />}
     </section>
   );
 }

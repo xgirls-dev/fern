@@ -77,6 +77,26 @@ class HardwareInventoryTests(unittest.TestCase):
         too_large = hardware_inventory.estimate_model_fit(40 * 1024**3, context_size=8192, hardware=fake_hw)
         self.assertEqual(too_large["verdict"], "too-large")
 
+    def test_experimental_intel_metal_uses_the_reported_shared_memory(self) -> None:
+        report = {"SPDisplaysDataType": [
+            {"spdisplays_vendor": "AMD", "spdisplays_vram_shared": "4 GB"},
+            {"spdisplays_vendor": "Intel", "spdisplays_vram_shared": "1536 MB"},
+        ]}
+        hardware_inventory._intel_metal_shared_memory.cache_clear()
+        self.addCleanup(hardware_inventory._intel_metal_shared_memory.cache_clear)
+        with (
+            mock.patch.object(hardware_inventory.sys, "platform", "darwin"),
+            mock.patch.object(hardware_inventory.platform, "machine", return_value="x86_64"),
+            mock.patch.object(hardware_inventory.subprocess, "run", return_value=mock.Mock(stdout=json.dumps(report))) as run,
+            mock.patch.dict(hardware_inventory.os.environ, {"FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER": ""}),
+        ):
+            self.assertIsNone(hardware_inventory.experimental_intel_metal_budget())
+            run.assert_not_called()
+            with mock.patch.dict(hardware_inventory.os.environ, {"FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER": "/fern/llama-server"}):
+                self.assertEqual(hardware_inventory.experimental_intel_metal_budget(), 1536 * 1024**2)
+                self.assertEqual(hardware_inventory.experimental_intel_metal_budget(), 1536 * 1024**2)
+            run.assert_called_once()
+
 
 class GgufMetadataTests(unittest.TestCase):
     def test_reads_quant_and_kv_geometry(self) -> None:

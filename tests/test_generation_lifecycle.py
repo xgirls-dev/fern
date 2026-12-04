@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from generation_worker import GenerationWorker, GenerationCancelled
+from video_jobs import VideoJobs
 import api_server
 import gallery_store
 
@@ -287,6 +288,8 @@ class GenerationLifecycleTests(unittest.TestCase):
                 self.assertIsNone(worker.process)
             first = worker.generate(cancel_event=threading.Event(), log=lambda _: None)
             process = worker.process.pid
+            with patch.object(api_server, "GENERATION_WORKER", worker):
+                self.assertIn("image", api_server._active_modalities())
             second = worker.generate(cancel_event=threading.Event(), log=lambda _: None)
             self.assertEqual(first[0].name, "image-1.png")
             self.assertEqual(second[0].name, "image-2.png")
@@ -295,6 +298,60 @@ class GenerationLifecycleTests(unittest.TestCase):
             worker.close()
             server.shutdown()
             server.server_close()
+
+    def test_delayed_video_stop_does_not_cancel_a_new_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = Mock()
+
+            def render(request, stage, cancel, progress):
+                if not cancel.wait(8):
+                    raise RuntimeError("Test cancellation never arrived.")
+                raise InterruptedError("Stopped.")
+
+            runtime.generate_video.side_effect = render
+            jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+            settings = {"prompt": "Test motion.", "seed": 42}
+            with (
+                patch.object(api_server, "VIDEO_JOBS", jobs),
+                ThreadingHTTPServer(("127.0.0.1", 0), api_server.Handler) as server,
+            ):
+                serving = threading.Thread(target=server.serve_forever, daemon=True)
+                serving.start()
+                url = f"http://127.0.0.1:{server.server_port}/api/video/stop"
+
+                def stop(payload=None):
+                    body = json.dumps(payload).encode() if payload is not None else None
+                    request = urllib.request.Request(url, data=body, method="POST")
+                    with urllib.request.urlopen(request, timeout=2) as response:
+                        self.assertEqual(response.status, 202)
+                        return json.load(response)["job"]
+
+                try:
+                    first = jobs.start(settings, lambda: None)
+                    worker = jobs.worker
+                    self.assertEqual(stop()["id"], first["id"])
+                    worker.join(timeout=3)
+                    self.assertEqual(jobs.snapshot()["status"], "cancelled")
+
+                    second = jobs.start(settings, lambda: None)
+                    worker = jobs.worker
+                    with api_server.JOB_ADMISSION_LOCK:
+                        self.assertEqual(stop({"jobId": first["id"]}), second)
+                        self.assertFalse(jobs.cancel.is_set())
+                        with self.assertRaises(urllib.error.HTTPError) as failure:
+                            stop({"jobId": None})
+                        with failure.exception as response:
+                            self.assertEqual(response.code, 400)
+                        self.assertFalse(jobs.cancel.is_set())
+                        self.assertEqual(stop({"jobId": second["id"]})["status"], "stopping")
+                    worker.join(timeout=3)
+                    self.assertEqual(jobs.snapshot()["status"], "cancelled")
+                    self.assertEqual(jobs.history(), [])
+                finally:
+                    jobs.close()
+                    server.shutdown()
+                    serving.join(timeout=3)
 
     def test_thread_deletion_removes_owned_assets_and_records_only(self):
         with tempfile.TemporaryDirectory() as directory:

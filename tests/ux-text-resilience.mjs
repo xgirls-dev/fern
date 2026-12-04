@@ -12,6 +12,10 @@ const button = (name) => page.getByRole("button", { name, exact: true });
 const composer = page.getByRole("textbox", { name: "Message", exact: true });
 const stream = page.locator(".text-message--streaming");
 const conversation = page.getByRole("log", { name: "Conversation" });
+const reloadChat = async () => {
+  await page.reload();
+  await composer.waitFor({ state: "visible", timeout: 30_000 });
+};
 const generate = (text) => { state.textStatus.job = { ...state.textStatus.job, partialText: text, phase: "Waiting for the first token…" }; };
 const finish = (text, extra) => {
   state.textStatus.job = { ...state.textStatus.job, status: "complete", partialText: text, finishedAt: Date.now() / 1000, ...extra };
@@ -178,7 +182,7 @@ try {
   await expect.poll(async () => (await savedTextWorkspace(page)).threads.some((thread) =>
     thread.pendingPreview?.content === "Partial response that survives a restart.")).toBe(true);
   state.textStatus.job = idle;
-  await page.reload();
+  await reloadChat();
   await expect(conversation.getByText("The backend restarted. The partial response was recovered.")).toBeVisible();
   await expect(conversation.getByText("Partial response that survives a restart.")).toBeVisible();
 
@@ -191,7 +195,7 @@ try {
   await expect(page.getByRole("group", { name: "Confirm message deletion" })).toContainText("Delete this message and its reply?");
   await button("Delete").click();
   await expect(conversation.getByRole("article")).toHaveCount(1);
-  await page.reload();
+  await reloadChat();
   await expect(conversation.getByRole("article")).toHaveCount(1);
   await button("Chat: Keep my conversation organized").click();
   await expect(conversation.getByRole("article")).toHaveCount(3);

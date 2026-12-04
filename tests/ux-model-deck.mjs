@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
+import { chatModelLoader } from "./chat-model-loader.mjs";
+import { chooseSelectOption } from "./select-option.mjs";
 import { fixture } from "./ui-fixture.mjs";
 
 const GB = 1024 ** 3;
@@ -9,6 +11,8 @@ const models = [
   { id: "mistral-24b", name: "Mistral Small 24B", format: "gguf", installed: true, weightsBytes: Math.round(13.8 * GB) },
 ];
 
+const loads = [];
+const estimates = [];
 const slotState = {
   "slot-a": {
     slotId: "slot-a",
@@ -50,8 +54,8 @@ function buildDeckSnapshot() {
   const gpuAvail = Math.round(14.5 * GB);
   const slotA = slotState["slot-a"];
   const slotB = slotState["slot-b"];
-  const aBytes = slotA.status === "loaded" ? slotA.estimatedTotalBytes : 0;
-  const bBytes = slotB.status === "loaded" ? slotB.estimatedTotalBytes : 0;
+  const aBytes = slotA.status === "loaded" ? (slotA.estimatedGpuBytes ?? slotA.estimatedTotalBytes) : 0;
+  const bBytes = slotB.status === "loaded" ? (slotB.estimatedGpuBytes ?? slotB.estimatedTotalBytes) : 0;
   const used = aBytes + bBytes;
   const remaining = Math.max(0, gpuAvail - used);
   const loadedByModel = new Map();
@@ -117,6 +121,11 @@ const { page, errors, close } = await fixture({
     devices: ["AUTO", "GPU", "CPU"],
     job: { id: null, status: "idle" },
   },
+  legacyTextWorkspace: {
+    activeId: "text-thread-deck-defaults",
+    threads: [{ id: "text-thread-deck-defaults", title: "Model Deck defaults", messages: [] }],
+    modelDefaults: { "gemma-4b": { contextSize: 6144, loadOptions: { gpuLayers: 8 } } },
+  },
 });
 
 try {
@@ -126,10 +135,19 @@ try {
     if (req.method() === "GET" && url.pathname === "/api/deck") {
       return route.fulfill({ json: buildDeckSnapshot() });
     }
+    if (req.method() === "POST" && url.pathname === "/api/deck/estimate") {
+      const body = req.postDataJSON();
+      estimates.push(body);
+      return route.fulfill({ json: { totalBytes: 4.5 * GB, gpuBytes: 2 * GB, ramBytes: 2.5 * GB,
+        gpuBudgetBytes: 14.5 * GB, gpuHeadroomBytes: 8.2 * GB, retainedGpuBytes: 6.3 * GB, mode: "gpu",
+        textSlotImpact: { slotId: body.slotId, keeps: "Qwen3 8B" } } });
+    }
     if (req.method() === "POST" && url.pathname === "/api/deck/load") {
       const body = req.postDataJSON();
+      loads.push(body);
       const target = models.find((m) => m.id === body.modelId);
       const est = Math.round((target?.weightsBytes ?? 3 * GB) + 0.9 * GB + 0.5 * GB);
+      const gpuBytes = 2 * GB;
       slotState[body.slotId] = {
         slotId: body.slotId,
         label: body.slotId === "slot-a" ? "Slot A · Primary" : "Slot B · Secondary",
@@ -140,9 +158,12 @@ try {
         device: body.device === "CPU" ? "CPU" : "GPU",
         backend: "vulkan",
         contextSize: body.contextSize || 8192,
+        loadOptions: body.loadOptions,
         weightsBytes: target?.weightsBytes ?? 3 * GB,
         kvCacheBytes: Math.round(0.9 * GB),
         estimatedTotalBytes: est,
+        estimatedGpuBytes: gpuBytes,
+        estimatedRamBytes: est - gpuBytes,
         phase: null,
         error: null,
         loadedAt: Date.now() / 1000,
@@ -196,7 +217,44 @@ try {
 
   // Load Gemma 4 E4B into Slot B alongside Qwen3 8B in Slot A.
   await gemmaRow.getByRole("button", { name: "Load B", exact: true }).click();
+  const loader = chatModelLoader(page);
+  await expect(loader.getByRole("region", { name: "Memory estimate" })).toContainText("8.80 GB available for this load");
+  await expect(loader.getByRole("region", { name: "Memory estimate" })).toContainText("Loads in Slot B. Qwen3 8B stays loaded.");
+  assert.equal(estimates[0]?.slotId, "slot-b");
+  const context = loader.getByRole("spinbutton", { name: "Context length (tokens)" });
+  const layers = loader.getByRole("spinbutton", { name: "Layers on GPU" });
+  await expect(context).toHaveValue("6144");
+  await expect(layers).toHaveValue("8");
+  await context.fill("4096");
+  const advanced = loader.getByText("Advanced model loading", { exact: true });
+  await advanced.click();
+  const promptBatch = loader.getByRole("spinbutton", { name: "Prompt batch size" });
+  const microBatch = loader.getByRole("spinbutton", { name: "Microbatch size" });
+  const loadInB = loader.getByRole("button", { name: "Load in Slot B", exact: true });
+  await microBatch.fill("0");
+  await advanced.click();
+  await expect(loadInB).toBeDisabled();
+  await expect(loader.getByRole("status")).toHaveText("Correct the highlighted load settings to continue.");
+  await advanced.click();
+  await expect(microBatch).toHaveValue("0");
+  await loader.getByRole("button", { name: "Reset loading options", exact: true }).click();
+  await expect(microBatch).toHaveValue("");
+  await expect(loadInB).toBeEnabled();
+  await chooseSelectOption(loader.getByRole("combobox", { name: "GPU offload" }), "Custom layer count");
+  await layers.fill("12");
+  await microBatch.fill("512");
+  await promptBatch.fill("256");
+  await expect(microBatch).toHaveValue("256");
+  await expect.poll(() => estimates.at(-1)?.loadOptions).toEqual({ gpuLayers: 12, promptBatch: 256, microBatch: 256 });
+  await loadInB.click();
   await expect(page.getByText("Active Slots (2 / 2)")).toBeVisible();
+  await expect(page.getByRole("article", { name: "Slot B · Secondary" })).toContainText("2.0 GB GPU · 2.5 GB RAM estimated");
+  await expect(page.getByRole("meter", { name: "Estimated GPU memory use" })).toHaveAttribute("aria-valuenow", "57");
+  await expect(page.getByText("6.2 GB free · 57%")).toBeVisible();
+  assert.deepEqual(loads, [
+    { slotId: "slot-b", modelId: "gemma-4b", device: "AUTO", contextSize: 4096,
+      loadOptions: { gpuLayers: 12, promptBatch: 256, microBatch: 256 } },
+  ]);
   const openSplit = page.getByRole("button", { name: "Open Split Chat", exact: true });
   await expect(openSplit).toBeEnabled();
 
@@ -208,6 +266,14 @@ try {
   // Launch dual-model Split Chat directly from consolidated Models & Memory view!
   await openSplit.click();
   await expect(page.locator(".chat-split-layout.is-split")).toBeVisible();
+  const left = page.getByRole("region", { name: "Left chat" });
+  await left.getByRole("button", { name: "Chat settings", exact: true }).click();
+  await left.getByRole("button", { name: "Configure chat model", exact: true }).click();
+  await expect(loader.getByRole("spinbutton", { name: "Context length (tokens)" })).toHaveValue("4096");
+  await expect(loader.getByRole("spinbutton", { name: "Layers on GPU" })).toHaveValue("12");
+  await expect(loader.getByRole("region", { name: "Memory estimate" })).toContainText("8.80 GB available for this load");
+  assert.equal(estimates.at(-1)?.slotId, undefined);
+  await loader.getByRole("button", { name: "Close chat model loader" }).click();
 
   // Return to Models and eject Slot B.
   await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();

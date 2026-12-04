@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 import uuid
@@ -10,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import chat_context
+from text_generation_process import build_text_worker_command
 
 
 class ArenaManager:
@@ -219,14 +219,6 @@ class ArenaManager:
                 lane["phase"] = phase
 
         try:
-            command = [
-                str(Path(sys.executable)),
-                "-u",
-                str(self._scripts / "text_generation_worker.py"),
-                model["path"],
-                device,
-                *([model["projectorPath"]] if model.get("projectorPath") else []),
-            ]
             load_options = dict(req.get("loadOptions")) if isinstance(req.get("loadOptions"), dict) else {}
             if str(model.get("format") or "gguf").lower() == "gguf" and hasattr(self._deck, "speculative_config"):
                 spec = self._deck.speculative_config(model["id"])
@@ -256,7 +248,7 @@ class ArenaManager:
             result = worker.generate(
                 model_path=str(model["path"]),
                 device=device,
-                command=command,
+                command=build_text_worker_command(self._scripts, model, device),
                 request=worker_request,
                 cwd=self._root,
                 env={

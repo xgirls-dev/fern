@@ -8,6 +8,7 @@ import platform
 import shutil
 import signal
 import socket
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -55,7 +56,7 @@ class Fern:
         return job
 
 
-def wait_for(label, snapshot, completed, timeout, field="status"):
+def wait_for(label, snapshot, completed, timeout, field="status", poll_interval=2):
     end = time.monotonic() + timeout
     previous_phase = None
     while time.monotonic() < end:
@@ -68,7 +69,7 @@ def wait_for(label, snapshot, completed, timeout, field="status"):
             return state
         if state[field] in {"failed", "stopped", "error"}:
             raise RuntimeError(f"{label}: {state.get('error')}\n{state.get('logs', [])}")
-        time.sleep(2)
+        time.sleep(poll_interval)
     raise TimeoutError(f"{label} did not reach {completed}: {state}")
 
 
@@ -89,22 +90,36 @@ def run_checks(fern, root, proof, results):
 
     def image_check():
         assert not (model := fern.image_model()).get("setupUnavailableReason"), model
+        install_started = time.monotonic()
         fern.request("/api/models/install", {"model": IMAGE_MODEL})
         model = wait_for("Klein 4B download", fern.image_model, "installed", 900, field="state")
+        install_seconds = round(time.monotonic() - install_started, 3)
         assert model["runtimeReady"], model
-        fern.request("/api/flux2/generate", {
-            "model": IMAGE_MODEL, "device": "APPLE_GPU", "prompt": PROMPT,
-            "width": 512, "height": 512, "seed": 314,
-        })
-        job = wait_for("MLX image", lambda: fern.request(
-            f"/api/flux2/status?model={IMAGE_MODEL}&device=APPLE_GPU&images=0"
-        )["job"], "complete", 540)
-        image = job["output"]
-        assert (image["device"], image["steps"]) == ("APPLE_GPU", 4), image
-        png = root / "outputs" / image["name"]
-        verify_png(png)
-        shutil.copyfile(png, proof / "mlx-image.png")
-        return {key: image[key] for key in ("model", "device", "steps", "generationTime")}
+        samples = []
+        for case in ("cold", "warm-1", "warm-2"):
+            started = time.monotonic()
+            receipt = fern.request("/api/flux2/generate", {
+                "model": IMAGE_MODEL, "device": "APPLE_GPU", "prompt": PROMPT,
+                "width": 512, "height": 512, "seed": 314,
+            })["job"]
+            job = wait_for(f"MLX image {case}", lambda: fern.request(
+                f"/api/flux2/status?model={IMAGE_MODEL}&device=APPLE_GPU&images=0"
+            )["job"], "complete", 540, poll_interval=.25)
+            wall_seconds = round(time.monotonic() - started, 3)
+            assert job["id"] == receipt["id"], job
+            image = job["output"]
+            assert (image["device"], image["steps"]) == ("APPLE_GPU", 4), image
+            png = root / "outputs" / image["name"]
+            verify_png(png)
+            asset = "mlx-image.png" if case == "cold" else f"mlx-image-{case}.png"
+            shutil.copyfile(png, proof / asset)
+            samples.append({"case": case, "wallSeconds": wall_seconds, "asset": asset,
+                            **{key: image[key] for key in ("model", "device", "steps", "generationTime")}})
+        return {**{key: samples[0][key] for key in ("model", "device", "steps", "generationTime")},
+                "setupSeconds": install_seconds, "samples": samples,
+                "gpu": fern.request("/api/hardware").get("primaryGpu"),
+                "commit": os.environ.get("GITHUB_SHA"),
+                "medianWarmSeconds": median(sample["wallSeconds"] for sample in samples[1:])}
 
     def text_check():
         fern.request("/api/text/models/install", {"modelId": TEXT_MODEL})
@@ -131,11 +146,18 @@ def run_checks(fern, root, proof, results):
         turn = {"role": "user", "content": f"Use the generate_image tool to create this image: {PROMPT}."}
         job = fern.text(text_model["modelId"], [turn], imageModel=IMAGE_MODEL)
         image = job["image"]
-        result = job["result"]
-        assert result["visionChecked"] and image["name"] in result["context"]["imageNames"], result
         png = root / "outputs" / image["name"]
         verify_png(png)
         shutil.copyfile(png, proof / "chat-image.png")
+        receipt = fern.request("/api/text/inspect-image", {
+            "modelId": text_model["modelId"], "threadId": job["threadId"], "image": image["name"],
+            "device": "GPU", "contextSize": 4096,
+        })["job"]["job"]
+        inspection = wait_for("Inspect generated image", lambda: fern.request("/api/text/job"), "complete", 420)
+        assert inspection["id"] == receipt["id"], inspection
+        result = inspection["result"]
+        assert (result["backend"], result["device"]) == ("Metal", "GPU"), result
+        assert result["visionChecked"] and image["name"] in result["context"]["imageNames"], result
         follow_up = fern.text(text_model["modelId"], [
             turn, {"role": "assistant", "content": result["text"], "generatedImage": image["name"]},
             {"role": "user", "content": "Which animal is shown and what is under its feet?"},

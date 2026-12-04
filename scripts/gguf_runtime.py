@@ -301,6 +301,10 @@ class _StartupLog:
 
     _timestamp = re.compile(rb"^(\d+)\.(\d{2})\.(\d{3})\.(\d{3}) [A-Z] ")
     _offloaded = re.compile(rb"offloaded (\d+)/(\d+) layers to GPU")
+    _contexts = (
+        ("allocatedTokens", re.compile(rb"llama_context: n_ctx\s*=\s*(\d+)\s*$")),
+        ("maxTokens", re.compile(rb"new slot, n_ctx\s*=\s*(\d+)\s*$")),
+    )
     _markers = (
         ("initializing", b"llama_server: initializing ...", None),
         ("fit", b"common_fit_a: fitting params to device memory ...", "Checking model memory…"),
@@ -317,6 +321,7 @@ class _StartupLog:
         self.offset = 0
         self.marks: dict[str, float] = {}
         self.model_placement: dict[str, int] | None = None
+        self.runtime_context: dict[str, int] = {}
 
     def read(self, *, notify: bool = True) -> None:
         latest = None
@@ -327,10 +332,19 @@ class _StartupLog:
                     if not line.endswith(b"\n"):
                         break
                     self.offset += len(line)
-                    if match := self._offloaded.search(line):
+                    # llama-server loads the target before any speculative draft.
+                    if self.model_placement is None and (match := self._offloaded.search(line)):
                         gpu_layers, total_layers = map(int, match.groups())
                         if total_layers > 0 and gpu_layers <= total_layers:
                             self.model_placement = {"gpuLayers": gpu_layers, "totalLayers": total_layers}
+                    # Memory fitting may construct dry-run contexts before loading the
+                    # target. The first allocation after fitting belongs to the target.
+                    if "fit" not in self.marks or "fitted" in self.marks:
+                        for key, pattern in self._contexts:
+                            if key not in self.runtime_context and (match := pattern.search(line)):
+                                tokens = int(match[1])
+                                if tokens > 0:
+                                    self.runtime_context[key] = tokens
                     for key, marker, label in self._markers:
                         if key not in self.marks and marker in line and (time_match := self._timestamp.match(line)):
                             minutes, seconds, millis, micros = map(int, time_match.groups())
@@ -359,6 +373,7 @@ class _StartupLog:
 
 class GGUFServer:
     model_placement: dict[str, int] | None = None
+    runtime_context: dict[str, int] | None = None
 
     def __init__(
         self, executable: Path, model: Path, projector: Path | None, device: str, backend: str,
@@ -399,16 +414,13 @@ class GGUFServer:
             selected = self._select_device(executable, env, flags)
             if discovery_started is not None:
                 self.startup_timing["deviceDiscoveryMs"] = (time.perf_counter() - discovery_started) * 1000
-            gpu_layers = "0" if backend == "cpu" else str(
-                self.load_options["gpuLayers"]
-                if "gpuLayers" in self.load_options and self.load_options["gpuLayers"] is not None
-                else 999
-            )
+            requested_layers = self.load_options.get("gpuLayers")
+            gpu_layers = 0 if backend == "cpu" else ("auto" if requested_layers is None else requested_layers)
 
             def build_command(include_draft: bool) -> list[str]:
                 cmd = [
                     str(executable), "--model", str(model), "--device", selected, "--n-gpu-layers",
-                    gpu_layers,
+                    str(gpu_layers), "--fit", "on" if gpu_layers == "auto" else "off",
                     "--host", "127.0.0.1", "--port", str(port), "--api-key", self.key, "--no-webui",
                     "--ctx-size", str(context_size), "--parallel", "1", "--reasoning-format", "deepseek",
                     "--jinja", "--no-context-shift",
@@ -421,6 +433,8 @@ class GGUFServer:
                 ):
                     if option in self.load_options and self.load_options[option] is not None:
                         cmd.extend((flag, str(self.load_options[option])))
+                if self.load_options.get("offloadKvCache") is False:
+                    cmd.append("--no-kv-offload")
                 if include_draft and self.load_options.get("draftModelPath"):
                     cmd.extend(("--model-draft", str(self.load_options["draftModelPath"])))
                     cmd.extend(("--n-gpu-layers-draft", "0" if backend == "cpu" else "999"))
@@ -469,19 +483,21 @@ class GGUFServer:
             startup.read(notify=False)
             self.startup_timing.update(startup.timings())
             self.model_placement = startup.model_placement
-            if gpu_projector or backend == "metal":
+            self.runtime_context = startup.runtime_context or None
+            if gpu_projector or backend != "cpu":
                 verification_started = time.perf_counter()
                 placement = self.log_path.read_text(encoding="utf-8", errors="replace")
                 layers = self.model_placement
                 vision_offloaded = not gpu_projector or f"mtmd_backends: using {selected} backend" in placement
-                if not layers or layers["gpuLayers"] != layers["totalLayers"] or not vision_offloaded:
+                layers_match = layers and (gpu_layers == "auto" or layers["gpuLayers"] == min(gpu_layers, layers["totalLayers"]))
+                if not layers_match or not vision_offloaded:
                     projector_lines = [line.strip() for line in placement.splitlines() if "mtmd_backends:" in line]
                     detail = f" Layers: {layers['gpuLayers']}/{layers['totalLayers']}." if layers else ""
                     if projector_lines:
                         detail += f" {projector_lines[-1]}"
                     accelerator = metal_device_label if backend == "metal" else "Intel GPU"
-                    scope = "The chat model and vision projector" if gpu_projector else "The chat model"
-                    raise RuntimeError(f"{scope} could not load fully on {accelerator}. Free GPU memory and retry." + detail)
+                    scope = "The vision projector" if not vision_offloaded else "The requested model layers"
+                    raise RuntimeError(f"{scope} could not load on {accelerator}. Free GPU memory or adjust GPU offload." + detail)
                 self.startup_timing["placementVerificationMs"] = (time.perf_counter() - verification_started) * 1000
         except BaseException:
             # A server that never reached verified readiness cannot be reused.
@@ -622,6 +638,12 @@ class GGUFServer:
         tokens = self._post("/tokenize", {"content": template, "add_special": True}, cancellation)["tokens"]
         return len(tokens) + 384 * sum(bool(turn.get("imagePath")) for turn in messages)
 
+    @property
+    def _context_window(self) -> int:
+        runtime_context = self.runtime_context or {}
+        runtime_limit = runtime_context.get("maxTokens", runtime_context.get("allocatedTokens", self.context_size))
+        return min(self.context_size, runtime_limit)
+
     def _summarize(self, transcript: str, emit: Callable[[dict], None],
                    cancellation: CompletionCancellation) -> str:
         cancellation.check()
@@ -631,7 +653,7 @@ class GGUFServer:
             self.compaction_summaries[key] = cached
             return cached
         tokens = self._post("/tokenize", {"content": transcript, "parse_special": False}, cancellation)["tokens"]
-        half = self.context_size // 4
+        half = self._context_window // 4
         if len(tokens) > half * 2:
             before = self._post("/detokenize", {"tokens": tokens[:half]}, cancellation)["content"]
             after = self._post("/detokenize", {"tokens": tokens[-half:]}, cancellation)["content"]
@@ -734,11 +756,12 @@ class GGUFServer:
             }
         raw_requested = request.get("maxNewTokens")
         unlimited_output = raw_requested is None or int(raw_requested) <= 0
-        requested_tokens = self.context_size if unlimited_output else int(raw_requested)
+        context_window = self._context_window
+        requested_tokens = context_window if unlimited_output else int(raw_requested)
         # Leave room for history when fitting it, and let longer responses use the
         # remaining window once the prompt and any image overhead are measured.
-        reserved_tokens = min(1024, self.context_size // 4) if unlimited_output else min(requested_tokens, self.context_size // 2)
-        context_budget = self.context_size - 256
+        reserved_tokens = min(1024, context_window // 4) if unlimited_output else min(requested_tokens, context_window // 2)
+        context_budget = context_window - 256
         history = recent_images(request["messages"])
         if system := (request.get("systemPrompt") or "").strip():
             history = [{"role": "system", "content": system}, *history]
@@ -766,7 +789,7 @@ class GGUFServer:
 
         passages = request.get("documentPassages") or []
         preferred_budget = context_budget - reserved_tokens
-        document_reserve = min(self.context_size // 4, 2048) if passages else 0
+        document_reserve = min(context_window // 4, 2048) if passages else 0
         for budget in dict.fromkeys((preferred_budget - document_reserve, preferred_budget, context_budget - 1)):
             try:
                 history, memory = fit(budget)

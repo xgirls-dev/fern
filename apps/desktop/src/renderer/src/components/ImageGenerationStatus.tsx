@@ -1,9 +1,5 @@
-import { useEffect, useState } from "react";
+import { GenerationTimer } from "./GenerationTimer";
 import { Button } from "./ui/controls";
-
-function elapsedSeconds(startedAt: number): number {
-  return Math.max(0, Math.floor(Date.now() / 1000 - startedAt));
-}
 
 interface Props {
   logs: string[];
@@ -44,21 +40,13 @@ function renderProgress(logs: string[]) {
   };
 }
 export function ImageGenerationStatus({ logs, phase, startedAt, stopping, onStop }: Props) {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (startedAt == null) return;
-    const timer = window.setInterval(() => setTick((v) => v + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [startedAt]);
-
-  const elapsed = startedAt != null ? elapsedSeconds(startedAt) : null;
   const progress = renderProgress(logs);
   return <div className="generation-progress-strip">
     <div className="generation-progress-header">
       <span className="generation-phase" role="status">
         {stopping ? "Stopping generation…" : progress.generating || progress.percent !== null ? progress.label : phase ?? progress.label}
       </span>
-      {elapsed != null && <span className="generation-elapsed" role="timer">{elapsed}s elapsed</span>}
+      {startedAt != null && <GenerationTimer startedAt={startedAt} />}
       <Button className="generation-stop" variant="danger" disabled={stopping} aria-label="Stop generation" onClick={onStop}>
         {stopping ? "Stopping…" : "Stop"}
       </Button>

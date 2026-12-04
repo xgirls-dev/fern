@@ -1,6 +1,6 @@
+import { chatModelLoader, chooseChatModel, useChatModelOnNextReply } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
-import { chooseSelectOption } from "./select-option.mjs";
 import { chooseMessageAction, fixture, savedTextWorkspace } from "./ui-fixture.mjs";
 
 const threadId = "text-thread-memory";
@@ -29,8 +29,8 @@ const { page, state, errors, close } = await fixture({
 const button = (name) => page.getByRole("button", { name, exact: true });
 const composer = page.getByRole("textbox", { name: "Message", exact: true });
 const reply = page.getByRole("article", { name: "Model response", exact: true }).last();
-const settings = page.getByRole("complementary", { name: "Chat settings panel", exact: true });
-const context = settings.getByRole("spinbutton", { name: "Context length (tokens)" });
+const loader = chatModelLoader(page);
+const context = loader.getByRole("spinbutton", { name: "Context length (tokens)" });
 const loading = page.getByRole("article", { name: "Response in progress", exact: true });
 const nextDraft = "Keep this follow-up in the composer.";
 
@@ -76,9 +76,8 @@ try {
   await expect(context).toBeFocused();
   await expect(context).toHaveValue("8192");
   await context.fill("1024");
-  await context.press("Escape");
-  await expect(settings).toHaveCount(0);
-  await expect(reply.getByRole("button", { name: "Choose model", exact: true })).toBeFocused();
+  await useChatModelOnNextReply(page);
+  await expect(loader).toHaveCount(0);
   await expect(composer).toHaveValue(nextDraft);
   await reply.getByRole("button", { name: "Retry response", exact: true }).click();
   await expect.poll(() => state.textRequests.length).toBe(2);
@@ -90,10 +89,8 @@ try {
   await expect(reply.getByRole("button", { name: "Choose model", exact: true })).toBeVisible();
   await expect(reply.getByRole("button", { name: "Adjust context", exact: true })).toHaveCount(0);
   await reply.getByRole("button", { name: "Choose model", exact: true }).click();
-  const model = settings.getByRole("combobox", { name: "Settings model", exact: true });
-  await expect(model).toBeFocused();
-  await chooseSelectOption(model, "Smaller OpenVINO model");
-  await button("Close chat settings").click();
+  await expect(loader.getByRole("combobox", { name: "Search chat models" })).toBeFocused();
+  await chooseChatModel(page, "Smaller OpenVINO model");
   await expect(composer).toHaveValue(nextDraft);
   await reply.getByRole("button", { name: "Retry response", exact: true }).click();
   await expect.poll(() => state.textRequests.length).toBe(3);

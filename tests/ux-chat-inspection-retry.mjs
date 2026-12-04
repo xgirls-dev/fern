@@ -1,3 +1,4 @@
+import { useChatModelOnNextReply } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { chooseSelectOption } from "./select-option.mjs";
@@ -33,9 +34,11 @@ try {
   await page.locator(".sidebar-new-button").click();
   await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
   await page.getByRole("button", { name: "Chat settings", exact: true }).click();
+  await page.getByRole("button", { name: "Configure chat model", exact: true }).click();
   await page.getByRole("spinbutton", { name: /^Context length/ }).fill("12288");
   await page.getByText("Advanced model loading", { exact: true }).click();
   await chooseSelectOption(page.getByLabel("Flash Attention", { exact: true }), "On");
+  await useChatModelOnNextReply(page);
   await page.getByRole("button", { name: "Close chat settings", exact: true }).click();
   const prompt = "Make a red poster";
   await page.getByRole("textbox", { name: "Message", exact: true }).fill(prompt);

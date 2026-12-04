@@ -27,7 +27,7 @@ import api_server as api
 import chat_documents
 import text_model_download as download
 from text_model_registry import TextModelRegistry, REQUIRED_FILES
-from text_generation_process import TextGenerationProcess, TextWorkerError
+from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_generation_worker import resolve_text_device, run as run_text_worker
 from text_model_download import INSTALL_MARKER, MINIMUM_FREE_BYTES, model_spec
 from text_model_download import PREPARING_MODEL_FILES, check_download_pause
@@ -36,6 +36,7 @@ from text_model_download import PREPARING_MODEL_FILES, check_download_pause
 class TextThreadsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.folder = self.root / "external-model"
         self.folder.mkdir()
@@ -45,9 +46,6 @@ class TextThreadsTests(unittest.TestCase):
         (self.folder / "tokenizer_config.json").write_text(json.dumps({"chat_template": "{{messages}}"}))
         self.registry = TextModelRegistry(self.root / "data" / "models.json")
         self.model = self.registry.add(str(self.folder))
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def test_registration_is_idempotent_and_never_removes_external_files(self):
         self.assertEqual(self.model["id"], self.registry.add(str(self.folder))["id"])
@@ -137,6 +135,86 @@ finally:
         finally:
             worker.close()
 
+    def test_compute_selection_is_per_request_for_gguf_and_per_worker_for_openvino(self):
+        script = self.root / "text_generation_worker.py"
+        script.write_text("""import json, os, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    print("FERN_TEXT_EVENT:" + json.dumps({"type": "result", "workerPid": os.getpid(),
+        "device": request.get("device", sys.argv[2])}), flush=True)
+""", encoding="utf-8")
+        model = self.root / "text.gguf"
+        model.touch()
+        worker = TextGenerationProcess()
+        self.addCleanup(worker.close)
+
+        def run(path, device):
+            return worker.generate(
+                model_path=str(path), device=device,
+                command=build_text_worker_command(self.root, {"path": str(path)}, device),
+                request={}, cwd=self.root, env=dict(os.environ),
+                on_token=lambda _: None, on_phase=lambda _: None,
+            )
+
+        with patch("text_generation_process.validate_model_files"):
+            gguf = [run(model, device) for device in ("GPU", "AUTO", "CPU")]
+        self.assertEqual([result["device"] for result in gguf], ["GPU", "AUTO", "CPU"])
+        self.assertEqual(len({result["workerPid"] for result in gguf}), 1)
+        legacy = [run(self.folder, device) for device in ("GPU", "CPU")]
+        self.assertEqual([result["device"] for result in legacy], ["GPU", "CPU"])
+        self.assertNotEqual(legacy[0]["workerPid"], legacy[1]["workerPid"])
+
+    def test_developer_completion_reuses_the_live_gguf_profile(self):
+        script = self.root / "text_generation_worker.py"
+        script.write_text("""import json, os, sys
+device = sys.argv[2]
+profile = None
+for line in sys.stdin:
+    request = json.loads(line)
+    if request.get("op") == "shutdown":
+        break
+    current = {"contextSize": request["contextSize"], "loadOptions": request.get("loadOptions", {})}
+    if current != profile:
+        print("FERN_TEXT_EVENT:" + json.dumps({"type": "residency", "model": {
+            "backend": "vulkan", "device": "CPU" if device == "CPU" else "GPU", "gguf": current,
+        }}), flush=True)
+        profile = current
+    print("FERN_TEXT_EVENT:" + json.dumps({"type": "result", "workerPid": os.getpid(), "gguf": profile}), flush=True)
+""", encoding="utf-8")
+        model = {**self.model, "format": "gguf", "maxContextSize": 32768}
+        other = {**model, "id": "other-model", "path": str(self.root / "other.gguf")}
+        profile = {"contextSize": 12289, "loadOptions": {"gpuLayers": 12, "microBatch": 256}}
+        worker = TextGenerationProcess()
+        self.addCleanup(worker.close)
+        deck = Mock(worker_for_model=Mock(return_value=worker), speculative_config=Mock(return_value=None))
+
+        with (
+            patch.object(api, "MODEL_DECK", deck),
+            patch.object(api, "SCRIPTS", self.root),
+            patch.object(api, "_developer_busy_reason", return_value=None),
+            patch("text_generation_process.validate_model_files"),
+        ):
+            loaded = worker.generate(
+                model_path=model["path"], device="AUTO",
+                command=[str(Path(sys.executable)), "-u", str(script), model["path"], "AUTO"],
+                request={"op": "load", "modelId": model["id"], **profile}, cwd=self.root, env=dict(os.environ),
+                on_token=lambda _: None, on_phase=lambda _: None,
+            )
+            revision = worker.residency_revision()
+            reply = api._run_developer_completion(
+                {"model": model, "messages": [{"role": "user", "content": "Hello."}]},
+                lambda _: None, lambda _: None, threading.Event(),
+            )
+            self.assertEqual(reply["workerPid"], loaded["workerPid"])
+            self.assertEqual(reply["gguf"], profile)
+            self.assertEqual(worker.residency_revision(), revision)
+            cold = api._run_developer_completion(
+                {"model": other, "messages": [{"role": "user", "content": "Hello."}]},
+                lambda _: None, lambda _: None, threading.Event(),
+            )
+            self.assertEqual(cold["gguf"], {"contextSize": 16384, "loadOptions": {}})
+            self.assertEqual(worker.resident_model()["modelId"], other["id"])
+
     def test_unload_releases_engine_when_the_worker_cannot_reap_it(self):
         script = self.root / "unload_fixture.py"
         script.write_text("""import json, os, subprocess, sys, time
@@ -144,7 +222,8 @@ sys.stdin.readline()
 engine = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for event in (
-    {"type": "residency", "model": {"backend": "cpu", "device": "CPU", "enginePid": engine.pid}},
+    {"type": "residency", "model": {"backend": "cpu", "device": "CPU", "enginePid": engine.pid,
+                                    "modelPlacement": {"gpuLayers": 0, "totalLayers": 25}}},
     {"type": "result", "workerPid": os.getpid(), "enginePid": engine.pid},
 ):
     print("FERN_TEXT_EVENT:" + json.dumps(event), flush=True)
@@ -166,7 +245,10 @@ os._exit(0)
                     )
                     engine = psutil.Process(started["enginePid"])
                     self.assertEqual(engine.ppid(), started["workerPid"])
-                    self.assertIsNotNone(worker.resident_model())
+                    self.assertEqual(worker.resident_model(), {
+                        "modelId": model_id, "backend": "cpu", "device": "CPU",
+                        "modelPlacement": {"gpuLayers": 0, "totalLayers": 25},
+                    })
                     with patch("text_generation_process.UNLOAD_TIMEOUT", 0.25):
                         worker.unload(model_id)
                     self.assertFalse(psutil.pid_exists(started["workerPid"]))
@@ -1122,6 +1204,11 @@ for line in sys.stdin:
             payload = {"requestId": "load-model", "threadId": "text-thread-preload", "modelId": self.model["id"],
                        "device": "CPU", "contextSize": 4096, "jobOnly": True}
             try:
+                with patch.object(api.MODEL_DECK, "is_loading", return_value=True):
+                    with self.assertRaises(urllib.error.HTTPError) as busy_deck:
+                        post("/models/load", payload)
+                    with busy_deck.exception as rejection:
+                        self.assertIn("active Model Deck load", rejection.read().decode())
                 code, response = post("/models/load", payload)
                 self.assertEqual(code, 202)
                 self.assertTrue(response["textJob"]["modelLoad"])
@@ -1142,6 +1229,7 @@ for line in sys.stdin:
                 self.assertEqual(job["status"], "complete")
                 self.assertEqual(job["partialText"], "")
                 self.assertEqual(job["residentModel"], resident)
+                self.assertEqual(job["residentModels"], [{"slotId": "slot-a", **resident}])
                 request = worker.generate.call_args.kwargs["request"]
                 self.assertEqual(request["op"], "load")
                 self.assertEqual(request["contextSize"], 4096)
@@ -1149,6 +1237,45 @@ for line in sys.stdin:
             finally:
                 ready.set()
                 server.shutdown()
+
+    def test_cancelled_load_only_unloads_a_new_engine(self):
+        model_id = self.model["id"]
+        resident = {"modelId": model_id, "backend": "openvino", "device": "CPU"}
+        payload = {"modelLoad": True, "modelId": model_id, "device": "CPU", "contextSize": 4096}
+
+        for mode in ("before-load", "reuse", "new"):
+            with (
+                self.subTest(mode=mode),
+                patch.object(api, "TEXT_MODEL_REGISTRY", self.registry),
+                patch.object(api, "TEXT_GENERATION_WORKER") as worker,
+                patch.object(api, "apple_silicon", return_value=False),
+                patch.dict(api.TEXT_JOB, id="load", modelId=model_id, status="running"),
+            ):
+                cancel = threading.Event()
+                worker.resident_model.return_value = resident
+                worker.residency_revision.side_effect = (1, 2 if mode == "new" else 1)
+
+                def load(**_kwargs):
+                    cancel.set()
+                    return {"type": "result", "backend": "openvino", "device": "CPU"}
+
+                def unload(_model_id):
+                    worker.resident_model.return_value = None
+
+                worker.generate.side_effect = load
+                worker.unload.side_effect = unload
+                if mode == "before-load":
+                    cancel.set()
+                api.run_text_generation(payload, "load", cancel)
+
+                self.assertEqual(api.TEXT_JOB["status"], "stopped")
+                self.assertEqual(worker.generate.call_count, 0 if mode == "before-load" else 1)
+                if mode == "new":
+                    worker.unload.assert_called_once_with(model_id)
+                    self.assertEqual(api.TEXT_JOB["residentModels"], [])
+                else:
+                    worker.unload.assert_not_called()
+                    self.assertEqual(api.TEXT_JOB["residentModels"], [{"slotId": "slot-a", **resident}])
 
     def test_unload_guard_and_registry_through_the_api(self):
         with (
@@ -1179,8 +1306,8 @@ for line in sys.stdin:
                     self.assertEqual(response.code, 400)
                 worker.unload.assert_not_called()
                 with patch.dict(api.TEXT_JOB, status="complete"):
-                    worker.resident_model.return_value = None
-                    self.assertEqual(unload(model_id), {"residentModel": None})
+                    worker.unload.side_effect = lambda _model: setattr(worker.resident_model, "return_value", None)
+                    self.assertEqual(unload(model_id), {"residentModel": None, "residentModels": []})
                     worker.unload.assert_called_once_with(model_id)
                     with urllib.request.urlopen(f"{base}/status", timeout=5) as response:
                         status = json.load(response)

@@ -65,11 +65,12 @@ await page.route("**/fixture/backend-retry", (route) => {
 await page.route("**/api/video/generate", (route) => {
   generated = route.request().postDataJSON();
   const id = ["1760000000000-aabb1232", "1760000000000-aabb1233", clip.id][generationCount++];
-  job = { ...idle, id, threadId: generated.threadId, status: "running", phase: "Generating frames on Intel GPU…",
+  job = { ...idle, id, threadId: generated.threadId, startedAt: Date.now() / 1000 - 76, status: "running", phase: "Generating frames on Intel GPU…",
     logs: ["Preparing video…", "Loading Wan 2.2 on Intel GPU…", "Generating frames on Intel GPU…"] };
   return route.fulfill({ status: 202, json: { job } });
 });
 await page.route("**/api/video/stop", async (route) => {
+  assert.deepEqual(route.request().postDataJSON(), { jobId: job.id });
   if (holdStop) {
     lateStop = route;
     return;
@@ -121,6 +122,10 @@ try {
   await page.getByRole("textbox", { name: "Motion prompt" }).fill(clip.prompt);
   await begin.click();
   await actions.getByText("Generating frames on Intel GPU…").waitFor();
+  const timer = actions.getByRole("timer");
+  await expect(timer).toHaveText(/^1m \d+s elapsed$/);
+  const firstTick = await timer.innerText();
+  await expect(timer).not.toHaveText(firstTick);
   assert.equal(generated.prompt, clip.prompt);
   assert.equal(generated.seed, 42);
   assert(generated.referenceImage.startsWith("data:image/png;base64,"));
@@ -146,6 +151,7 @@ try {
   await expect(scrollback).toContainText("Decoding the clip…");
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(actions.getByText("Generation stopped.")).toBeVisible();
+  await expect(timer).toHaveCount(0);
   await expect(scrollback).toContainText("Generation stopped.");
   const restart = page.getByRole("button", { name: "Restart local service", exact: true });
   const reportServiceExit = () => page.evaluate((message) => {
@@ -186,14 +192,28 @@ try {
   assert.equal(restartCount, 2);
   assert.equal(fullRecoveryReads, 2);
   await page.getByRole("button", { name: "Save WebM" }).waitFor();
+  const previewVideo = page.locator(".video-preview video");
   if (process.env.FERN_TEST_WEBM) {
-    const actual = await page.locator("video").evaluate(async (element) => {
+    const clipButton = page.getByRole("button", { name: clip.prompt, exact: true });
+    await clipButton.scrollIntoViewIfNeeded();
+    const thumbnail = clipButton.locator("video");
+    await expect(thumbnail).toBeVisible();
+    await expect(thumbnail).not.toHaveAttribute("poster");
+    await expect(previewVideo).not.toHaveAttribute("poster");
+    const actual = await previewVideo.evaluate(async (element) => {
       await element.play();
       return { width: element.videoWidth, height: element.videoHeight, duration: element.duration };
     });
     assert.equal(actual.width, clip.width);
     assert.equal(actual.height, clip.height);
     assert(Math.abs(actual.duration - clip.duration) < 0.08);
+    await page.locator(".studio-sidebar").getByRole("button", { name: "Library", exact: true }).click();
+    const libraryVideo = page.locator(".library-card--video video");
+    await expect(libraryVideo).toBeVisible();
+    await expect(libraryVideo).not.toHaveAttribute("poster");
+    await foxThread.click();
+  } else {
+    await expect(previewVideo).toHaveAttribute("poster", /video-frame\.png$/);
   }
   await Promise.all([
     page.waitForResponse((response) => response.url().endsWith("/fixture/export-video")),

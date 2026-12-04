@@ -83,16 +83,11 @@ jobs:
         with:
           name: fern-macos-arm64-preview
           path: ${{ runner.temp }}/fern-preview
-      - name: Run first chat, Stop, and cached conversation in the packaged app
-        env:
-          FERN_E2E_EXPECT_BUNDLED_METAL: ${{ inputs.precompiled_metal || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[test-macos-metal-bundle]')) }}
+      - name: Unpack the Apple Silicon preview
+        id: unpack
         run: |
           preview="$RUNNER_TEMP/fern-preview"
           ditto -x -k "$preview"/Fern-*-macOS-arm64-preview.zip "$preview"
-          FERN_E2E_EXECUTABLE="$preview/Fern.app/Contents/MacOS/Fern" \
-            FERN_E2E_TEXT_MODEL_ROOT="$preview/models/text" \
-            FERN_E2E_ARTIFACTS="$preview/proof" \
-            node apps/desktop/e2e/gguf-smoke.mjs
       - name: Run GPU inference with the packaged runtime
         run: |
           preview="$RUNNER_TEMP/fern-preview"
@@ -100,6 +95,16 @@ jobs:
           FERN_TEXT_MODEL_ROOT="$preview/models/text" \
             "$app/Contents/Resources/runtime/python-home/bin/python3.12" -B \
               apps/desktop/e2e/macos-gpu-smoke.py "$app" "$preview/proof"
+      - name: Run first chat, Stop, and cached conversation in the packaged app
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        env:
+          FERN_E2E_EXPECT_BUNDLED_METAL: ${{ inputs.precompiled_metal || (github.event_name == 'pull_request' && contains(github.event.pull_request.title, '[test-macos-metal-bundle]')) }}
+        run: |
+          preview="$RUNNER_TEMP/fern-preview"
+          FERN_E2E_EXECUTABLE="$preview/Fern.app/Contents/MacOS/Fern" \
+            FERN_E2E_TEXT_MODEL_ROOT="$preview/models/text" \
+            FERN_E2E_ARTIFACTS="$preview/proof" \
+            node apps/desktop/e2e/gguf-smoke.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -33,6 +33,7 @@ import { ChatDocumentAttachments } from "./ChatDocuments";
 import { ArtifactDrawer, type ChatArtifact } from "./ArtifactDrawer";
 import { PersonaDialog } from "./PersonaDialog";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
+import type { ChatModelLoaderOptions } from "./ChatModelLoader";
 import { TextSettingsInspector } from "./TextSettingsInspector";
 import { loadChatPersonas } from "../lib/chatPersonas";
 
@@ -61,7 +62,7 @@ import { notify } from "../lib/notifications";
 import { canContinueTextReply, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, latestTextPrompt, matchesTextMessage, messageImages, recommendedTextModelIssue, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
-import { chatTokenLimits, ggufLoadOptions, isTextModelInstalling, type ChatPane, type GgufLoadOptions, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
+import { chatTokenLimits, isTextModelInstalling, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
 import type { SetupTask } from "../lib/modelSetup";
 import type { ImageRecord } from "../lib/types";
 
@@ -178,6 +179,7 @@ export interface TextWorkspaceProps {
   backendRestarting?: boolean;
   onRestartBackend?: () => void;
   onSetupModels: (task: SetupTask, threadId: string) => void;
+  onOpenModelLoader: (threadId: string, options?: ChatModelLoaderOptions) => void;
   focusRequested: boolean;
   onFocusRequestHandled: () => void;
   findRequest?: { threadId: string; query: string } | null;
@@ -194,13 +196,12 @@ export interface TextWorkspaceProps {
 }
 
 export function TextWorkspace({ active = true, studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
-  sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, focusRequested, onFocusRequestHandled,
+  sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, onOpenModelLoader, focusRequested, onFocusRequestHandled,
   findRequest, onFindRequestHandled, imageGpuAvailable,
   onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper,
   arenaActive = false, arenaRunning = false }: TextWorkspaceProps) {
   const { status, statusError, actionError } = studio;
   const busy = studio.busy || arenaRunning;
-  const { refreshModels } = studio;
   const { id: threadId, messages, draftImage, draftContextImage: draftContextName } = activeThread;
   const fieldPrefix = useId() + "-";
   const inspectorId = fieldPrefix + "chat-inspector";
@@ -273,7 +274,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   useEffect(() => {
     setActiveArtifact(null);
   }, [activeThread.id]);
-  useEffect(() => { if (panel === "settings") void refreshModels(); }, [panel, refreshModels]);
   const inspectorOpen = panel !== null;
   const openModels = useCallback(() => {
     setPanel(null);
@@ -281,22 +281,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   }, [draftContextName, draftImage, onSetupModels, threadId]);
   const openImageSetup = () => { setPanel(null); onSetupModels("chat-image", activeThread.id); };
   const panelRef = useRef<HTMLElement>(null);
-  const contextSetting = useRef<HTMLInputElement>(null);
-  const modelSetting = useRef<HTMLButtonElement>(null);
-  const manageModels = useRef<HTMLButtonElement>(null);
-  const loadModelControl = useRef<HTMLButtonElement | null>(null);
-  const bindLoadModel = useCallback((button: HTMLButtonElement | null) => {
-    if (!button && loadModelControl.current === document.activeElement) manageModels.current?.focus({ preventScroll: true });
-    loadModelControl.current = button;
-  }, []);
-  const unloadModelControl = useRef<HTMLButtonElement | null>(null);
-  const bindUnloadModel = useCallback((button: HTMLButtonElement | null) => {
-    if (!button && unloadModelControl.current === document.activeElement) manageModels.current?.focus({ preventScroll: true });
-    unloadModelControl.current = button;
-  }, []);
-  const recoverySetting = useRef<"context" | "model" | undefined>(undefined);
-  const recoveryTrigger = useRef<HTMLButtonElement | null>(null);
-  const [recoveryFocus, requestRecoveryFocus] = useState(0);
   const panelTrigger = useRef<HTMLButtonElement>(null);
   const findTrigger = useRef<HTMLButtonElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
@@ -390,24 +374,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const deletion = deletions?.at(-1);
   const deletionCount = deletions?.length ?? 0;
   const dismissDeletionLabel = deletionCount > 1 ? "Dismiss undo for all deletions" : "Dismiss deletion notice";
-  const { models, recommendedModels, ggufAvailable, ggufUnavailableReason, runtimeAvailable, runtimeError, residentModel } = status;
-  const runningModelId = status.job.status === "running" ? status.job.modelId : null;
-  const { modelOptions, settingsModelOptions } = useMemo(() => {
-    const runtime = { ggufAvailable, ggufUnavailableReason, runtimeAvailable, runtimeError,
-      residentModel: statusError ? undefined : residentModel, runningModelId };
-    const catalogIds = new Set(models.map((model) => model.id));
-    const local = models.map((model) => {
-      const readiness = textModelReadiness(runtime, model);
-      return { value: model.id, label: model.name, description: readiness.label, disabled: !readiness.usable };
-    });
-    return {
-      modelOptions: [...local, ...(recommendedModels ?? []).filter((model) => !model.installed && !catalogIds.has(model.id))
-        .map((model) => ({ value: model.id, label: model.name, description: "Not installed", disabled: true }))],
-      settingsModelOptions: local.map((option) => ({
-        ...option, label: option.disabled ? `${option.label} · ${option.description}` : option.label,
-      })),
-    };
-  }, [models, recommendedModels, ggufAvailable, ggufUnavailableReason, runtimeAvailable, runtimeError, residentModel, runningModelId, statusError]);
+  const { models, residentModel } = status;
   const installedModels = useMemo(() => models.filter((model) => model.installed), [models]);
   const selectedModel = resolveTextModel(status, activeThread) ?? "";
   const modelRecord = models.find((model) => model.id === selectedModel);
@@ -546,7 +513,12 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     : !modelAvailable ? { label: "Download a local model to start chatting.", action: { label: "Browse models", run: openModels } }
     : runtimeIssue ? { label: "The selected model can’t run right now.", detail: runtimeIssue, tone: "error", action: modelSetupAction }
     : null;
-  const localError = actionError && (actionError.threadId ? actionError.threadId === threadId : focused) ? actionError : null;
+  const actionErrorHere = actionError && (actionError.threadId ? actionError.threadId === threadId : focused) ? actionError : null;
+  const loadAttempt = studio.modelLoadAttempts.get(threadId);
+  const failedLoad = loadAttempt?.failure;
+  const localError = actionErrorHere ?? (failedLoad && {
+    message: failedLoad.message, recovery: "model-load" as const, modelId: loadAttempt.settings.modelId,
+  });
   const catalogNotice = reconnecting || modelNotice?.tone === "error" ? null : catalogError;
   const undoBlocked = responseHere;
   const startingLabel = replyPaused ? "Still starting the response…" : "Starting response…";
@@ -715,33 +687,18 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   }, [activeThread.id, promptEdit]);
 
   const closePanel = () => {
-    const trigger = recoveryTrigger.current;
-    recoveryTrigger.current = null;
     setPanel(null);
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-    else panelTrigger.current?.focus();
+    panelTrigger.current?.focus();
   };
 
   useEffect(() => {
-    if (!inspectorOpen) {
-      recoveryTrigger.current = null;
-      recoverySetting.current = undefined;
-      return;
-    }
-    if (!focused) return;
-    const target = recoverySetting.current;
-    recoverySetting.current = undefined;
-    const field = target === "context" ? contextSetting.current : target === "model" ? modelSetting.current : null;
-    (field ?? panelRef.current)?.focus();
-  }, [focused, inspectorOpen, recoveryFocus]);
+    if (focused && inspectorOpen) panelRef.current?.focus();
+  }, [focused, inspectorOpen]);
 
-  const openRecoverySetting = useCallback((target: "context" | "model", trigger: HTMLButtonElement) => {
-    recoveryTrigger.current = trigger;
-    recoverySetting.current = target;
-    setFindThreadId(null);
-    setPanel("settings");
-    requestRecoveryFocus((request) => request + 1);
-  }, []);
+  const openRecoverySetting = useCallback((target: "context" | "model") => {
+    onOpenModelLoader(threadId, { focusContext: target === "context" });
+  }, [onOpenModelLoader, threadId]);
+  const openComposerModelLoader = useCallback(() => onOpenModelLoader(threadId), [onOpenModelLoader, threadId]);
 
   const [fetchingUrl, setFetchingUrl] = useState(false);
   const canSend = studio.attachmentReady && !busy && !attachingImage && !searchingWeb && modelAvailable && !runtimeIssue && !incompatibleImages && !draftTooLong && (!!activeThread.draft.trim() || hasDraftImage);
@@ -1274,18 +1231,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     setMentionIndex(0);
   }, [mentionMatch?.query]);
   const canReduceContext = selected?.format === "gguf" && tokenLimits.contextSize > tokenLimits.contextMinimum;
-  const loadOptions = ggufLoadOptions(activeThread.loadOptions, tokenLimits.contextSize);
-  const loadedModel = !statusError && residentModel?.modelId === selected?.id ? residentModel : undefined;
-  const loadedSettings = panel === "settings" && !busy ? loadedModel?.gguf : undefined;
-  const unloading = studio.unloadingModel;
-  const loadsOnNextReply = status.supportsModelUnload && modelAvailable && !runtimeIssue && !statusError && !busy && !loadedModel;
-  const contextNeedsReload = loadedSettings && loadedSettings.contextSize !== tokenLimits.contextSize;
-  const optionsNeedReload = loadedSettings && (Object.keys({ ...loadedSettings.loadOptions, ...loadOptions }) as Array<keyof GgufLoadOptions>)
-    .some((key) => loadedSettings.loadOptions[key] !== loadOptions[key]);
-  const reloadReason = contextNeedsReload && optionsNeedReload ? "Context length and loading options changed."
-    : contextNeedsReload ? "Context length changed." : optionsNeedReload ? "Loading options changed." : null;
-  const showLoad = status.supportsModelLoad
-    && (loadingModel || (selected && !runtimeIssue && !statusError && (!loadedModel || reloadReason)));
   const imageModel = activeThread.imageModel === "auto" ? imageModels[0] : imageModels.find((item) => item.id === activeThread.imageModel);
   const imageSettings = imageModel ? chatImageSettings(imageModel, activeThread.imageRenderSettings?.[imageModel.id]) : undefined;
   const imageErrors = imageModel && imageSettings ? chatImageErrors(imageModel, imageSettings) : undefined;
@@ -1297,8 +1242,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   };
   const updateSampling = (update: Partial<TextSamplingSettings>) =>
     studio.updateThread(activeThread.id, { sampling: { ...activeThread.sampling, ...update } });
-  const updateLoadOptions = (update: Partial<GgufLoadOptions>) =>
-    studio.updateThread(activeThread.id, { loadOptions: { ...activeThread.loadOptions, ...update } });
   const showPanel = (view: "settings" | "image") => setPanel(view);
   const renderChatImage = useCallback((image: GeneratedChatImage, message?: TextMessage, { preview = false, reviewOnly = false, showFindCaption = false }: {
     preview?: boolean; reviewOnly?: boolean; showFindCaption?: boolean;
@@ -1386,9 +1329,9 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       canRetry={latest && canRetry}
       memoryRecovery={latest && !preview && !live && !user && !busy && message.errorCode === "out-of-memory"
         ? canReduceContext && !message.generatedImage
-          ? { label: "Adjust context", run: (trigger) => openRecoverySetting("context", trigger) }
+          ? { label: "Adjust context", run: () => openRecoverySetting("context") }
           : (promptNeedsVision || message.generatedImage ? hasAlternativeVisionModel : hasAlternativeModel)
-            ? { label: "Choose model", run: (trigger) => openRecoverySetting("model", trigger) }
+            ? { label: "Choose model", run: () => openRecoverySetting("model") }
             : { label: "Browse models", run: openModels }
         : undefined}
       onContinue={latest && !preview && !live && canContinueTextReply(message) ? continueReply : undefined}
@@ -1441,7 +1384,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const chatErrorNotice = (failedStop || localError) && <InlineNotice tone="error" announce actions={<>
     {failedStop && <Button variant="secondary" onClick={() => {
       if (panel === "settings") {
-        (loadModelControl.current ?? panelRef.current)?.focus({ preventScroll: true });
+        panelRef.current?.focus({ preventScroll: true });
         studio.stop(threadId);
       } else stopFromComposer();
     }}>{loadingModel ? "Try cancelling again" : "Try stopping again"}</Button>}
@@ -1451,14 +1394,22 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       panelRef.current?.focus({ preventScroll: true });
       studio.dismissActionError(localError);
     }}>Open image settings</Button>}
+    {!failedStop && (localError?.recovery === "model-settings" || localError?.recovery === "model-load") &&
+      <Button variant="secondary" onClick={() => {
+        onOpenModelLoader(threadId, {
+          modelId: localError.recovery === "model-load" ? localError.modelId : selected?.id,
+          returnFocus: inputRef.current,
+        });
+        if (actionErrorHere?.recovery === "model-settings") studio.dismissActionError(actionErrorHere);
+      }}>Open model load settings</Button>}
     <Button variant="ghost" onClick={() => {
-      const focus = panel === "settings" ? loadModelControl.current ?? panelRef.current : inputRef.current;
+      const focus = panel === "settings" ? panelRef.current : inputRef.current;
       focus?.focus({ preventScroll: true });
       if (failedStop) studio.dismissStopFailure(failedStop.id);
-      else if (localError) studio.dismissActionError(localError);
+      else if (actionErrorHere) studio.dismissActionError(actionErrorHere);
+      else if (failedLoad) studio.clearModelLoadAttempt(threadId, loadAttempt.id);
     }}>Dismiss error</Button>
   </>}>{failedStop?.message ?? localError?.message}</InlineNotice>;
-  const loadProgressInInspector = loadingModel && panel === "settings";
   const paneName = split ? pane === "primary" ? "Left chat" : "Right chat" : undefined;
 
   return (
@@ -1867,7 +1818,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
           <TextComposerControls busy={busy} canAttach={canAttach} canSend={canSend} cancellingLoad={loadingModel} documentCount={documents.length}
             draftLong={activeThread.draft.length >= 160 || activeThread.draft.split("\n").length >= 3}
             hasDraft={activeThread.draft.trim().length > 0}
-            focused={focused}
             imageTooltip={activeThread.draftContextImage ? "Remove the selected conversation image to attach a new file"
               : attachingImage ? "Attaching image…" : "Attach chat image · Paste or drop an image"}
             mcpServers={mcpServers}
@@ -1881,20 +1831,19 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
             voiceRecording={voice.recording}
             voiceTranscribing={voice.transcribing}
             onToggleVoice={voice.toggle}
-            mode={selected?.supportsReasoning ? activeThread.mode : undefined} model={selectedModel} models={modelOptions}
+            mode={selected?.supportsReasoning ? activeThread.mode : undefined} modelName={modelRecord?.name}
             responding={canStop} searchingWeb={searchingWeb} stopping={stopping} stopRef={bindStopControl}
             sendTooltip={responseHere ? "" : attachingImage ? "Attaching image…"
               : activity || unavailableReason || (draftTooLong ? PROMPT_LIMIT_MESSAGE : "Send message")}
             onAttachDocuments={stageDocuments} onAttachImage={stageAttachment} onChangeMode={changeMode}
-            onChangeModel={changeModel}
             onClearDraft={handleClearDraft}
-            onManageModels={openModels} onOpenModelPicker={studio.refreshModels} onStop={stopFromComposer} />
+            onOpenModelPicker={openComposerModelLoader} onStop={stopFromComposer} />
         </ComposerSurface>
         {draftTooLong && <p id={draftLimitId} role="status" className="text-composer-limit">{PROMPT_LIMIT_MESSAGE} Shorten the draft or choose a GGUF model.</p>}
         <div className="text-composer-hint">
           <div className="text-composer-hint-copy">
             <span className={showPhaseInReply ? "sr-only" : undefined} role="status" aria-atomic="true">
-              {modelNotice || loadProgressInInspector ? "" : activity || unavailableReason}</span>
+              {modelNotice ? "" : activity || unavailableReason}</span>
             {otherResponseThread && <Button variant="ghost" className="text-open-running" onClick={() => onOpenRunningChat(otherResponseThread.id)}>Open running chat</Button>}
             {composerHint && <span className="text-keyboard-hint" data-essential={showDraftCount || !!stopHint || undefined}>{composerHint}</span>}
             {liveTelemetry && (
@@ -1965,35 +1914,18 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
           fieldPrefix={fieldPrefix}
           panel={panel}
           panelRef={panelRef}
-          modelSetting={modelSetting}
-          contextSetting={contextSetting}
-          manageModels={manageModels}
-          bindLoadModel={bindLoadModel}
-          bindUnloadModel={bindUnloadModel}
           showPanel={showPanel}
           closePanel={closePanel}
           chatErrorNotice={chatErrorNotice}
           busy={busy}
-          loadingModel={loadingModel}
           activity={activity}
           studio={studio}
           activeThread={activeThread}
-          threadId={threadId}
           selectedModel={selectedModel}
           selected={selected}
-          settingsModelOptions={settingsModelOptions}
-          showLoad={Boolean(showLoad)}
-          canStop={canStop}
-          stopping={stopping}
-          reloadReason={reloadReason ?? null}
-          loadedModel={loadedModel}
-          loadsOnNextReply={loadsOnNextReply}
-          unloading={unloading}
           tokenLimits={tokenLimits}
-          loadOptions={loadOptions}
-          updateLoadOptions={updateLoadOptions}
           updateSampling={updateSampling}
-          openModels={openModels}
+          openModelLoader={() => onOpenModelLoader(threadId, { modelId: selected?.id })}
           openImageSetup={openImageSetup}
           onOpenCompute={onOpenCompute}
           onOpenPersonas={() => setPersonaDialogOpen(true)}

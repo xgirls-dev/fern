@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -13,10 +14,10 @@ from PIL import Image
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from intel_media import IntelMedia, IntelRuntimeExit, VIDEO_ID, VIDEO_IDS, Z_IMAGE_ID, verify_vulkan_residency
+from intel_media import IntelMedia, IntelRuntimeExit, LTX_VIDEO_ID, VIDEO_ID, VIDEO_IDS, Z_IMAGE_ID, verify_vulkan_residency
 from model_catalog import INTEL_MEDIA_CATALOG
 import storage_manager
-from video_jobs import VideoJobs
+from video_jobs import VideoJobs, align_video_dimension
 
 
 class IntelMediaTests(unittest.TestCase):
@@ -188,6 +189,7 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(jobs.snapshot()["status"], "complete")
             self.assertEqual(job["logs"], ["Preparing video…"])
             self.assertEqual(job["threadId"], thread_id)
+            self.assertEqual(int(job["startedAt"] * 1000), int(job["id"].split("-")[0]))
             self.assertEqual(jobs.snapshot()["logs"], [
                 "Preparing video…",
                 "Loading Wan…",
@@ -228,6 +230,54 @@ class IntelMediaTests(unittest.TestCase):
             self.assertIn(cleanup, jobs.diagnostics.read_text(encoding="utf-8"))
             self.assertEqual(jobs.history(), [])
 
+    def test_video_diagnostics_preserve_both_encoder_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / "video-stage"
+            stage.mkdir()
+            jobs = VideoJobs(Mock(), root / "cache", root / "data", root / "outputs")
+            request = {"model": LTX_VIDEO_ID, "width": 512, "height": 320, "frames": 25, "steps": 4}
+            (stage / "text-encoder-vulkan.log").write_text("VK_ERROR_OUT_OF_DEVICE_MEMORY\n", encoding="utf-8")
+            (stage / "runtime.log").write_text("CPU allocator failed\n", encoding="utf-8")
+            jobs._save_diagnostics(stage, request, RuntimeError("The CPU retry failed."), cancelled=False)
+            saved = jobs.diagnostics.read_text(encoding="utf-8")
+            self.assertIn("The CPU retry failed.", saved)
+            self.assertIn("Vulkan text encoder\nVK_ERROR_OUT_OF_DEVICE_MEMORY", saved)
+            self.assertIn("CPU text encoder retry\nCPU allocator failed", saved)
+
+    def test_ltx_explains_the_vulkan_audio_decode_limit_and_keeps_the_runtime_log(self):
+        assertion = "GGML_ASSERT(wg0 <= props.limits.maxComputeWorkGroupCount[0]) failed"
+        details = (
+            "[V] computing vae decode graph completed\n"
+            "[V] ltx_audio_vae build cached graph cut plan done (taking 7 ms)\n"
+            f"{assertion}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = IntelMedia(root)
+            runtime.arguments = Mock(return_value=[])
+            runtime.runtime_dir = Mock(return_value=root)
+            jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+
+            def fail_audio(command, event, runtime_log, **kwargs):
+                runtime_log.write_text(details, encoding="utf-8")
+                raise IntelRuntimeExit(3221226505, details)
+
+            with patch("intel_media.run_process", side_effect=fail_audio) as render:
+                jobs.start({"model": LTX_VIDEO_ID, "prompt": "Pines in the wind.", "seed": 42,
+                            "width": 512, "height": 320, "frames": 193, "enableAudio": True}, lambda: None)
+                with jobs.lock:
+                    worker = jobs.worker
+                if worker:
+                    worker.join(timeout=5)
+
+            render.assert_called_once()
+            job = jobs.snapshot()
+            self.assertEqual(job["status"], "failed")
+            self.assertIn("Try a shorter clip or turn off audio", job["error"])
+            self.assertIn(assertion, jobs.diagnostics.read_text(encoding="utf-8"))
+            self.assertEqual(jobs.history(), [])
+
     def test_video_only_recovers_a_clip_the_runtime_finished_writing(self):
         cleanup = "[E] backend cleanup failed: resource deadlock would occur --- ggml_extend_backend.cpp:925"
         with tempfile.TemporaryDirectory() as directory:
@@ -250,6 +300,65 @@ class IntelMediaTests(unittest.TestCase):
                             else:
                                 with self.assertRaises(IntelRuntimeExit):
                                     runtime.generate_video(request, stage, threading.Event(), Mock())
+
+    def test_video_cleanup_deadline_starts_only_after_a_saved_webm(self):
+        for valid_webm in (True, False):
+            with self.subTest(valid_webm=valid_webm), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                runtime = IntelMedia(stage)
+                runtime.arguments = Mock(return_value=[])
+                output = stage / "video.webm"
+                event = Mock()
+                event.is_set.return_value = False
+                clock = 0
+                stopped_at = []
+                process = Mock(returncode=None)
+                process.poll.side_effect = lambda: process.returncode
+
+                def terminate():
+                    stopped_at.append(clock)
+                    process.returncode = 1
+
+                process.terminate.side_effect = terminate
+
+                def start(command, *, stdout, **_):
+                    self.assertEqual(command[command.index("--steps") + 1], "4")
+                    self.assertEqual(command[command.index("-W") + 1], "720")
+                    self.assertEqual(command[command.index("-H") + 1], "480")
+                    stdout.write(b"total params memory size = 100MB (VRAM 100MB, RAM 0.00MB)\n")
+                    stdout.flush()
+
+                    def wait(_seconds):
+                        nonlocal clock
+                        clock += 10
+                        if clock == 60:
+                            output.write_bytes(b"\x1a\x45\xdf\xa3webm" if valid_webm else b"invalid")
+                            stdout.write(f"[I] save result video to '{output}' --- main.cpp:553\n".encode())
+                            stdout.flush()
+                        elif clock == 100:
+                            process.returncode = 1
+                        return False
+
+                    event.wait.side_effect = wait
+                    return process
+
+                request = {"model": VIDEO_ID, "prompt": "Pines in the wind.", "seed": 42,
+                           "width": 720, "height": 480, "frames": 33, "steps": 4}
+                status = Mock()
+                with (
+                    patch("intel_media.subprocess.Popen", side_effect=start),
+                    patch("intel_media.time.monotonic", side_effect=lambda: clock),
+                    patch("intel_media._ffmpeg_executable", return_value=None),
+                ):
+                    if valid_webm:
+                        clip, _elapsed = runtime.generate_video(request, stage, event, status)
+                        self.assertEqual(clip, output)
+                        self.assertIn("WebM written. Finishing GPU cleanup…", [call.args[0] for call in status.call_args_list])
+                        self.assertEqual(stopped_at, [80])
+                    else:
+                        with self.assertRaises(IntelRuntimeExit):
+                            runtime.generate_video(request, stage, event, status)
+                        self.assertEqual(stopped_at, [])
 
     def test_video_publication_recovers_after_any_interrupted_move(self):
         replace = Path.replace
@@ -303,6 +412,7 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertEqual(request["frames"], 33)
                 source = stage / "video.webm"
                 source.write_bytes(b"partial")
+                (stage / "runtime.log").write_text("[V] computing vae decode graph\n", encoding="utf-8")
                 for step in range(125):
                     progress(f"Frame {step}")
                 started.set()
@@ -320,6 +430,157 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(jobs.snapshot()["logs"], [*(f"Frame {step}" for step in range(7, 125)), "Stopping…", "Generation stopped."])
             self.assertEqual(jobs.history(), [])
             self.assertFalse(list((root / "outputs").glob("*.webm")))
+            stopped_log = jobs.diagnostics.with_name("last-stopped.log")
+            self.assertIn("computing vae decode graph", stopped_log.read_text(encoding="utf-8"))
+            self.assertFalse(jobs.diagnostics.exists())
+
+    def test_wan_uses_the_full_vae_and_ltx_keeps_its_audio_option(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = IntelMedia(Path(directory))
+            event = threading.Event()
+            folder = runtime.folder(VIDEO_ID)
+            with (
+                patch.object(runtime, "ensure_runtime") as ensure,
+                patch("intel_media.intel_vulkan_device", return_value=("vulkan0", "Intel Arc")) as device,
+                patch("intel_media.download_file") as download,
+            ):
+                args = runtime.arguments(VIDEO_ID, event, Mock())
+                self.assertEqual(args[args.index("--vae") + 1], str(folder / "wan2.2_vae.safetensors"))
+                self.assertEqual(args[args.index("--vae-tile-size") + 1], "256")
+                self.assertEqual(args[args.index("--max-vram") + 1], "vulkan0=10")
+                self.assertNotIn("--tae", args)
+                self.assertEqual(ensure.call_args.args[-1], VIDEO_ID)
+                device.assert_called_once_with(runtime.runtime_for(VIDEO_ID) / "sd-cli.exe")
+
+                ltx_args = runtime.arguments("ltx23-distilled", event, Mock())
+                self.assertIn("--audio-vae", ltx_args)
+                self.assertNotIn("--audio-vae", runtime.arguments("ltx23-distilled", event, Mock(), enable_audio=False))
+                download.assert_not_called()
+
+    def test_flux3_uses_validated_numerical_scales_on_arc_b390_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = IntelMedia(Path(directory))
+            with patch.object(runtime, "ensure_runtime"), patch("intel_media.intel_vulkan_device") as device:
+                device.return_value = ("vulkan0", "Intel(R) Arc(TM) B390 GPU")
+                args = runtime.arguments("flux3-klein", threading.Event(), Mock())
+                self.assertEqual(args[args.index("--linear-scale") + 1], "0.0078125")
+                self.assertEqual(args[args.index("--attn-scale") + 1], "0.0078125")
+                self.assertNotIn("--linear-scale", runtime.arguments(Z_IMAGE_ID, threading.Event(), Mock()))
+                device.return_value = ("vulkan0", "Intel(R) Arc(TM) 140V GPU")
+                self.assertNotIn("--linear-scale", runtime.arguments("flux3-klein", threading.Event(), Mock()))
+
+    def test_ltx_encoder_uses_vulkan_only_with_validated_hardware_and_render_size(self):
+        event = threading.Event()
+        gib = 1024**3
+        adapter_b390 = "Intel(R) Arc(TM) B390 GPU"
+        request = {"model": LTX_VIDEO_ID, "prompt": "Pines in the wind.", "seed": 42,
+                   "frames": 49, "width": 768, "height": 512}
+
+        def render(command, event, log_path, **_):
+            (log_path.parent / "video.webm").write_bytes(b"\x1a\x45\xdf\xa3")
+            return ""
+
+        for memory, gpu, settings, expected in (
+            (32 * gib, adapter_b390, {}, "vulkan0"),
+            (32 * gib - 1, adapter_b390, {}, "cpu"),
+            (0, adapter_b390, {}, "cpu"),
+            (48 * gib, "Intel(R) Arc(TM) 140V GPU", {}, "cpu"),
+            (48 * gib, adapter_b390, {"frames": 73}, "cpu"),
+            (48 * gib, adapter_b390, {"width": 1024}, "cpu"),
+        ):
+            with self.subTest(memory=memory, gpu=gpu, settings=settings), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                runtime = IntelMedia(stage)
+                with (
+                    patch.object(runtime, "ensure_runtime"),
+                    patch("intel_media.available_system_ram_bytes", return_value=memory),
+                    patch("intel_media.intel_vulkan_device", return_value=("vulkan0", gpu)),
+                    patch("intel_media.run_process", side_effect=render) as run,
+                    patch("intel_media._ffmpeg_executable", return_value=None),
+                ):
+                    runtime.generate_video({**request, **settings}, stage, event, Mock())
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--backend") + 1], f"te={expected},vae=vulkan0,diffusion=vulkan0")
+                self.assertIn("--offload-to-cpu", command)
+
+    def test_ltx_retries_vulkan_encoder_failure_only_before_sampling(self):
+        oom = "[E] Vulkan: VK_ERROR_OUT_OF_DEVICE_MEMORY"
+        request = {"model": LTX_VIDEO_ID, "prompt": "Pines in the wind.", "seed": 42,
+                   "frames": 25, "width": 512, "height": 320, "steps": 6}
+        for output, cancel, retry in (
+            (oom, False, True),
+            ("[E] Vulkan: ErrorDeviceLost", False, True),
+            (oom, True, False),
+            ("[I] sampling started: method=euler, steps=6\n" + oom, False, False),
+            ("[V] computing LTXAV condition graph completed, taking 9000 ms\n" + oom, False, False),
+            ("[E] Invalid model file", False, False),
+        ):
+            with self.subTest(output=output, cancel=cancel), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory)
+                runtime = IntelMedia(stage)
+                event = threading.Event()
+                commands = []
+                clip = stage / "video.webm"
+
+                def run(command, _event, log_path, *, update, **_):
+                    commands.append(command.copy())
+                    if len(commands) == 1:
+                        log_path.write_text(output, encoding="utf-8")
+                        update(log_path)
+                        if cancel:
+                            event.set()
+                        raise IntelRuntimeExit(1, output)
+                    text = "[I] sampling started: method=euler, steps=6\n  |==> | 1/6 - 17s/it\n"
+                    log_path.write_text(text, encoding="utf-8")
+                    update(log_path)
+                    clip.write_bytes(b"\x1a\x45\xdf\xa3")
+                    return text
+
+                log = Mock()
+                with (
+                    patch.object(runtime, "ensure_runtime"),
+                    patch("intel_media.available_system_ram_bytes", return_value=48 * 1024**3),
+                    patch("intel_media.intel_vulkan_device", return_value=("vulkan0", "Intel(R) Arc(TM) B390 GPU")),
+                    patch("intel_media.run_process", side_effect=run),
+                    patch("intel_media._ffmpeg_executable", return_value=None),
+                ):
+                    if retry:
+                        self.assertEqual(runtime.generate_video(request, stage, event, log)[0], clip)
+                    else:
+                        with self.assertRaises(InterruptedError if cancel else IntelRuntimeExit):
+                            runtime.generate_video(request, stage, event, log)
+                self.assertEqual(len(commands), 2 if retry else 1)
+                first = commands[0]
+                backend = first.index("--backend") + 1
+                self.assertEqual(first[backend], "te=vulkan0,vae=vulkan0,diffusion=vulkan0")
+                if retry:
+                    expected = first.copy()
+                    expected[backend] = "te=cpu,vae=vulkan0,diffusion=vulkan0"
+                    self.assertEqual(commands[1], expected)
+                    self.assertEqual((stage / "text-encoder-vulkan.log").read_text(encoding="utf-8"), output)
+                    log.assert_any_call("Intel GPU prompt encoding failed. Retrying with the CPU encoder…")
+                    log.assert_any_call("Generating frames on Intel GPU… Step 1 of 6 complete")
+
+    def test_wan_uses_the_previous_runtime_in_a_separate_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = IntelMedia(Path(directory))
+            event = threading.Event()
+
+            def download(url, archive, file, progress):
+                with zipfile.ZipFile(archive, "w") as package:
+                    for name in ("sd-cli.exe", "sd-server.exe", "ggml-vulkan.dll", "webm.dll"):
+                        package.writestr(name, archive.name)
+
+            with patch("intel_media.download_file", side_effect=download) as fetch:
+                runtime.ensure_runtime(event, Mock(), VIDEO_ID)
+                runtime.ensure_runtime(event, Mock(), VIDEO_ID)
+                runtime.ensure_runtime(event, Mock(), "ltx23-distilled")
+                self.assertEqual([call.args[1].name for call in fetch.call_args_list], [
+                    "sd-master-532d2c1-bin-win-vulkan-x64.zip",
+                    "sd-master-0915ceb-bin-win-vulkan-x64.zip",
+                ])
+            self.assertNotEqual(runtime.runtime_for(VIDEO_ID), runtime.runtime_for("ltx23-distilled"))
+            self.assertEqual(runtime.runtime_for("flux3-klein"), runtime.runtime_for("ltx23-distilled"))
 
     def test_video_advertises_and_validates_its_duration_choices(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -332,13 +593,15 @@ class IntelMediaTests(unittest.TestCase):
                 "defaultSteps": 6,
                 "requiresReferenceImage": False,
                 "supportsAudio": False,
-                "dimensionStep": 16,
+                "dimensionStep": 32,
                 "qualityPresets": [
                     {"id": "fast", "label": "Fast · 4 steps", "steps": 4},
                     {"id": "balanced", "label": "Balanced · 6 steps", "steps": 6},
                     {"id": "high", "label": "High · 8 steps", "steps": 8},
                 ],
             })
+            self.assertEqual(align_video_dimension(720, spec["dimensionStep"]), 736)
+            self.assertEqual(align_video_dimension(480, spec["dimensionStep"]), 480)
             jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
             for frames in (True, None, "65", 64, 165):
                 with self.subTest(frames=frames), self.assertRaisesRegex(ValueError, "video duration"):
@@ -351,15 +614,22 @@ class IntelMediaTests(unittest.TestCase):
             runtime = IntelMedia(stage)
             runtime.arguments = Mock(return_value=[])
 
-            def render(command, event, log, *, cwd, timeout, update):
+            def render(command, event, log, *, cwd, timeout, update, cleanup_grace):
+                self.assertEqual(Path(command[0]), runtime.runtime_for(VIDEO_ID) / "sd-cli.exe")
+                self.assertEqual(cwd, runtime.runtime_for(VIDEO_ID))
                 self.assertEqual(command[command.index("--video-frames") + 1], "161")
                 self.assertEqual(command[command.index("--fps") + 1], "16")
                 self.assertEqual(command[command.index("--steps") + 1], "6")
                 self.assertIsNone(timeout)
+                self.assertEqual(cleanup_grace, 20)
                 content = "total params memory size = 6393.71MB (VRAM 6393.71MB, RAM 0.00MB)\n"
                 for entry in ("  |==> | 1/6 - unrelated\n", "[V] sample 34x44x41\n  |==> | 1/6 - 17s/it\n",
                               "  |==> | 3/6 - 17s/it\n",
-                              "[V] decode_video_outputs latent 34x44x41x48\n", "generate_video completed\n"):
+                              "[V] decode_video_outputs latent 34x44x41x48\n",
+                              "[V] VAE decode tile size: 256x256 pixels\n[V] processing 12 ",
+                              "tiles --- tiling.cpp:179\r  |====> | 1/12 - 6.14s/it\r",
+                              "\r  |====> | 3/12 - 4.91s/it\r",
+                              "generate_video completed\n"):
                     content += entry
                     log.write_text(content, encoding="utf-8")
                     update(log)
@@ -377,8 +647,56 @@ class IntelMediaTests(unittest.TestCase):
                 "Generating frames on Intel GPU… Step 1 of 6 complete",
                 "Generating frames on Intel GPU… Step 2 of 6 complete",
                 "Generating frames on Intel GPU… Step 3 of 6 complete",
-                "Decoding the clip…", "Writing WebM…",
+                "Decoding the clip…", "Decoding the clip… Tile 1 of 12",
+                "Decoding the clip… 1 of 12 tiles complete",
+                "Decoding the clip… 3 of 12 tiles complete", "Writing WebM…",
             ])
+
+    def test_ltx_custom_step_count_reaches_the_sampler_progress_and_clip(self):
+        model = "ltx23-distilled"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = IntelMedia(root)
+            runtime.arguments = Mock(return_value=[])
+            jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+
+            for invalid in (True, None, "6", 0, 5.5, 21):
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "video steps"):
+                    jobs.start({"model": model, "steps": invalid}, Mock())
+
+            for steps in (5, 6, 7):
+                with self.subTest(steps=steps):
+                    def render(command, event, log, *, update, **kwargs):
+                        self.assertEqual(command[command.index("--steps") + 1], str(steps))
+                        self.assertEqual(command[command.index("--scheduler") + 1], "ltx2")
+                        content = (
+                            f"[I] sampling started: method=euler, steps={steps}\n"
+                            f"  |==> | 1/{steps} - 17s/it\r"
+                        )
+                        log.write_text(content, encoding="utf-8")
+                        update(log)
+                        content += "[I] sampling completed, taking 30.00s\n"
+                        content += "[V] ltx_audio_vae build cached graph cut plan done (taking 7 ms)\n"
+                        log.write_text(content, encoding="utf-8")
+                        update(log)
+                        (log.parent / "video.webm").write_bytes(b"\x1a\x45\xdf\xa3")
+                        return content
+
+                    with (
+                        patch("intel_media.run_process", side_effect=render),
+                        patch("intel_media._ffmpeg_executable", return_value=None),
+                    ):
+                        job = jobs.start({"model": model, "prompt": "A fox turns.", "seed": 42, "steps": steps}, Mock())
+                        with jobs.lock:
+                            worker = jobs.worker
+                        if worker:
+                            worker.join(timeout=5)
+                    snapshot = jobs.snapshot()
+                    self.assertEqual(snapshot["status"], "complete", snapshot["error"])
+                    self.assertIn(f"Generating frames on Intel GPU… Step {steps} of {steps} complete", snapshot["logs"])
+                    self.assertIn("Decoding audio…", snapshot["logs"])
+                    clip = next(clip for clip in jobs.history() if clip["id"] == job["id"])
+                    self.assertEqual(clip["steps"], steps)
 
     def test_video_recovery_ignores_uncommitted_and_invalid_staging(self):
         with tempfile.TemporaryDirectory() as directory:

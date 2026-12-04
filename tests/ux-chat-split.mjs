@@ -1,3 +1,4 @@
+import { chatModelLoader, useChatModelOnNextReply } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { chooseMessageAction, fixture, savedTextWorkspace } from "./ui-fixture.mjs";
@@ -66,57 +67,41 @@ try {
   assert(leftBox.x + leftBox.width <= rightBox.x, "The chats should appear in separate columns.");
   assert.equal(leftBox.y, rightBox.y);
 
-  const modelMenu = page.getByRole("menu", { name: "Text model", exact: true });
+  const loader = chatModelLoader(page);
+  const search = loader.getByRole("combobox", { name: "Search chat models" });
   const rightModel = button("Text model: Qwen", right);
   const rightDraft = message(right);
   await rightDraft.fill("Keep this draft while choosing a model.");
   await rightDraft.evaluate((field) => field.setSelectionRange(5, 15, "backward"));
   await rightDraft.dispatchEvent("keydown", { key: "L", code: "KeyL", ctrlKey: true, shiftKey: true, isComposing: true });
-  await expect(modelMenu).toHaveCount(0);
+  await expect(loader).toHaveCount(0);
   await rightDraft.press("Control+Shift+L");
-  await expect(rightModel).toHaveAttribute("aria-expanded", "true");
-  await expect(rightModel).toHaveAttribute("aria-keyshortcuts", "Control+Shift+L");
-  await expect(button("Text model: Gemma", left)).toHaveAttribute("aria-expanded", "false");
-  await expect(modelMenu.getByRole("menuitemradio", { name: "Qwen", exact: true })).toBeFocused();
+  const topModel = page.locator('.titlebar button[aria-label="Chat models: Qwen"]');
+  await expect(topModel).toHaveAttribute("aria-expanded", "true");
+  await expect(topModel).toHaveAttribute("aria-keyshortcuts", "Control+Shift+L");
+  await expect(search).toBeFocused();
+  await expect(loader.getByRole("gridcell", { name: "Qwen", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
   await expect(rightDraft).toBeFocused();
   assert.deepEqual(await rightDraft.evaluate((field) => [field.selectionStart, field.selectionEnd, field.selectionDirection]), [5, 15, "backward"]);
 
   await rightDraft.press("Control+Shift+L");
-  await expect(modelMenu.getByRole("menuitemradio", { name: "Qwen", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect(modelMenu.getByRole("menuitemradio", { name: "Gemma", exact: true })).toBeFocused();
-  await page.keyboard.press("Enter");
+  await search.press("ArrowDown");
+  await expect(loader.getByRole("gridcell", { name: "Gemma", exact: true })).toHaveAttribute("aria-selected", "true");
+  await search.press("Enter");
+  await expect(loader).toHaveCount(0);
   await expect(button("Text model: Gemma", right)).toBeVisible();
+  await expect(button("Text model: Gemma", left)).toBeVisible();
   await expect(rightDraft).toBeFocused();
   await expect(rightDraft).toHaveValue("Keep this draft while choosing a model.");
-  // Keep the opening animation pending until after keyboard navigation.
-  const delayedMenu = await page.addStyleTag({ content: `
-    @keyframes test-model-menu-opening { from { opacity: .99 } to { opacity: 1 } }
-    .ui-model-menu[data-open] {
-      animation: test-model-menu-opening 1s linear paused;
-      animation-duration: 1s !important;
-      animation-fill-mode: both;
-    }
-  ` });
-  await rightDraft.press("Control+Shift+L");
-  await expect(modelMenu.getByRole("menuitemradio", { name: "Gemma", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  const nextModel = modelMenu.getByRole("menuitemradio", { name: "Qwen", exact: true });
-  await expect(nextModel).toBeFocused();
-  await modelMenu.evaluate(async (menu) => {
-    const animations = menu.getAnimations();
-    if (!animations.length) throw new Error("Expected a pending opening animation");
-    for (const animation of animations) animation.finish();
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await expect(nextModel).toBeFocused();
-  await page.keyboard.press("Enter");
+
+  await button("Text model: Gemma", right).click();
+  await search.fill("qwen");
+  await loader.getByRole("button", { name: "Use in chat", exact: true }).click();
+  await expect(loader).toHaveCount(0);
   await expect(rightModel).toBeVisible();
-  await delayedMenu.evaluate((style) => style.remove());
-  await rightDraft.press("Control+Shift+L");
+  await expect(button("Text model: Gemma", left)).toBeVisible();
   await message(left).click();
-  await expect(modelMenu).toHaveCount(0);
   await expect(message(left)).toBeFocused();
 
   const dividerOffset = (percent) => () => divider.evaluate((element, ratio) => {
@@ -159,8 +144,11 @@ try {
   await button("Chat settings", left).click();
   await button("Chat settings", right).click();
   assert.notEqual(await settings(left).getAttribute("id"), await settings(right).getAttribute("id"));
-  await settings(left).getByRole("spinbutton", { name: /^Context length/ }).fill("12345");
-  await settings(right).getByRole("spinbutton", { name: /^Context length/ }).fill("23456");
+  for (const [pane, context] of [[left, "12345"], [right, "23456"]]) {
+    await button("Configure chat model", settings(pane)).click();
+    await loader.getByRole("spinbutton", { name: "Context length (tokens)" }).fill(context);
+    await useChatModelOnNextReply(page);
+  }
   await button("Image", settings(left)).click();
   await settings(left).getByLabel("Width", { exact: true }).fill("320");
   await button("Image", settings(right)).click();
@@ -218,9 +206,10 @@ try {
   assert(await button("Send message", left).isDisabled());
   assert.equal(await message(left).inputValue(), "Continue the left draft");
   await message(left).press("Control+Shift+L");
-  await expect(modelMenu).toHaveCount(0);
-  await expect(message(left)).toBeFocused();
+  await loader.getByRole("button", { name: "Configure Gemma", exact: true }).click();
+  await expect(loader.getByRole("button", { name: "Use in chat", exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
+  await expect(message(left)).toBeFocused();
   await expect(button("Stop generation", right)).toBeVisible();
   await button("Find in chat", right).click();
   await expect(findField(right)).toBeFocused();

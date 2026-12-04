@@ -49,6 +49,8 @@ class TestV3RedTeamBackendRegressions(unittest.TestCase):
                 self.load_options = kwargs.get("load_options") or {}
                 self.gpu_projector = kwargs.get("gpu_projector", False)
                 self.startup_timing = {"serverReadyMs": 12.0}
+                self.model_placement = None
+                self.runtime_context = None
                 self.process = mock.Mock()
                 self.process.pid = 4242
                 self.process.poll.return_value = None

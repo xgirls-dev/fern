@@ -1,5 +1,6 @@
 import { memo, useRef } from "react";
 import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
+import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { GlobeIcon as Globe } from "@phosphor-icons/react/dist/csr/Globe";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
 import { MicrophoneIcon as Microphone } from "@phosphor-icons/react/dist/csr/Microphone";
@@ -10,7 +11,6 @@ import { StopCircleIcon as StopCircle } from "@phosphor-icons/react/dist/csr/Sto
 import { CHAT_DOCUMENT_ACCEPT, MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
 import type { McpServerSummary } from "../lib/api";
 import type { TextMode } from "../lib/textThreads";
-import { chatModelShortcut } from "../lib/workspaceNavigation";
 import {
   ComposerActionButton,
   ComposerClearButton,
@@ -19,7 +19,6 @@ import {
   ComposerToolbar,
 } from "./ui/Composer";
 import { Button } from "./ui/controls";
-import { ModelMenu, type ModelMenuOption } from "./ui/ModelMenu";
 import { Popover } from "./ui/Popover";
 import { Select } from "./ui/Select";
 import { TooltipIconButton } from "./ui/Tooltip";
@@ -28,13 +27,13 @@ const RESPONSE_MODES = [{ value: "instant", label: "Instant" }, { value: "reason
 
 // Reply chunks change the transcript without changing these action controls.
 export const TextComposerControls = memo(function TextComposerControls({
-  busy, canAttach, canSend, cancellingLoad, documentCount, draftLong, focused, hasDraft, imageTooltip,
+  busy, canAttach, canSend, cancellingLoad, documentCount, draftLong, hasDraft, imageTooltip,
   mcpServers, selectedMcpServers, onToggleMcpServer, onOpenMcpSettings,
   webGrounding, onToggleWebGrounding,
   voiceMode, onToggleVoiceMode,
   voiceRecording, voiceTranscribing, onToggleVoice,
-  mode, model, models, responding, searchingWeb, sendTooltip, stopping,
-  onAttachDocuments, onAttachImage, onChangeMode, onChangeModel, onClearDraft, onManageModels, onOpenModelPicker, onStop, stopRef,
+  mode, modelName, responding, searchingWeb, sendTooltip, stopping,
+  onAttachDocuments, onAttachImage, onChangeMode, onClearDraft, onOpenModelPicker, onStop, stopRef,
 }: {
   busy: boolean;
   canAttach: boolean;
@@ -42,7 +41,6 @@ export const TextComposerControls = memo(function TextComposerControls({
   cancellingLoad: boolean;
   documentCount: number;
   draftLong?: boolean;
-  focused: boolean;
   hasDraft?: boolean;
   imageTooltip: string;
   mcpServers?: readonly McpServerSummary[];
@@ -57,8 +55,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   voiceTranscribing?: boolean;
   onToggleVoice?: () => void;
   mode?: TextMode;
-  model: string;
-  models: readonly ModelMenuOption[];
+  modelName?: string;
   responding: boolean;
   searchingWeb?: boolean;
   sendTooltip: string;
@@ -66,9 +63,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   onAttachDocuments: (files: File[]) => void;
   onAttachImage: (files: File[]) => void;
   onChangeMode: (mode: TextMode) => void;
-  onChangeModel: (id: string) => void;
   onClearDraft?: () => void;
-  onManageModels: () => void;
   onOpenModelPicker: () => void;
   onStop: () => void;
   stopRef: (button: HTMLButtonElement | null) => void;
@@ -221,9 +216,10 @@ export const TextComposerControls = memo(function TextComposerControls({
             />
           ) : null}
           <ComposerExpandButton visible={Boolean(draftLong)} />
-          <ModelMenu label="Text model" className="text-model-dropdown" triggerClassName="text-menu-trigger"
-            value={model} disabled={busy} options={models} keyboardShortcut={chatModelShortcut} shortcutActive={focused}
-            onManageModels={onManageModels} onChange={onChangeModel} onOpen={onOpenModelPicker} />
+          <Button variant="ghost" className="composer-model-trigger text-menu-trigger"
+            aria-label={`Text model: ${modelName ?? "Choose a model"}`} aria-haspopup="dialog" onClick={onOpenModelPicker}>
+            <span>{modelName ?? "Choose a model"}</span><CaretDown size={14} aria-hidden="true" />
+          </Button>
           <ComposerActionButton
             buttonRef={responding ? stopRef : undefined}
             mode={responding ? "stop" : "submit"}

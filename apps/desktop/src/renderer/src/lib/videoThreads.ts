@@ -18,6 +18,7 @@ export interface VideoThread extends Readonly<typeof draftDefaults> {
   title: string;
   renamed?: boolean;
   selectedFrames?: number;
+  stepOverride?: string;
 }
 
 export interface VideoThreadWorkspace {
@@ -40,6 +41,7 @@ export function restoreVideoThreads(value: unknown): VideoThreadWorkspace | unde
     thread && typeof thread.id === "string" && VIDEO_THREAD_ID.test(thread.id) && typeof thread.title === "string"
     && Object.entries(draftDefaults).every(([key, fallback]) => typeof thread[key as keyof VideoThread] === typeof fallback)
     && (thread.selectedFrames === undefined || Number.isInteger(thread.selectedFrames))
+    && (thread.stepOverride === undefined || typeof thread.stepOverride === "string")
   ))) return;
   const ids = new Set(threads.map(({ id }) => id));
   if (typeof activeId === "string" && ids.has(activeId) && ids.size === threads.length) {

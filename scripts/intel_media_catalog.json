@@ -122,7 +122,7 @@
     "defaultGuidance": 1.0,
     "requiresReferenceImage": false,
     "supportsAudio": false,
-    "dimensionStep": 16,
+    "dimensionStep": 32,
     "dimensions": [
       544,
       704
@@ -190,9 +190,9 @@
       512
     ],
     "qualityPresets": [
-      { "id": "fast", "label": "Fast · 4 steps (Draft)", "steps": 4, "targetPixels": 114688 },
-      { "id": "balanced", "label": "Balanced · 4 steps", "steps": 4, "targetPixels": 163840 },
-      { "id": "high", "label": "High · 8 steps (HD)", "steps": 8, "targetPixels": 393216 }
+      { "id": "fast", "label": "Draft", "steps": 4, "targetPixels": 114688 },
+      { "id": "balanced", "label": "Standard", "steps": 4, "targetPixels": 163840 },
+      { "id": "high", "label": "HD", "steps": 8, "targetPixels": 393216 }
     ],
     "preset": {
       "scheduler": "ltx2",

@@ -17,6 +17,10 @@ MAX_ACTIVITY_LINES = 120
 MAX_RUNTIME_LOG_BYTES = 128 * 1024
 
 
+def align_video_dimension(value, step):
+    return max(256, min(1280, (value + step - 1) // step * step))
+
+
 class VideoJobs:
     def __init__(self, runtime, cache: Path, data: Path, outputs: Path):
         self.runtime = runtime
@@ -26,7 +30,7 @@ class VideoJobs:
         self.diagnostics = data / "video-diagnostics" / "last-failure.log"
         self.outputs = outputs
         self.lock = threading.Lock()
-        self.job = {"id": None, "threadId": None, "status": "idle", "phase": None, "logs": [], "output": None, "error": None}
+        self.job = {"id": None, "threadId": None, "startedAt": None, "status": "idle", "phase": None, "logs": [], "output": None, "error": None}
         self.cancel = None
         self.worker = None
         self._recover_publications()
@@ -40,7 +44,7 @@ class VideoJobs:
 
     def clear(self):
         with self.lock:
-            self.job.update(id=None, threadId=None, status="idle", phase=None, logs=[], output=None, error=None)
+            self.job.update(id=None, threadId=None, startedAt=None, status="idle", phase=None, logs=[], output=None, error=None)
 
     def _record_activity(self, message):
         logs = self.job["logs"]
@@ -84,8 +88,9 @@ class VideoJobs:
         )
         if not valid_frames:
             raise ValueError("Choose a valid video duration.")
-        width = int(request.get("width") or spec["defaultWidth"])
-        height = int(request.get("height") or spec["defaultHeight"])
+        dimension_step = spec.get("dimensionStep", 16)
+        width = align_video_dimension(int(request.get("width") or spec["defaultWidth"]), dimension_step)
+        height = align_video_dimension(int(request.get("height") or spec["defaultHeight"]), dimension_step)
         steps = request.get("steps", spec["defaultSteps"])
         if type(steps) is not int or not (1 <= steps <= 20):
             raise ValueError("Choose between 1 and 20 video steps.")
@@ -102,18 +107,24 @@ class VideoJobs:
         with self.lock:
             if self.job["status"] in ("running", "stopping"):
                 raise ValueError("A video job is already running.")
-            identifier = f"{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
+            started_at = time.time()
+            identifier = f"{int(started_at * 1000)}-{uuid.uuid4().hex[:8]}"
             event = threading.Event()
             self.cancel = event
-            self.job.update(id=identifier, threadId=thread_id, status="running", phase="Preparing video…", logs=["Preparing video…"], output=None, error=None)
+            self.job.update(id=identifier, threadId=thread_id, startedAt=started_at, status="running",
+                            phase="Preparing video…", logs=["Preparing video…"], output=None, error=None)
             self.worker = threading.Thread(
                 target=self.run, args=(identifier, request, event, release_models), daemon=True,
             )
             self.worker.start()
             return dict(self.job)
 
-    def stop(self):
+    def stop(self, identifier: str | None = None):
+        if identifier is not None and not VIDEO_JOB_ID.fullmatch(identifier):
+            raise ValueError("Choose a valid video job to stop.")
         with self.lock:
+            if identifier is not None and identifier != self.job["id"]:
+                return dict(self.job)
             if self.job["status"] not in ("running", "stopping") or self.cancel is None:
                 return dict(self.job)
             self.cancel.set()
@@ -145,20 +156,32 @@ class VideoJobs:
             (self.metadata / f"{identifier}.json").unlink(missing_ok=True)
             (self.posters / f"wan-{identifier}.jpg").unlink(missing_ok=True)
             if self.job["id"] == identifier:
-                self.job.update(id=None, threadId=None, status="idle", phase=None, logs=[], output=None, error=None)
+                self.job.update(id=None, threadId=None, startedAt=None, status="idle", phase=None, logs=[], output=None, error=None)
 
-    def _save_diagnostics(self, stage, request, error):
-        try:
-            with (stage / "runtime.log").open("rb") as stream:
+    def _save_diagnostics(self, stage, request, error, *, cancelled):
+        destination = self.diagnostics.with_name("last-stopped.log") if cancelled else self.diagnostics
+        encoder_log = stage / "text-encoder-vulkan.log"
+        limit = MAX_RUNTIME_LOG_BYTES // 2 if encoder_log.is_file() else MAX_RUNTIME_LOG_BYTES
+
+        def tail(path):
+            with path.open("rb") as stream:
                 size = stream.seek(0, 2)
-                stream.seek(max(0, size - MAX_RUNTIME_LOG_BYTES))
-                output = stream.read()
-            self.diagnostics.parent.mkdir(parents=True, exist_ok=True)
+                stream.seek(max(0, size - limit))
+                return stream.read()
+
+        try:
+            runtime_log = stage / "runtime.log"
+            if not runtime_log.is_file() and not encoder_log.is_file():
+                return
+            output = tail(runtime_log) if runtime_log.is_file() else b""
+            if encoder_log.is_file():
+                output = b"Vulkan text encoder\n" + tail(encoder_log) + b"\n\nCPU text encoder retry\n" + output
+            destination.parent.mkdir(parents=True, exist_ok=True)
             header = (
                 f"{request['model']} · {request['width']} × {request['height']} · "
                 f"{request['frames']} frames · {request['steps']} steps\n{error}\n\n"
             )
-            self.diagnostics.write_bytes(header.encode("utf-8") + output)
+            destination.write_bytes(header.encode("utf-8") + output)
         except OSError:
             pass
 
@@ -266,10 +289,10 @@ class VideoJobs:
                 self._record_activity("Video saved.")
                 self.job.update(status="complete", phase=None, error=None, output=record)
         except Exception as error:
-            if made_stage and not event.is_set():
-                self._save_diagnostics(stage, request, error)
+            cancelled = event.is_set() and not publishing
+            if made_stage:
+                self._save_diagnostics(stage, request, error, cancelled=cancelled)
             with self.lock:
-                cancelled = event.is_set() and not publishing
                 self._record_activity("Generation stopped." if cancelled else "Video generation failed.")
                 self.job.update(
                     status="cancelled" if cancelled else "failed", phase=None, output=None,

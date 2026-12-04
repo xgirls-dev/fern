@@ -6,11 +6,13 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
+from gguf_metadata import validate_model_files
 from text_runtime_errors import OUT_OF_MEMORY, has_memory_failure
 
 if TYPE_CHECKING:
@@ -21,6 +23,17 @@ EVENT_PREFIX = "FERN_TEXT_EVENT:"
 STOP_TIMEOUT = 0.8
 UNLOAD_TIMEOUT = 6
 logger = logging.getLogger(__name__)
+
+
+def build_text_worker_command(scripts: Path, model: dict[str, Any], device: str) -> list[str]:
+    path = str(model["path"])
+    # GGUF selects compute per request. OpenVINO GenAI initializes its
+    # device once when the worker starts.
+    launch_device = "AUTO" if Path(path).suffix.lower() == ".gguf" else device
+    command = [str(Path(sys.executable)), "-u", str(scripts / "text_generation_worker.py"), path, launch_device]
+    if projector := model.get("projectorPath"):
+        command.append(str(projector))
+    return command
 
 
 class TextWorkerError(RuntimeError):
@@ -93,6 +106,7 @@ class TextGenerationProcess:
         self._process: subprocess.Popen[str] | None = None
         self._key: tuple[str, str, tuple[str, ...]] | None = None
         self._residency: tuple[subprocess.Popen[str], dict[str, Any]] | None = None
+        self._residency_revision = 0
         self._idle_ttl_seconds: float = 0.0
         self._idle_timer: threading.Timer | None = None
 
@@ -169,7 +183,14 @@ class TextGenerationProcess:
         if live is None:
             return None
         model, _ = live
-        return {key: model[key] for key in ("modelId", "backend", "device", "gguf") if key in model}
+        return {key: model[key] for key in (
+            "modelId", "backend", "device", "gguf", "modelPlacement", "projectorDevice", "runtimeContext",
+        ) if key in model}
+
+    def residency_revision(self) -> int:
+        """Identify whether a load started a new resident engine or reused the existing one."""
+        with self._control_lock:
+            return self._residency_revision
 
     def _stop_unlocked(self) -> None:
         process = self._process
@@ -268,11 +289,26 @@ class TextGenerationProcess:
         on_reasoning: Callable[[str], None] | None = None,
         on_diagnostic: Callable[[dict[str, Any]], None] | None = None,
         cancel_event: threading.Event | None = None,
+        reuse_resident_profile: bool = False,
     ) -> dict[str, Any]:
-        key = (str(Path(model_path).resolve()), device, tuple(command))
+        model_file = Path(model_path)
+        gguf_model = model_file.suffix.lower() == ".gguf"
+        key = (str(model_file.resolve()), "AUTO" if gguf_model else device, tuple(command))
         with self._lock:
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Generation stopped.")
+            if reuse_resident_profile and self._key is not None and self._key[0] == key[0]:
+                live = self._live_residency()
+                if live is not None and live[0]["modelId"] == request.get("modelId"):
+                    key = self._key
+                    command = list(key[2])
+                    model = live[0]
+                    device = model.get("device") or device
+                    if gguf := model.get("gguf"):
+                        request = {**request, "contextSize": gguf["contextSize"], "loadOptions": gguf["loadOptions"]}
+            if gguf_model:
+                validate_model_files(model_file)
+                request = {**request, "device": device}
             process = self._process
             if process is None or process.poll() is not None or self._key != key:
                 self._stop_unlocked()
@@ -330,6 +366,8 @@ class TextGenerationProcess:
                         model = event.get("model")
                         with self._control_lock:
                             self._residency = (process, {**model, "modelId": request["modelId"]}) if model and request.get("modelId") else None
+                            if self._residency is not None:
+                                self._residency_revision += 1
                     elif kind == "cancellable":
                         with self._control_lock:
                             active.cancellable = True

@@ -1,3 +1,4 @@
+import { chatModelLoader } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
@@ -19,7 +20,8 @@ const { page, state, errors, close } = await fixture({
 });
 
 const button = (name) => page.getByRole("button", { name, exact: true });
-const choice = (name) => page.getByRole("menuitemradio", { name, exact: true });
+const loader = chatModelLoader(page);
+const choice = (name) => loader.getByRole("gridcell", { name, exact: true });
 const runtime = page.getByRole("region", { name: "Chat runtime" });
 const library = page.getByRole("region", { name: "Text models" });
 const card = library.getByRole("article").filter({ has: page.getByRole("heading", { name: river.name, exact: true }) });
@@ -27,12 +29,13 @@ const composer = page.getByRole("textbox", { name: "Message", exact: true });
 
 try {
   await button("Text model: River 3B").click();
-  await expect(choice(river.name)).toHaveAccessibleDescription("Ready to load");
+  await expect(choice(river.name)).toHaveAccessibleDescription(/Ready to load/);
   await expect(choice(river.name)).toBeEnabled();
-  await expect(choice(oak.name)).toHaveAccessibleDescription("Runtime unavailable");
-  await expect(choice(oak.name)).toBeDisabled();
-  await expect(choice(reed.name)).toHaveAccessibleDescription("Files unavailable");
-  await expect(choice(reed.name)).toBeDisabled();
+  await expect(choice(oak.name)).toHaveAccessibleDescription(/Runtime unavailable/);
+  await expect(choice(reed.name)).toHaveAccessibleDescription(/Files unavailable/);
+  await loader.getByRole("button", { name: reed.name, exact: true }).click();
+  await expect(loader.getByText("Model file moved.", { exact: true })).toBeVisible();
+  await expect(loader.getByRole("button", { name: "Use in chat" })).toBeDisabled();
   await page.keyboard.press("Escape");
 
   await button("Settings").click();
@@ -52,12 +55,12 @@ try {
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue(draft);
   await button("Text model: River 3B").click();
-  await expect(choice(river.name)).toHaveAccessibleDescription("Loaded");
+  await expect(choice(river.name)).toHaveAccessibleDescription(/Loaded/);
   await page.keyboard.press("Escape");
 
   state.textStatus.residentModel = null;
   await button("Text model: River 3B").click();
-  await expect(choice(river.name)).toHaveAccessibleDescription("Ready to load");
+  await expect(choice(river.name)).toHaveAccessibleDescription(/Ready to load/);
   await page.keyboard.press("Escape");
   state.textStatus.ggufAvailable = false;
   state.textStatus.ggufUnavailableReason = "The GGUF runtime is unsupported on this device.";

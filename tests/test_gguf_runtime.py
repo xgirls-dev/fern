@@ -86,6 +86,7 @@ class GGUFCompletionTests(unittest.TestCase):
             self.assertEqual(startup.timings(), {})
             path.write_bytes(b"0.00.890.000 I srv  llama_server: initializing ...\n"
                              b"0.01.010.000 I cmn  common_fit_a: fitting params to device memory ...\n"
+                             b"0.01.400.000 I llama_context: n_ctx                 = 4096\n"
                              b"0.02.000.000 I cmn  common_fit_params: fitting params to free memory took 0.99 seconds\n"
                              b"0.02.200.000 I load_tensors: loading model tensors,")
             startup.read()
@@ -94,7 +95,9 @@ class GGUFCompletionTests(unittest.TestCase):
             self.assertEqual(startup.timings(), {"engineInitializationMs": 890, "memoryFitMs": 990})
             with path.open("ab") as output:
                 output.write(b" this can take a while...\n"
-                             b"0.03.200.000 I llama_context: constructing llama_context\n")
+                             b"0.03.200.000 I llama_context: constructing llama_context\n"
+                             b"0.03.300.000 I llama_context: n_ctx_seq             = 8192\n"
+                             b"0.03.300.001 I llama_context: n_ctx                 = 8448\n")
             startup.read()
             on_phase.assert_called_with("loading-model", "Preparing model context…")
             self.assertEqual(startup.timings(), {"engineInitializationMs": 890, "memoryFitMs": 990, "weightLoadMs": 1000})
@@ -102,12 +105,30 @@ class GGUFCompletionTests(unittest.TestCase):
                 output.write(b"0.03.500.000 I cmn  common_init_: warming up the model with an empty run\n"
                              b"0.04.000.000 I load_tensors: offloaded 25/25 layers to GPU\n"
                              b"0.04.100.000 I load_tensors: offloaded 26/25 layers to GPU\n"
+                             b"0.04.400.000 I load_tensors: offloaded 13/13 layers to GPU\n"
+                             b"0.04.500.000 I llama_context: n_ctx                 = 2048\n"
+                             b"0.05.000.000 I slot   load_model: id  0 | task -1 | new slot, n_ctx = 8192\n"
                              b"0.05.700.000 I srv  server_run_i: model loaded\n")
             startup.read(notify=False)
             self.assertEqual(on_phase.call_count, 2)
             self.assertEqual(startup.model_placement, {"gpuLayers": 25, "totalLayers": 25})
+            self.assertEqual(startup.runtime_context, {"allocatedTokens": 8448, "maxTokens": 8192})
             self.assertEqual(startup.timings(), {"engineInitializationMs": 890, "memoryFitMs": 990, "weightLoadMs": 1000,
                                                "contextSetupMs": 300, "postContextSetupMs": 2200})
+
+    def test_generation_respects_configured_and_runtime_context_limits(self) -> None:
+        server = GGUFServer.__new__(GGUFServer)
+        server.context_size, server.device, server.backend = 2049, "GPU", "vulkan"
+        server.history, server.load_options = {}, {}
+        server._prompt_tokens = Mock(return_value=64)
+        server._completion = Mock(side_effect=lambda *_: io.BytesIO(b"data: [DONE]\n"))
+        request = {"messages": [{"role": "user", "content": "Explain."}], "temperature": 0, "topP": 1}
+        for runtime_limit, expected in ((2304, 1729), (1024, 704)):
+            with self.subTest(runtime_limit=runtime_limit):
+                server.runtime_context = {"allocatedTokens": 2304, "maxTokens": runtime_limit}
+                result = server.generate(request, Mock())
+                self.assertEqual(server._completion.call_args.args[0]["max_tokens"], expected)
+                self.assertEqual(result["context"]["size"], 2049)
 
     def test_image_context_names_match_the_encoded_model_request(self) -> None:
         server = GGUFServer.__new__(GGUFServer)
@@ -320,6 +341,51 @@ class GGUFCompletionTests(unittest.TestCase):
         probe.assert_not_called()
         self.assertEqual(server.startup_timing, {"serverReadyMs": 500, "placementVerificationMs": 125})
 
+    def test_metal_load_verifies_default_and_explicit_placement(self) -> None:
+        for requested in (None, 12, "auto", 13, 999):
+            with self.subTest(requested=requested):
+                process = Mock()
+                process.poll.return_value = 0
+
+                def launch(command, **options):
+                    layers = requested if requested is not None else "auto"
+                    self.assertEqual(command[command.index("--n-gpu-layers") + 1], str(layers))
+                    self.assertEqual(command[command.index("--fit") + 1], "on" if layers == "auto" else "off")
+                    options["stdout"].write(b"offloaded 12/38 layers to GPU\n")
+                    return process
+
+                with (
+                    patch("gguf_runtime.subprocess.Popen", side_effect=launch),
+                    patch.object(GGUFServer, "_wait_ready"),
+                ):
+                    if requested in (13, 999):
+                        with self.assertRaisesRegex(RuntimeError, "requested model layers"):
+                            GGUFServer(Path("llama-server"), Path("model.gguf"), None, "GPU", "metal",
+                                       load_options={"gpuLayers": requested})
+                    else:
+                        server = GGUFServer(Path("llama-server"), Path("model.gguf"), None, "GPU", "metal",
+                                            load_options={} if requested is None else {"gpuLayers": requested})
+                        try:
+                            self.assertEqual(server.model_placement, {"gpuLayers": 12, "totalLayers": 38})
+                        finally:
+                            server.close()
+
+    def test_gguf_can_keep_the_kv_cache_on_cpu_with_gpu_weights(self) -> None:
+        for options in ({"gpuLayers": 12}, {"gpuLayers": 12, "offloadKvCache": False}):
+            with self.subTest(options=options):
+                process = Mock()
+                process.poll.return_value = 0
+
+                def launch(command, **kwargs):
+                    self.assertEqual(command[command.index("--n-gpu-layers") + 1], "12")
+                    self.assertEqual("--no-kv-offload" in command, options.get("offloadKvCache") is False)
+                    kwargs["stdout"].write(b"offloaded 12/38 layers to GPU\n")
+                    return process
+
+                with (patch("gguf_runtime.subprocess.Popen", side_effect=launch), patch.object(GGUFServer, "_wait_ready")):
+                    server = GGUFServer(Path("llama-server"), Path("model.gguf"), None, "GPU", "metal", load_options=options)
+                    server.close()
+
     def test_worker_reports_setup_and_model_ready_only_when_loading(self) -> None:
         from text_generation_worker import run_gguf
         requests = [
@@ -329,8 +395,9 @@ class GGUFCompletionTests(unittest.TestCase):
         requests.append({"op": "shutdown"})
         stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
         phases = []
-        engine = Mock(backend="openvino",
-                      context_size=4096, gpu_projector=False, load_options={}, startup_timing={"serverReadyMs": 500})
+        engine = Mock(backend="openvino", model_placement={"gpuLayers": 24, "totalLayers": 24},
+                      context_size=4096, gpu_projector=False, load_options={}, startup_timing={"serverReadyMs": 500},
+                      runtime_context={"allocatedTokens": 4096, "maxTokens": 4096})
         engine.process.poll.return_value = None
         engine.process.pid = 42
         engine.generate.side_effect = lambda *_args: {"type": "result", "runtimeTiming": {"prefillMs": 10}}
@@ -357,11 +424,51 @@ class GGUFCompletionTests(unittest.TestCase):
                          ["Loading model…", "Preparing conversation…", "Preparing conversation…"])
         self.assertEqual([event["model"] for event in phases if event["type"] == "residency"],
                          [{"backend": engine.backend, "device": "GPU", "enginePid": 42,
-                           "gguf": {"contextSize": 4096, "loadOptions": {}}}])
+                           "gguf": {"contextSize": 4096, "loadOptions": {}},
+                           "modelPlacement": {"gpuLayers": 24, "totalLayers": 24},
+                           "runtimeContext": {"allocatedTokens": 4096, "maxTokens": 4096}}])
         self.assertEqual([event["runtimeTiming"] for event in phases if event["type"] == "result"], [
             {"prefillMs": 10, "runtimeSetupMs": 125, "modelReadyMs": 625, "serverReadyMs": 500},
             {"prefillMs": 10},
         ])
+
+    def test_worker_reuses_equivalent_settings_after_a_draft_is_rejected(self) -> None:
+        from text_generation_worker import _effective_gguf_load_options, run_gguf
+
+        self.assertEqual(_effective_gguf_load_options({"promptBatch": 128}),
+                         _effective_gguf_load_options({"promptBatch": 128, "microBatch": 128}))
+        draft = {"draftModelPath": "draft.gguf", "draftMax": 8}
+        defaults = {"flashAttention": "auto", "promptBatch": 2048, "microBatch": 512,
+                    "keyCacheType": "f16", "valueCacheType": "f16", "offloadKvCache": True}
+        gpu = {"gpuLayers": 12}
+        # The first server starts without the requested speculative draft.
+        profiles = ({**gpu, **draft}, {**gpu, **defaults, **draft}, gpu, {"gpuLayers": 8})
+        pending = [
+            {"op": "generate", "contextSize": 4096, "loadOptions": profile,
+             "messages": [{"role": "user", "content": "Hello."}]}
+            for profile in profiles
+        ] + [{"op": "shutdown"}]
+        servers = [
+            Mock(backend="openvino", context_size=4096, load_options=options, startup_timing={})
+            for options in (gpu, {"gpuLayers": 8})
+        ]
+        for server in servers:
+            server.process.poll.return_value = None
+            server.generate.side_effect = lambda *_: {"type": "result", "runtimeTiming": {}}
+        stream = io.StringIO("".join(json.dumps(request) + "\n" for request in pending))
+        with (
+            patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
+            patch("text_generation_worker.sys.platform", "linux"),
+            patch("text_generation_worker.sys.stdin", stream),
+            patch("text_generation_worker._prefers_vulkan_for_non_intel_gpu", return_value=False),
+            patch("text_generation_worker.emit") as emit,
+            patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")),
+            patch("gguf_runtime.GGUFServer", side_effect=servers) as start,
+        ):
+            self.assertEqual(run_gguf(Path("model.gguf"), "AUTO", None), 0)
+        self.assertEqual([call.kwargs["load_options"] for call in start.call_args_list], [profiles[0], profiles[-1]])
+        self.assertEqual([server.generate.call_count for server in servers], [3, 1])
+        self.assertEqual(sum(call.args[0]["type"] == "result" for call in emit.call_args_list), 4)
 
     def test_worker_loads_a_missing_projector_and_reuses_it_for_follow_up(self) -> None:
         from text_generation_worker import run_gguf
@@ -373,6 +480,7 @@ class GGUFCompletionTests(unittest.TestCase):
         ]
         for platform, device, backends in (
             ("darwin", "CPU", ["cpu", "cpu"]),
+            ("darwin", "AUTO", ["metal", "metal"]),
             ("linux", "CPU", ["cpu", "cpu"]),
             ("win32", "CPU", ["cpu", "cpu"]),
             ("win32", "AUTO", ["openvino", "vulkan"]),
@@ -380,8 +488,9 @@ class GGUFCompletionTests(unittest.TestCase):
             with self.subTest(platform=platform, device=device):
                 stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
                 engines = [
-                    Mock(backend=backend, context_size=4096, gpu_projector=False, load_options={}, startup_timing={})
-                    for backend in backends
+                    Mock(backend=backend, context_size=4096, gpu_projector=bool(index and backend == "metal"),
+                         load_options={}, startup_timing={})
+                    for index, backend in enumerate(backends)
                 ]
                 for pid, engine in enumerate(engines, start=42):
                     engine.process.poll.return_value = None
@@ -404,6 +513,8 @@ class GGUFCompletionTests(unittest.TestCase):
                     call.args[0]["model"] for call in emit.call_args_list if call.args[0]["type"] == "residency"
                 ]
                 self.assertEqual([record and record["enginePid"] for record in residents], [42, None, 43])
+                self.assertNotIn("projectorDevice", residents[0])
+                self.assertEqual(residents[2]["projectorDevice"], "GPU" if backends[1] == "metal" else "CPU")
 
     def test_windows_arc_probe_requires_the_tested_pci_adapter(self) -> None:
         import subprocess
@@ -420,7 +531,7 @@ class GGUFCompletionTests(unittest.TestCase):
             run.side_effect = subprocess.TimeoutExpired("pnputil", 1)
             self.assertFalse(windows_arc_b390())
 
-    def test_worker_prefers_vulkan_for_gemma_on_arc_and_falls_back_when_setup_fails(self) -> None:
+    def test_worker_selects_a_gguf_backend_for_models_on_arc_b390(self) -> None:
         from gguf_runtime import VulkanDriverError
         from text_generation_worker import run_gguf
 
@@ -428,7 +539,11 @@ class GGUFCompletionTests(unittest.TestCase):
             ("win32", "AUTO", "gemma4", True, False, ["vulkan"]),
             ("win32", "GPU", "gemma4", True, True, ["vulkan", "openvino"]),
             ("win32", "GPU", "gemma4", False, False, ["openvino"]),
+            ("win32", "GPU", "qwen2", True, False, ["vulkan"]),
+            ("win32", "GPU", "qwen2", False, False, ["openvino"]),
             ("win32", "GPU", "qwen3", True, False, ["openvino"]),
+            ("win32", "GPU", "gpt-oss", True, False, ["vulkan"]),
+            ("win32", "GPU", "gpt-oss", False, False, ["openvino"]),
             ("win32", "CPU", "gemma4", True, False, ["cpu"]),
             ("linux", "GPU", "gemma4", True, False, ["openvino"]),
         )
@@ -453,9 +568,104 @@ class GGUFCompletionTests(unittest.TestCase):
                     engine.process.pid = 42
                     self.assertEqual(run_gguf(Path("model.gguf"), device, None), 0)
                 self.assertEqual([call.args[1] for call in setup.call_args_list], expected)
-                self.assertEqual(probe.call_count, int(platform == "win32" and device != "CPU" and architecture == "gemma4"))
+                self.assertEqual(probe.call_count, int(platform == "win32" and device != "CPU" and architecture in ("gemma4", "gpt-oss", "qwen2")))
                 self.assertEqual(engine.generate.call_count, 2)
                 self.assertEqual(sum(call.args[0]["type"] == "result" for call in emit.call_args_list), 2)
+
+    def test_worker_avoids_openvino_when_arc_b390_vulkan_cannot_load_qwen_or_gpt_oss(self) -> None:
+        from gguf_runtime import VulkanDriverError
+        from text_generation_worker import run_gguf
+
+        cases = (
+            ("qwen2", 12, ["vulkan"]),
+            ("qwen2", "auto", ["vulkan", "cpu"]),
+            ("gpt-oss", 12, ["vulkan"]),
+            ("gpt-oss", "auto", ["vulkan", "cpu"]),
+        )
+        for architecture, layers, expected in cases:
+            options = {"gpuLayers": layers}
+            with self.subTest(architecture=architecture, load_options=options):
+                request = {"op": "load", "ggufArchitecture": architecture, "loadOptions": options}
+                stream = io.StringIO(json.dumps(request) + '\n{"op":"shutdown"}\n')
+                engine = Mock(backend="cpu", context_size=8192, load_options=options, startup_timing={}, model_placement=None)
+                engine.process.pid = 42
+                with (patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
+                      patch("text_generation_worker.sys.platform", "win32"),
+                      patch("text_generation_worker.sys.stdin", stream),
+                      patch("text_generation_worker.emit") as emit,
+                      patch("gguf_runtime.windows_arc_b390", return_value=True),
+                      patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")) as setup,
+                      patch("gguf_runtime.GGUFServer", side_effect=[VulkanDriverError("Driver unavailable"), engine])):
+                    self.assertEqual(run_gguf(Path("model.gguf"), "AUTO", None), 0)
+                self.assertEqual([call.args[1] for call in setup.call_args_list], expected)
+                event_types = [call.args[0]["type"] for call in emit.call_args_list]
+                self.assertIn("result" if expected[-1] == "cpu" else "error", event_types)
+
+    def test_automatic_gpu_allocation_failure_reuses_cpu_without_changing_context(self) -> None:
+        from text_generation_worker import run_gguf
+
+        for device, options, should_fallback in (
+            ("AUTO", {}, True), ("AUTO", {"gpuLayers": "auto"}, True),
+            ("AUTO", {"gpuLayers": 12}, False), ("GPU", {}, False),
+        ):
+            with self.subTest(device=device, options=options):
+                requests = [{"op": "load", "ggufArchitecture": "qwen2", "contextSize": 6144, "loadOptions": options}]
+                if should_fallback:
+                    requests.append({"op": "generate", "ggufArchitecture": "qwen2", "contextSize": 6144,
+                                     "loadOptions": {"gpuLayers": "auto"},
+                                     "messages": [{"role": "user", "content": "Hello."}]})
+                requests.append({"op": "shutdown"})
+                stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
+                engine = Mock(backend="cpu", context_size=6144, load_options=options, startup_timing={}, model_placement=None)
+                engine.process.pid = 42
+                engine.process.poll.return_value = None
+                engine.generate.return_value = {"type": "result", "runtimeTiming": {}}
+                with (patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
+                      patch("text_generation_worker.sys.platform", "win32"),
+                      patch("text_generation_worker.sys.stdin", stream),
+                      patch("text_generation_worker.emit") as emit,
+                      patch("gguf_runtime.windows_arc_b390", return_value=True),
+                      patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")) as setup,
+                      patch("gguf_runtime.GGUFServer", side_effect=[TextRuntimeMemoryError("Out of GPU memory"), engine])):
+                    self.assertEqual(run_gguf(Path("model.gguf"), device, None), 0)
+                events = [call.args[0] for call in emit.call_args_list]
+                if should_fallback:
+                    self.assertEqual([call.args[1] for call in setup.call_args_list], ["vulkan", "cpu"])
+                    self.assertEqual(engine.generate.call_count, 1)
+                    self.assertIn("GPU memory could not be allocated. Loading on CPU…", [event.get("text") for event in events])
+                    self.assertIn({"contextSize": 6144, "loadOptions": options},
+                                  [event["model"]["gguf"] for event in events if event["type"] == "residency"])
+                else:
+                    self.assertEqual([call.args[1] for call in setup.call_args_list], ["vulkan"])
+                    self.assertEqual([event.get("code") for event in events if event["type"] == "error"], [OUT_OF_MEMORY])
+
+    def test_request_compute_policy_can_change_without_reusing_cpu_for_explicit_gpu(self) -> None:
+        from text_generation_worker import run_gguf
+
+        requests = [
+            {"op": "generate", "device": device, "messages": [{"role": "user", "content": "Hello."}]}
+            for device in ("AUTO", "CPU", "GPU")
+        ] + [{"op": "shutdown"}]
+        stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
+        cpu = Mock(backend="cpu", context_size=8192, load_options={}, startup_timing={})
+        cpu.process.poll.return_value = None
+        cpu.generate.side_effect = lambda *_: {"type": "result", "runtimeTiming": {}}
+        with (
+            patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
+            patch("text_generation_worker.sys.platform", "win32"),
+            patch("text_generation_worker.sys.stdin", stream),
+            patch("text_generation_worker._prefers_vulkan_for_non_intel_gpu", return_value=False),
+            patch("text_generation_worker.emit") as emit,
+            patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")) as setup,
+            patch("gguf_runtime.GGUFServer", side_effect=[
+                TextRuntimeMemoryError("Out of GPU memory"), cpu, TextRuntimeMemoryError("Out of GPU memory"),
+            ]),
+        ):
+            self.assertEqual(run_gguf(Path("model.gguf"), "AUTO", None), 0)
+        self.assertEqual([call.args[1] for call in setup.call_args_list], ["openvino", "cpu", "openvino"])
+        self.assertEqual(cpu.generate.call_count, 2)
+        errors = [call.args[0]["code"] for call in emit.call_args_list if call.args[0]["type"] == "error"]
+        self.assertEqual(errors, [OUT_OF_MEMORY])
 
     def test_worker_falls_back_for_openvino_gpu_shape_errors_only_before_streaming(self) -> None:
         from gguf_runtime import GGUFComputeError

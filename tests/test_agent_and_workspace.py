@@ -105,12 +105,17 @@ class TestRoadmapBackend(unittest.TestCase):
             stt_runtime.transcribe_audio_base64("")
         with self.assertRaises(ValueError):
             stt_runtime.transcribe_audio_base64("not-valid-base64!!!")
-        # Valid small base64 should either transcribe or raise actionable runtime note
-        try:
-            res = stt_runtime.transcribe_audio_base64(base64.b64encode(b"RIFF").decode("ascii"))
-            self.assertIn("text", res)
-        except RuntimeError as exc:
-            self.assertIn("Whisper", str(exc))
+
+    def test_stt_explains_corrupt_recording_with_whisper_installed(self):
+        if not stt_runtime._faster_whisper_available():
+            self.skipTest("Requires the local faster-whisper runtime")
+        from faster_whisper.audio import decode_audio
+
+        model = mock.Mock()
+        model.transcribe.side_effect = lambda path, **kwargs: decode_audio(path)
+        with mock.patch.object(stt_runtime, "_FASTER_WHISPER_MODEL", model):
+            with self.assertRaisesRegex(ValueError, "Try recording again"):
+                stt_runtime.transcribe_audio_base64(base64.b64encode(b"RIFF").decode("ascii"))
 
     def test_project_workspace_lists_and_reads_safely(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -429,6 +434,15 @@ for line in sys.stdin:
         t.join(timeout=1.5)
         self.assertFalse(t.is_alive(), "start_stt_install() deadlocked on _INSTALL_LOCK!")
         self.assertTrue(result_holder.get("status", {}).get("ready"))
+
+    def test_stt_offers_setup_to_repair_an_incompatible_pyav_install(self):
+        versions = {"faster-whisper": "1.2.1", "av": "19.0.2"}
+        with mock.patch("importlib.util.find_spec", return_value=object()), \
+                mock.patch.object(stt_runtime, "version", side_effect=versions.__getitem__), \
+                mock.patch.object(stt_runtime.shutil, "which", return_value=None):
+            self.assertFalse(stt_runtime.stt_status()["ready"])
+            versions["av"] = "18.1.1"
+            self.assertTrue(stt_runtime.stt_status()["ready"])
 
     def test_chat_context_accepts_speculative_and_gpu_layers(self):
         validated = chat_context.validate_gguf_load_options(

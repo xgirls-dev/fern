@@ -1,7 +1,7 @@
 import { chooseSelectOption } from "./select-option.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
-import { fixture } from "./ui-fixture.mjs";
+import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
 
 const draftId = "text-thread-first-draft";
 const oldId = "text-thread-model-removed";
@@ -19,7 +19,9 @@ const { page, state, errors, close } = await fixture({
   firstRun: true, builtRenderer: process.env.FERN_READINESS_BUILT === "1",
   textStatus: { models: [], ggufAvailable: true, runtimeAvailable: false, defaultModelId: largerDownload.id,
     recommendedModels: [largerDownload, unsupportedDownload, river, compact], job: { status: "idle", id: null } },
-  legacyTextWorkspace: { activeId: draftId, threads: [
+  legacyTextWorkspace: { activeId: draftId,
+    modelDefaults: { [spruce.id]: { contextSize: 16384, loadOptions: { gpuLayers: 18 } } },
+    threads: [
     { id: draftId, title: "First draft", messages: [] },
     { id: oldId, title: "Existing chat", modelId: retired.id, draft: "Keep this follow-up.", messages: [
       { id: "saved-user", role: "user", content: "An earlier prompt.", createdAt: 1 },
@@ -129,7 +131,7 @@ try {
   await expect(message).toBeFocused();
   await expect(button("Send message")).toBeEnabled();
   await button("Text model: Compact 0.5B").click();
-  await page.getByRole("menuitem", { name: "Manage models", exact: true }).click();
+  await page.getByRole("button", { name: "Browse models", exact: true }).click();
   const selection = setup.getByRole("combobox", { name: "Chat model" });
   await expect(selection).toHaveText(compact.name);
   await chooseSelectOption(selection, spruce.name);
@@ -137,6 +139,8 @@ try {
   await expect(message).toHaveValue(draft);
   await expect(message).toBeFocused();
   await expect(button("Text model: Spruce 4B")).toBeVisible();
+  await expect.poll(async () => (await savedTextWorkspace(page))?.threads.find(({ id }) => id === draftId))
+    .toMatchObject({ modelId: spruce.id, contextSize: 16384, loadOptions: { gpuLayers: 18 } });
   assert.equal(state.textRequests.length, 0);
 
   await button("Chat: Existing chat").click();
@@ -162,7 +166,7 @@ try {
   await expect(message).toHaveValue("Pick a usable default.");
   await expect(button("Text model: Spruce 4B")).toBeVisible();
   await button("Text model: Spruce 4B").click();
-  await expect(page.getByRole("menuitemradio", { name: /OpenVINO default/ })).toBeDisabled();
+  await expect(page.getByRole("gridcell", { name: "OpenVINO default", exact: true })).toHaveAccessibleDescription(/Runtime unavailable/);
   await page.keyboard.press("Escape");
   await button("Send message").click();
   await expect.poll(() => state.textRequests.map((request) => request.modelId)).toEqual([spruce.id]);

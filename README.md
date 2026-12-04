@@ -82,7 +82,7 @@ Generate from a prompt, add reference images on supported models, and use seeds 
 
 - **FLUX.2 Klein 4B and 9B** cover generation and reference-guided edits. The Intel GPU **LoRA** variants support up to four reference images and four independently weighted adapters. Add a matching `.safetensors` file from disk or use a Hugging Face or Civitai link in **Image settings → LoRAs**.
 - **Kromoss OPD · DMD2** uses the OPD 69,800 Q4_K weights and the matching DMD2 adapter. Create Image starts at **512 × 512** and **8 steps**, with rectangular presets, custom dimensions in multiples of 16, and an editable step count. The complete download, including companion files, is about **9 GB**. [Kromoss model card](https://huggingface.co/xgirls/Kromoss-OPD-DMD2-Q4_K-Intel-Vulkan)
-- **MOSS Image · HaDeS**, **Z-Image Turbo**, and **SANA-Sprint 0.6B** offer more text-to-image options on Windows Intel GPUs. **Tame Pony SDXL** and **Qwen Image 2.1 Turbo** use OpenVINO. **FLUX.3 Klein · INT4** is an experimental text-to-image integration.
+- **MOSS Image · HaDeS**, **Z-Image Turbo**, and **SANA-Sprint 0.6B** offer more text-to-image options on Windows Intel GPUs. **Tame Pony SDXL** and **Qwen Image 2.1 Turbo** use OpenVINO. **FLUX.3 Klein · Vulkan** is an experimental GGUF option for text-to-image and multi-reference editing on Windows Intel GPUs.
 - **Z-Image Turbo** accepts up to four `.safetensors` LoRAs trained for Z-Image Turbo. Add and adjust them in **Image settings → LoRAs**, or in the image-generation settings in Chat.
 - **Custom OpenVINO image models** can be linked from a local export folder or downloaded from a compatible Hugging Face repository through **Models → Image → Add custom model**. Select the model family that matches the export.
 

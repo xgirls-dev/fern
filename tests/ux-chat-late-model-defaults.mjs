@@ -1,3 +1,4 @@
+import { chatModelLoader } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
@@ -17,7 +18,13 @@ const { promise: catalogReady, resolve: showCatalog } = Promise.withResolvers();
 let catalogRequests = 0;
 const button = (name) => page.getByRole("button", { name, exact: true });
 const composer = page.getByRole("textbox", { name: "Message", exact: true });
-const context = page.getByRole("spinbutton", { name: /^Context length/ });
+const context = chatModelLoader(page).getByRole("spinbutton", { name: /^Context length/ });
+async function expectContext(value) {
+  if (!(await button("Configure chat model").isVisible())) await button("Chat settings").click();
+  await button("Configure chat model").click();
+  await expect(context).toHaveValue(String(value));
+  await button("Close chat model loader").click();
+}
 const output = page.getByRole("spinbutton", { name: /^Maximum output/ });
 const openChat = (id) => page.locator(`button[data-thread-id=${JSON.stringify(id)}]`).click();
 async function newChat(previousId) {
@@ -63,19 +70,17 @@ try {
   showCatalog();
   await expect(button("Text model: Gemma")).toBeVisible();
   await button("Chat settings").click();
-  await expect(context).toHaveValue(String(defaults.contextSize));
+  await expectContext(defaults.contextSize);
   await expect(output).toHaveValue("513");
   await expect(page.getByLabel("Temperature value", { exact: true })).toHaveValue(String(defaults.temperature));
   await expect.poll(async () => (await savedChat(secondId))?.modelId).toBe(model.id);
 
   await openChat(previous.id);
   await expect(composer).toHaveValue("");
-  if (!(await context.isVisible())) await button("Chat settings").click();
-  await expect(context).toHaveValue("4096");
+  await expectContext(4096);
   await openChat(firstId);
-  if (!(await context.isVisible())) await button("Chat settings").click();
   await expect(composer).toHaveValue(originalDraft);
-  await expect(context).toHaveValue(String(defaults.contextSize));
+  await expectContext(defaults.contextSize);
   await expect(output).toHaveValue(String(defaults.maxNewTokens));
   await button("Send message").click();
   await expect.poll(() => state.textRequests.length).toBe(1);

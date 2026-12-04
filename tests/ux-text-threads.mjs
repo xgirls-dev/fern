@@ -1,3 +1,4 @@
+import { chooseChatModel } from "./chat-model-loader.mjs";
 import assert from 'node:assert/strict';
 import { chooseMessageAction, fixture, savedTextWorkspace } from './ui-fixture.mjs';
 const textStatus = {
@@ -53,7 +54,7 @@ try {
   await new Promise(r => setTimeout(r, 4500));
   assert.equal(await messages().count(), 4, 'completion duplicated after reload');
   await page.getByRole('button', { name: /^Text model:/ }).click();
-  await page.getByRole('menuitemradio', { name: 'Second model', exact: true }).click();
+  await chooseChatModel(page, "Second model");
   await chooseMessageAction(page.locator('.text-message--assistant').first(), 'Response details');
   assert.equal(await page.locator('.text-message--assistant .text-message-label').first().textContent(), 'Qwen INT4');
   state.rejectText = 'Another image job is running.';
