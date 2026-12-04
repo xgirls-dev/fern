@@ -18,6 +18,7 @@ import { chatUndoShortcut, matchesShortcut, shortcutAriaLabel, shortcutLabel } f
 import { MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
 import { TextChatMessage, type TextReplyProgress } from "./TextChatMessage";
 import { TextComposerControls } from "./TextComposerControls";
+import { TextComposerMeter } from "./TextComposerMeter";
 import { TextPromptEditor } from "./TextPromptEditor";
 import { TextPromptVersions } from "./TextPromptVersions";
 import { TextReplyAnnouncement } from "./TextReplyAnnouncement";
@@ -255,11 +256,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
-  const streamTimingRef = useRef<{ jobId: string | null; startedAt: number; firstTokenAt: number | null }>({
-    jobId: null,
-    startedAt: 0,
-    firstTokenAt: null,
-  });
   useEffect(() => {
     if (!focused) return;
     const onOpenArtifact = (event: Event) => {
@@ -1005,24 +1001,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const draftContextImage = imageCollection.find((image) => image.name === activeThread.draftContextImage) ?? (draftArtifact && chatImageRecord(draftArtifact, 0));
   const latestContext = useMemo(() => [...messages].reverse().find((message) => message.status === "complete")?.metrics?.context, [messages]);
   const tokenLimits = chatTokenLimits(activeThread, selected);
-  const latestMetrics = useMemo(() => [...messages].reverse().find((message) => message.status === "complete")?.metrics, [messages]);
-  const estimatedContextTokens = useMemo(() => {
-    let chars = activeThread.systemPrompt.length + activeThread.draft.length;
-    for (const msg of messages) {
-      chars += msg.content.length + (msg.reasoning?.length ?? 0) + 16;
-    }
-    const heuristic = Math.ceil(chars / 4);
-    const measured = (latestMetrics?.inputTokens ?? 0) + (latestMetrics?.outputTokens ?? 0);
-    if (measured > 0) {
-      return Math.max(measured + Math.ceil(activeThread.draft.length / 4), heuristic);
-    }
-    return heuristic;
-  }, [activeThread.draft.length, activeThread.systemPrompt.length, latestMetrics?.inputTokens, latestMetrics?.outputTokens, messages]);
-  const contextUsagePct = tokenLimits.contextSize > 0
-    ? Math.min(100, Math.round((estimatedContextTokens / tokenLimits.contextSize) * 100))
-    : 0;
-  const contextLevel = contextUsagePct >= 90 ? "high" : contextUsagePct >= 75 ? "warn" : "normal";
-  const formatCompactTokens = (count: number) => (count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count));
 
   const slashMatch = useMemo(() => {
     if (busy || slashDismissed || !activeThread.draft.startsWith("/") || /\s/.test(activeThread.draft)) return null;
@@ -1069,39 +1047,6 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     cmd.run();
     inputRef.current?.focus({ preventScroll: true });
   }, [activeThread.id, inputRef, studio]);
-
-  // Live streaming telemetry (TTFT + approximate tok/s) for active generation
-  const liveStreamChars = (replyContent?.length ?? 0) + (replyReasoning?.length ?? 0);
-  const [liveTelemetry, setLiveTelemetry] = useState<{ ttft: string; tps: string; tokens: number } | null>(null);
-  useEffect(() => {
-    if (!runningHere || !displayJobId) {
-      if (streamTimingRef.current.jobId !== null) {
-        streamTimingRef.current = { jobId: null, startedAt: 0, firstTokenAt: null };
-      }
-      setLiveTelemetry((prev) => (prev === null ? prev : null));
-      return;
-    }
-    const now = performance.now();
-    if (streamTimingRef.current.jobId !== displayJobId) {
-      streamTimingRef.current = { jobId: displayJobId, startedAt: now, firstTokenAt: null };
-    }
-    if (liveStreamChars <= 0) {
-      setLiveTelemetry((prev) => (prev === null ? prev : null));
-      return;
-    }
-    const firstTokenAt = streamTimingRef.current.firstTokenAt ?? now;
-    streamTimingRef.current.firstTokenAt = firstTokenAt;
-    const timing = streamTimingRef.current;
-    const ttftSec = Math.max(0.01, (firstTokenAt - timing.startedAt) / 1000);
-    const decodeSec = Math.max(0.05, (now - firstTokenAt) / 1000);
-    const approxTokens = Math.max(1, Math.round(liveStreamChars / 4));
-    const tps = approxTokens / decodeSec;
-    setLiveTelemetry({
-      ttft: ttftSec < 10 ? `${ttftSec.toFixed(2)}s` : `${ttftSec.toFixed(1)}s`,
-      tps: tps.toFixed(1),
-      tokens: approxTokens,
-    });
-  }, [displayJobId, liveStreamChars, runningHere]);
 
   const handleToggleMcpServer = useCallback((name: string) => {
     const current = activeThread.mcpServers ?? [];
@@ -1846,23 +1791,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
               {modelNotice ? "" : activity || unavailableReason}</span>
             {otherResponseThread && <Button variant="ghost" className="text-open-running" onClick={() => onOpenRunningChat(otherResponseThread.id)}>Open running chat</Button>}
             {composerHint && <span className="text-keyboard-hint" data-essential={showDraftCount || !!stopHint || undefined}>{composerHint}</span>}
-            {liveTelemetry && (
-              <span className="text-context-meter" title="Live streaming speed">
-                <span>TTFT {liveTelemetry.ttft} · {liveTelemetry.tps} tok/s · ~{liveTelemetry.tokens} tok</span>
-              </span>
-            )}
-            {!liveTelemetry && (messages.length > 0 || activeThread.draft.length > 0) && tokenLimits.contextSize > 0 && (
-              <span
-                className="text-context-meter"
-                data-level={contextLevel}
-                title={`Estimated context usage: ~${estimatedContextTokens.toLocaleString()} of ${tokenLimits.contextSize.toLocaleString()} tokens (${contextUsagePct}%)`}
-              >
-                <span>~{formatCompactTokens(estimatedContextTokens)} / {formatCompactTokens(tokenLimits.contextSize)} ctx</span>
-                <span className="text-context-meter-bar" aria-hidden="true">
-                  <span className="text-context-meter-fill" style={{ width: `${contextUsagePct}%` }} />
-                </span>
-              </span>
-            )}
+            <TextComposerMeter jobId={runningHere ? displayJobId ?? null : null}
+              liveCharacters={replyContent.length + (replyReasoning?.length ?? 0)}
+              messages={messages} draftCharacters={activeThread.draft.length}
+              systemCharacters={activeThread.systemPrompt.length} contextSize={tokenLimits.contextSize} />
           </div>
           {showScrollButton && <TooltipIconButton ref={bindScrollLatestControl} shape="circle" className="text-scroll-latest"
             aria-label="Jump to latest message" tooltip="Jump to latest message" onClick={() => {
