@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture, silentWav } from "./ui-fixture.mjs";
 
-const { page, errors, dir, close } = await fixture();
+const { page, errors, dir, state, close } = await fixture();
 const button = (name) => page.getByRole("button", { name, exact: true });
 const script = page.getByRole("textbox", { name: "Text to speak" });
 const generate = button("Generate speech");
@@ -14,6 +14,8 @@ let savedId;
 let releaseReceipt;
 
 try {
+  // A status snapshot can predate the WAV that the result endpoint recovers.
+  state.ttsStatus.outputs = [];
   await page.route("**/api/tts/generate", async (route) => {
     const { requestId, threadId } = route.request().postDataJSON();
     posted.push({ requestId, threadId });
@@ -68,6 +70,7 @@ try {
   await page.screenshot({ path: `${dir}/speech-take-recovered.png` });
 
   // A second restart with a stale receipt must leave one saved take and no repeated notice.
+  state.ttsStatus.outputs = [`qwen3-tts-${savedId}.wav`];
   await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [receiptKey, receipt]);
   await page.reload();
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
@@ -84,8 +87,57 @@ try {
   await expect(page.locator(".audio-take")).toHaveCount(1);
   assert.equal(posted.length, 2);
   assert.notEqual(posted[0].requestId, posted[1].requestId);
+
+  state.ttsStatus.outputs = [];
+  await page.reload();
+  await expect(card).toHaveCount(1);
+  await expect(card.getByText("WAV file unavailable")).toBeVisible();
+  await expect(card.getByRole("button", { name: "Save audio as…" })).toBeDisabled();
+  await card.locator("summary").press("Enter");
+  await expect(card.getByText(original)).toBeVisible();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 864, height: 576 });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await card.screenshot({ path: `${dir}/speech-take-wav-unavailable.png` });
+
+  state.ttsStatus.outputs = null;
+  await card.getByRole("button", { name: "Check again" }).press("Enter");
+  await expect(card.getByRole("button", { name: "Check again" })).toBeEnabled();
+  await expect(card.getByText("WAV file unavailable")).toBeVisible();
+  state.ttsStatus.outputs = [`qwen3-tts-${savedId}.wav`];
+  await card.getByRole("button", { name: "Check again" }).press("Enter");
+  await expect(play).toBeVisible();
+  await expect(play).toBeFocused();
+  await expect(card.getByText("WAV file unavailable")).toHaveCount(0);
+  await expect(card.getByText(original)).toBeVisible();
+
+  state.ttsStatus.outputs = [];
+  await page.reload();
+  await expect(card.getByText("WAV file unavailable")).toBeVisible();
+  await page.evaluate(() => {
+    window.trashedWavs = [];
+    window.studio.deleteOutputAudio = async (name) => { window.trashedWavs.push(name); };
+  });
+  let resumeStatus;
+  await page.route("**/api/tts/status", async (route) => {
+    await new Promise((resolve) => { resumeStatus = resolve; });
+    await route.fulfill({ json: state.ttsStatus });
+  }, { times: 1 });
+  await card.getByRole("button", { name: "Check again" }).press("Enter");
+  await expect.poll(() => !!resumeStatus).toBe(true);
+  await card.getByRole("button", { name: "More actions for Take 1" }).press("ArrowDown");
+  await page.getByRole("menuitem", { name: "Remove from thread" }).click();
+  // If the WAV returns after confirmation opens, removing the record must still leave the file alone.
+  state.ttsStatus.outputs = [`qwen3-tts-${savedId}.wav`];
+  resumeStatus();
+  await expect(card.locator(".audio-take-play")).toBeAttached();
+  await page.getByRole("alertdialog", { name: "Remove this take from the thread?" })
+    .getByRole("button", { name: "Remove take" }).click();
+  await expect(card).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => window.trashedWavs), []);
+
   assert.deepEqual(errors, []);
-  console.log("Speech recovered a take after losing the response, saved it exactly once, and kept the draft for an interrupted take.");
+  console.log("Speech preserved the recovered take against a stale listing, retained its script while unavailable, and reopened the WAV without regenerating.");
 } finally {
   releaseReceipt?.();
   await close();

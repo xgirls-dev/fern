@@ -863,9 +863,11 @@ def tts_snapshot() -> dict[str, Any]:
         job["outputs"] = sorted(
             entry.name for entry in OUTPUTS.iterdir()
             if entry.is_file() and entry.suffix.lower() == ".wav"
-        ) if OUTPUTS.is_dir() else []
-    except OSError:
+        )
+    except FileNotFoundError:
         job["outputs"] = []
+    except OSError:
+        job["outputs"] = None
     return job
 
 

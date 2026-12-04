@@ -215,8 +215,10 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
         setupUnavailable={setupUnavailable}
         setupNeeded={!modelReady}
         audioReady={studio.statusLoaded || Boolean(studio.statusError)}
+        availableOutputs={studio.availableOutputs}
+        onRecheckOutputs={studio.retryStatus}
         onUpdateOutput={(name, patch) => studio.updateOutput(activeThread.id, name, patch)}
-        onDeleteOutput={(name) => studio.deleteOutput(activeThread.id, name)}
+        onDeleteOutput={(name, recordOnly) => studio.deleteOutput(activeThread.id, name, recordOnly)}
       />
 
       <section className="tts-composer" aria-label="Speech generation settings">

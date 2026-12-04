@@ -13,7 +13,7 @@ export interface TtsModelStatus {
   minimumFreeBytes?: number;
   downloadIncludes?: string[];
 }
-interface TtsStatus { startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null; outputs?: string[] }
+interface TtsStatus { startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null; outputs?: string[] | null }
 interface TtsStatus { id: string | null; threadId: string | null; model: QwenTtsModel | null; status: "idle" | "setting_up" | "running" | "stopping" | "stopped" | "complete" | "failed"; operation: "setup" | "generate" | null; logs: string[]; output: (Omit<AudioOutput, "prompt" | "createdAt"> & { createdAt?: number }) | null; error: string | null; models: TtsModelStatus[]; environmentReady: boolean }
 
 function validateStatus(value: TtsStatus): TtsStatus {
@@ -62,6 +62,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const pendingJob = useRef<PendingAudioJob | null>(loadPendingJob());
   const admittingJob = useRef<string | null>(null);
   const [status, setStatus] = useState<TtsStatus>(blankStatus);
+  const [availableOutputs, setAvailableOutputs] = useState<Set<string> | null>(null);
   const [busy, setBusy] = useState(false);
   const requestActive = useRef(false);
   const stopRequest = useRef<string | null>(null);
@@ -132,22 +133,22 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, []);
 
   const reconcileJob = useCallback(async (next: TtsStatus, pending: PendingAudioJob | null) => {
-    if (!pending || pendingJob.current !== pending || admittingJob.current === pending.id) return false;
+    if (!pending || pendingJob.current !== pending || admittingJob.current === pending.id) return null;
     const matching = next.id === pending.id;
-    if (matching && (next.status === "setting_up" || next.status === "running" || next.status === "stopping")) return false;
+    if (matching && (next.status === "setting_up" || next.status === "running" || next.status === "stopping")) return null;
 
-    const thread = workspaceRef.current.threads.find((item) => item.id === pending.threadId);
-    if (!thread) {
-      clearPendingJob(pending);
-      return false;
-    }
     let take = matching && next.status === "complete" ? next.output : null;
-    if (!matching || (next.status === "complete" && !take)) {
+    if (!matching || (next.status === "complete" && (!take || (Array.isArray(next.outputs) && !next.outputs.includes(take.name))))) {
       const result = await request<{ output: TtsStatus["output"] }>(`/api/tts/result?jobId=${encodeURIComponent(pending.id)}`);
       if (result.output === undefined) throw new Error("The audio service could not verify the saved take. Try again.");
       take = result.output;
     }
-    if (pendingJob.current !== pending) return false;
+    if (pendingJob.current !== pending) return null;
+    const thread = workspaceRef.current.threads.find((item) => item.id === pending.threadId);
+    if (!thread) {
+      clearPendingJob(pending);
+      return null;
+    }
     if (take) {
       const output: AudioOutput = {
         ...take, prompt: pending.text, createdAt: take.createdAt ?? Date.now(), model: pending.model,
@@ -165,12 +166,12 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       if (!matching && !alreadySaved) setRecoveredTake({ jobId: pending.id, threadId: pending.threadId, name: output.name });
       // A quit between this save and clearing the receipt can only cause another
       // idempotent reconciliation. Clearing first can lose the take.
-      if (!flushWorkspace()) return true;
+      if (!flushWorkspace()) return take;
     } else if (!matching) {
       setError(INTERRUPTED_TAKE);
     }
     clearPendingJob(pending);
-    return Boolean(take);
+    return take;
   }, [clearPendingJob, commit, flushWorkspace]);
 
   useEffect(() => {
@@ -190,22 +191,12 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     try {
       const pending = pendingJob.current;
       const next = validateStatus(await request<TtsStatus>("/api/tts/status"));
-      await reconcileJob(next, pending);
+      const take = await reconcileJob(next, pending);
       if (Array.isArray(next.outputs)) {
         const existing = new Set(next.outputs);
-        if (next.output?.name) existing.add(next.output.name);
-        const hasMissing = workspaceRef.current.threads.some((t) =>
-          t.outputs.some((o) => !existing.has(o.name)),
-        );
-        if (hasMissing) {
-          commit((current) => ({
-            ...current,
-            threads: current.threads.map((t) => ({
-              ...t,
-              outputs: t.outputs.filter((o) => existing.has(o.name)),
-            })),
-          }));
-        }
+        // A request-specific lookup can find a WAV published after this folder listing.
+        if (take) existing.add(take.name);
+        setAvailableOutputs(existing);
       }
       setStatus(next);
       setStatusLoaded(true);
@@ -254,10 +245,10 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       : thread) }));
   }, [commit]);
 
-  const deleteOutput = useCallback(async (threadId: string, name: string) => {
+  const deleteOutput = useCallback(async (threadId: string, name: string, recordOnly = false) => {
     if (!workspaceRef.current.threads.some((thread) => thread.id === threadId && thread.outputs.some((output) => output.name === name)))
       throw new Error("This take is no longer in the thread.");
-    await window.studio.deleteOutputAudio(name);
+    if (!recordOnly) await window.studio.deleteOutputAudio(name);
     commit((current) => ({ ...current, threads: current.threads.map((thread) => thread.id === threadId
       ? { ...thread, outputs: thread.outputs.filter((output) => output.name !== name), updatedAt: Date.now() }
       : thread) }));
@@ -319,6 +310,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     saveTimer.current = null;
     workspaceDirty.current = false;
     pendingJob.current = null;
+    setAvailableOutputs(null);
     setRecoveredTake(null);
     try { localStorage.removeItem(PENDING_JOB_KEY); } catch { /* The active workspace is still reset. */ }
     void clearTtsReferences().catch(() => setError("Could not clear the saved voice clips."));
@@ -375,6 +367,9 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       setStatus(next);
       const pending = pendingJob.current?.id === jobId ? pendingJob.current : null;
       const recovered = await reconcileJob(next, pending);
+      if (recovered) {
+        setAvailableOutputs((current) => current && !current.has(recovered.name) ? new Set([...current, recovered.name]) : current);
+      }
       if (next.id !== jobId) {
         if (recovered) return next;
         throw new Error(operation === "setup" ? "Audio setup was interrupted. Try setup again." : INTERRUPTED_TAKE);
@@ -479,5 +474,5 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [jobRunning, status.id, status.status]);
 
   const stopping = jobRunning && (status.status === "stopping" || (stoppingJobId !== null && stoppingJobId === status.id));
-  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, computeDevice, retryStatus: refresh, busy, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
+  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, availableOutputs, computeDevice, retryStatus: refresh, busy, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
 }

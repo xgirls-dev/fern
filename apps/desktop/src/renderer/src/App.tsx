@@ -81,7 +81,8 @@ export function App() {
   const tts = useQwen3Tts(
     studio.ready,
     compute.device,
-    activeSection === "tts" || activeSection === "models" || (activeSection === "settings" && settingsTab === "general"),
+    activeSection === "tts" || activeSection === "models" || activeSection === "library" ||
+      (activeSection === "settings" && settingsTab === "general"),
   );
   const speechActivity = useGenerationActivity("speech", tts.status, studio.resetRevision);
   const text = useTextChat(studio.ready, compute.device, imageGpuAvailable);
@@ -189,7 +190,7 @@ export function App() {
   }, []);
   const libraryAudioTakes = useMemo(() => {
     if (!tts.statusLoaded) return [];
-    const existing = Array.isArray(tts.status.outputs) ? new Set(tts.status.outputs) : null;
+    const existing = tts.availableOutputs;
     return tts.threads
       .flatMap((thread) =>
         thread.outputs
@@ -197,7 +198,7 @@ export function App() {
           .map((out) => ({ ...out, threadId: thread.id, threadTitle: thread.title })),
       )
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-  }, [tts.status.outputs, tts.statusLoaded, tts.threads]);
+  }, [tts.availableOutputs, tts.statusLoaded, tts.threads]);
   const audioBusy = ["running", "setting_up", "stopping"].includes(tts.status.status);
   const [modelCategory, setModelCategory] = useState<"deck" | "text" | "image" | "video" | "audio" | "discover">(
     modelSetup ? (modelSetup.task !== "image" ? "text" : "image") : "deck",

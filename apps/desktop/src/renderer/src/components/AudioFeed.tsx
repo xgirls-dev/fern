@@ -40,6 +40,10 @@ const filterOptions: Array<{ id: FeedFilter; label: string }> = [
   { id: "preset", label: "Preset" }, { id: "clone", label: "Clone" }, { id: "design", label: "Design" },
 ];
 
+function takeFocusTarget(card: HTMLElement | null | undefined) {
+  return card?.querySelector<HTMLElement>(".audio-take-play:not(:disabled)") ?? card?.querySelector<HTMLElement>("h4");
+}
+
 interface AudioFeedProps {
   diagnostics?: ReactNode;
   completion?: ReactNode;
@@ -53,17 +57,19 @@ interface AudioFeedProps {
   setupNeeded?: boolean;
   setupUnavailable?: string | null;
   audioReady?: boolean;
+  availableOutputs: ReadonlySet<string> | null;
+  onRecheckOutputs: () => Promise<boolean>;
   onUpdateOutput: (name: string, patch: Partial<AudioOutput>) => void;
-  onDeleteOutput: (name: string) => Promise<void>;
+  onDeleteOutput: (name: string, recordOnly: boolean) => Promise<void>;
 }
 
-export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, audioReady = true, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
+export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, audioReady = true, availableOutputs, onRecheckOutputs, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [sort, setSort] = useState<"newest" | "oldest">("newest");
   const [limit, setLimit] = useState(12);
   const [notice, setNotice] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<AudioOutput | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ output: AudioOutput; recordOnly: boolean } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const deleteTrigger = useRef<HTMLButtonElement>(null);
@@ -98,7 +104,7 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
         .find((item) => item.dataset.outputName === pendingReveal);
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       card?.scrollIntoView({ block: "start", behavior: reduce ? "instant" : "smooth" });
-      card?.querySelector<HTMLButtonElement>(".audio-take-play")?.focus({ preventScroll: true });
+      takeFocusTarget(card)?.focus({ preventScroll: true });
       setPendingReveal(null);
     });
     return () => cancelAnimationFrame(frame);
@@ -134,20 +140,21 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
 
   const confirmDelete = async () => {
     if (!deleteTarget || deleting) return;
+    const { output, recordOnly } = deleteTarget;
     const visibleTakes = filtered.slice(0, limit);
-    const index = visibleTakes.findIndex(({ output }) => output.name === deleteTarget.name);
+    const index = visibleTakes.findIndex((take) => take.output.name === output.name);
     const neighborName = (visibleTakes[index + 1] ?? visibleTakes[index - 1])?.output.name;
     setDeleting(true);
     setDeleteError("");
     try {
-      await onDeleteOutput(deleteTarget.name);
-      setNotice(`Take moved to ${trashName}.`);
+      await onDeleteOutput(output.name, recordOnly);
+      setNotice(recordOnly ? "Take removed from this thread." : `Take moved to ${trashName}.`);
       setDeleteTarget(null);
       requestAnimationFrame(() => {
-        const nextPlay = neighborName && listRef.current?.querySelector<HTMLButtonElement>(
-          `[data-output-name="${CSS.escape(neighborName)}"] .audio-take-play`,
-        );
-        (nextPlay || feedHeading.current)?.focus({ preventScroll: true });
+        const nextCard = neighborName ? listRef.current?.querySelector<HTMLElement>(
+          `[data-output-name="${CSS.escape(neighborName)}"]`,
+        ) : null;
+        (takeFocusTarget(nextCard) ?? feedHeading.current)?.focus({ preventScroll: true });
       });
     } catch (caught) {
       setDeleteError(caught instanceof Error ? caught.message : "Could not delete this take.");
@@ -202,31 +209,35 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
         onUseText={() => onUseText(output)}
         onReuseSetup={() => setNotice(onReuseSetup(output))}
         onUpdate={(patch) => onUpdateOutput(output.name, patch)}
-        onDelete={(trigger) => {
+        onDelete={(trigger, recordOnly) => {
           deleteTrigger.current = trigger;
           setDeleteError("");
-          setDeleteTarget(output);
+          setDeleteTarget({ output, recordOnly });
         }}
         onSave={() => void saveOutput(output)}
         onPlay={(element) => { for (const other of players.current.values()) if (other !== element) other.pause(); }}
         registerPlayer={(element) => { if (element) players.current.set(output.name, element); else players.current.delete(output.name); }}
         nativeActions={showNativeActions}
         audioReady={audioReady}
+        unavailable={availableOutputs !== null && !availableOutputs.has(output.name)}
+        onRecheck={onRecheckOutputs}
         runAction={runAction}
       />)}
     </div></TooltipScope>
     {filtered.length > limit ? <Button className="audio-feed-more" onClick={() => setLimit((value) => value + 12)}>Show more takes ({filtered.length - limit} remaining)</Button> : null}
     {deleteTarget && <Dialog alert initialFocus={cancelDelete} finalFocus={deleteTrigger}
       onClose={() => { if (!deleting) setDeleteTarget(null); }}>
-      <DialogTitle>Move this take to {trashName}?</DialogTitle>
+      <DialogTitle>{deleteTarget.recordOnly ? "Remove this take from the thread?" : `Move this take to ${trashName}?`}</DialogTitle>
       <DialogDescription>
-        <strong>{deleteTarget.title?.trim() || deleteTarget.prompt.slice(0, 90) || deleteTarget.name}</strong>
-        The WAV will leave this thread and move to {trashName}. Restoring the file later will not restore its thread card.
+        <strong>{deleteTarget.output.title?.trim() || deleteTarget.output.prompt.slice(0, 90) || deleteTarget.output.name}</strong>
+        {deleteTarget.recordOnly ? "This removes the saved script and settings for this take." : `The WAV will leave this thread and move to ${trashName}. Restoring the file later will not restore its thread card.`}
       </DialogDescription>
       {deleteError && <p role="alert">{deleteError}</p>}
       <div className="ui-dialog-actions">
         <Button ref={cancelDelete} variant="secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</Button>
-        <Button variant="danger" disabled={deleting} onClick={() => void confirmDelete()}>{deleting ? "Moving…" : `Move to ${trashName}`}</Button>
+        <Button variant="danger" disabled={deleting} onClick={() => void confirmDelete()}>
+          {deleteTarget.recordOnly ? (deleting ? "Removing…" : "Remove take") : (deleting ? "Moving…" : `Move to ${trashName}`)}
+        </Button>
       </div>
     </Dialog>}
   </section>;
@@ -240,16 +251,18 @@ interface AudioTakeCardProps {
   onUseText: () => void;
   onReuseSetup: () => void;
   onUpdate: (patch: Partial<AudioOutput>) => void;
-  onDelete: (trigger: HTMLButtonElement) => void;
+  onDelete: (trigger: HTMLButtonElement, recordOnly: boolean) => void;
   onSave: () => void;
   onPlay: (element: HTMLAudioElement) => void;
   registerPlayer: (element: HTMLAudioElement | null) => void;
   nativeActions: boolean;
   audioReady: boolean;
+  unavailable: boolean;
+  onRecheck: () => Promise<boolean>;
   runAction: (action: () => Promise<unknown>, success: string) => Promise<void>;
 }
 
-function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReuseSetup, onUpdate, onDelete, onSave, onPlay, registerPlayer, nativeActions, audioReady, runAction }: AudioTakeCardProps) {
+function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReuseSetup, onUpdate, onDelete, onSave, onPlay, registerPlayer, nativeActions, audioReady, unavailable, onRecheck, runAction }: AudioTakeCardProps) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningMenuAction, setRunningMenuAction] = useState(false);
@@ -257,6 +270,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
   const [expanded, setExpanded] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [position, setPosition] = useState(0);
   const [duration, setDuration] = useState(output.duration || 0);
@@ -271,6 +285,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
   const { trigger, choose, menuProps } = useDropdownActions({ dismissOnResize: true });
   const renameButton = useRef<HTMLButtonElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const cardRef = useRef<HTMLElement>(null);
   const title = output.title?.trim() || `Take ${number}`;
   const createdAt = new Date(output.createdAt);
   const validDate = !Number.isNaN(createdAt.getTime());
@@ -296,7 +311,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
     } finally { setLoading(false); }
   };
 
-  return <article className={`audio-take${featured ? " audio-take--featured" : ""}`} aria-label={title} data-output-name={output.name}>
+  return <article ref={cardRef} className={`audio-take${featured ? " audio-take--featured" : ""}`} aria-label={title} data-output-name={output.name}>
     <header className="audio-take-header">
       <div className="audio-take-title-block">
 
@@ -316,6 +331,20 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
         onClick={() => onUpdate({ favorite: !output.favorite })}><Star size={16} weight={output.favorite ? "fill" : "regular"} aria-hidden="true" /></TooltipIconButton>
     </header>
     <div className="audio-take-player">
+      {unavailable ? <div className="audio-take-error audio-take-unavailable" role="status">
+        <span>WAV file unavailable</span>
+        <Button className="audio-take-recheck" variant="secondary" loading={rechecking} onClick={() => {
+          setRechecking(true);
+          void onRecheck().finally(() => {
+            setRechecking(false);
+            requestAnimationFrame(() => {
+              if (document.activeElement !== document.body) return;
+              const retry = cardRef.current?.querySelector<HTMLButtonElement>(".audio-take-recheck");
+              (retry ?? takeFocusTarget(cardRef.current))?.focus({ preventScroll: true });
+            });
+          });
+        }}>Check again</Button>
+      </div> : <>
       <AudioWaveform
         src={audioSrc}
         decorative
@@ -342,7 +371,8 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
           className="ui-button--sm audio-rate-button"
           onClick={cyclePlaybackRate}>{playbackRate}×</Button>
       </div>
-      <audio preload={audioReady ? "metadata" : "none"} src={audioSrc}
+      </>}
+      <audio preload={audioReady ? "metadata" : "none"} src={unavailable ? undefined : audioSrc}
         ref={(element) => {
           audioRef.current = element;
           if (element) element.playbackRate = playbackRate;
@@ -350,10 +380,11 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
         }}
         onLoadedMetadata={(event) => { if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration); }}
         onCanPlay={() => { setAudioError(null); setLoading(false); }} onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
+        onEmptied={() => { setPlaying(false); setLoading(false); setPosition(0); setAudioError(null); }}
         onPlay={(event) => { setPlaying(true); onPlay(event.currentTarget); }} onPause={() => setPlaying(false)}
         onEnded={(event) => { setPlaying(false); setPosition(event.currentTarget.duration); }} onError={() => { setLoading(false); setAudioError("Could not load this take. Retry playback or check the output folder."); }} />
     </div>
-    {audioError ? <div className="audio-take-error" role="alert"><span>{audioError}</span><Button variant="secondary" onClick={() => void togglePlayback()}>Retry playback</Button></div> : null}
+    {!unavailable && audioError ? <div className="audio-take-error" role="alert"><span>{audioError}</span><Button variant="secondary" onClick={() => void togglePlayback()}>Retry playback</Button></div> : null}
     <Disclosure className="audio-take-provenance" label="Script and voice settings">
         <div className="audio-take-meta"><span>{modelLabel}</span>{output.device ? <span>{output.device === "CPU" ? "CPU" : window.studio.platform === "darwin" ? "Apple GPU" : "GPU"}</span> : null}{output.generationSeconds != null ? <span>Generated in {formatDuration(output.generationSeconds)}</span> : null}<span>{output.language && output.language !== "Auto" ? output.language : "Auto language"}</span>{output.speaker && voiceKind(output.model) === "preset" ? <span>{output.speaker.replaceAll("_", " ")}</span> : null}</div>
         <div className="audio-take-script"><span>Spoken text</span><p className={!expanded && longScript ? "is-clamped" : ""}>{output.prompt || "No script saved for this take."}</p>{longScript ? <Button variant="ghost" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>{expanded ? "Show less" : "Show full script"}</Button> : null}</div>
@@ -363,6 +394,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
       <Button
         variant="secondary"
         loading={saving}
+        disabled={unavailable}
         onClick={() => {
           if (saving) return;
           setSaving(true);
@@ -383,7 +415,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
             () => nativeActions ? window.studio.copyText(output.prompt) : navigator.clipboard.writeText(output.prompt), "Script copied.",
           ).finally(() => setRunningMenuAction(false));
         })}><Copy size={14} aria-hidden="true" /><span>Copy script</span></DropdownItem>
-        {nativeActions && <>
+        {nativeActions && !unavailable && <>
           <DropdownItem disabled={runningMenuAction} onClick={() => choose(() => {
             if (runningMenuAction) return;
             setRunningMenuAction(true);
@@ -398,9 +430,11 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
           })}>
             <FolderOpen size={14} aria-hidden="true" /><span>Show in folder</span>
           </DropdownItem>
+        </>}
+        {(nativeActions || unavailable) && <>
           <DropdownSeparator />
-          <DropdownItem destructive onClick={() => choose(() => { if (trigger.current) onDelete(trigger.current); })}>
-            <Trash2 size={14} aria-hidden="true" /><span>Delete take</span>
+          <DropdownItem destructive onClick={() => choose(() => { if (trigger.current) onDelete(trigger.current, unavailable); })}>
+            <Trash2 size={14} aria-hidden="true" /><span>{unavailable ? "Remove from thread" : "Delete take"}</span>
           </DropdownItem>
         </>}
       </Dropdown>

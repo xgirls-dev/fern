@@ -237,6 +237,14 @@ class GenerationLifecycleTests(unittest.TestCase):
                     api_server.TTS_JOB.update(previous)
                 api_server.TTS_CANCEL_EVENT = previous_cancel
 
+    def test_tts_reports_an_unreadable_output_directory_separately_from_an_empty_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory)
+            with patch.object(api_server, "OUTPUTS", output_dir):
+                self.assertEqual(api_server.tts_snapshot()["outputs"], [])
+            with patch.object(api_server, "OUTPUTS", Mock(**{"iterdir.side_effect": PermissionError("Output folder unavailable")})):
+                self.assertIsNone(api_server.tts_snapshot()["outputs"])
+
     def test_tts_reports_low_disk_without_publishing_a_take(self):
         with tempfile.TemporaryDirectory() as directory:
             outputs = Path(directory)
