@@ -60,7 +60,7 @@ import { useVoiceDictation } from "../hooks/useVoiceDictation";
 import { useVoiceMode } from "../hooks/useVoiceMode";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import { notify } from "../lib/notifications";
-import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, latestTextPrompt, matchesTextMessage, messageImages, recommendedTextModelIssue, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
+import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, formatTextModelFreeSpace, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, smallestRecommendedTextDownload, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, textSetupDownloads, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
 import { chatTokenLimits, isTextModelInstalling, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
@@ -468,16 +468,15 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     : stopping ? "Stopping image check…" : restoringReply ? restorationLabel : imageReleaseLabel ?? "Checking image…";
   const starterModel = useMemo(() => {
     if (modelAvailable || !studio.statusLoaded) return undefined;
-    const candidates = (status.recommendedModels ?? []).filter(
-      (model) => !model.installed && !recommendedTextModelIssue(status, model),
-    );
-    if (!candidates.length) return undefined;
-    const matched = candidates.filter((model) => model.recommendedDevices?.includes(studio.computeDevice) !== false);
-    const pool = matched.length ? matched : candidates;
-    return [...pool].sort(
-      (a, b) => a.bytes - b.bytes || Number(b.id === status.defaultModelId) - Number(a.id === status.defaultModelId),
-    )[0];
-  }, [modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
+    return smallestRecommendedTextDownload(textSetupDownloads(status, hasDraftImage), studio.computeDevice, status.defaultModelId);
+  }, [hasDraftImage, modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
+  const starterInstall = starterModel && install?.modelId === starterModel.id ? install : undefined;
+  const starterRequirements = starterModel && [
+    starterModel.minimumFreeBytes === undefined ? null : `${formatTextModelFreeSpace(starterModel.minimumFreeBytes)} free for a fresh install`,
+    starterModel.projectorBytes === undefined ? null : `Vision projector · ${formatTextModelDownloadSize(starterModel.projectorBytes)} included`,
+  ].filter(Boolean).join(" · ");
+  const starterSummaryId = fieldPrefix + "starter-summary";
+  const starterRequirementsId = fieldPrefix + "starter-requirements";
   const showFtueStarter = Boolean(
     empty &&
     starterModel &&
@@ -1439,19 +1438,20 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
             {showFtueStarter && starterModel ? (
               <div className="text-ftue-card" role="region" aria-label="Starter chat model">
                 <div className="text-ftue-card-copy">
-                  <strong>{starterModel.name}</strong>
-                  <p role={install?.status === "failed" ? "alert" : undefined}>
+                  <strong>{installing ? installName ?? "Chat model download" : starterModel.name}</strong>
+                  <p id={starterSummaryId} role={starterInstall?.status === "failed" ? "alert" : undefined}>
                     {installing
-                      ? (install?.phase || `Downloading ${starterModel.name}…`)
-                      : install?.status === "paused"
+                      ? (install?.phase || "Downloading model files…")
+                      : starterInstall?.status === "paused"
                         ? "Download paused — resume whenever you are ready."
-                        : install?.status === "failed"
-                          ? (install.error || "Download interrupted. Retry to continue.")
+                        : starterInstall?.status === "failed"
+                          ? (starterInstall.error || "Download interrupted. Retry to continue.")
                           : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes || starterModel.supportsVision ? "Chat & vision" : "Fast local chat"} · Matched to your ${studio.computeDevice === "CPU" ? "CPU" : "local GPU"}`}
                   </p>
+                  {!installing && starterRequirements ? <p id={starterRequirementsId}>{starterRequirements}</p> : null}
                   {installing ? (
                     <div className="text-ftue-progress" role="status" aria-live="polite">
-                      <ProgressBar aria-label={`${starterModel.name} download progress`} />
+                      <ProgressBar aria-label={installName ? `${installName} download progress` : "Chat model download progress"} />
                     </div>
                   ) : null}
                 </div>
@@ -1476,7 +1476,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                       <Button
                         variant="primary"
                         loading={Boolean(studio.modelAction)}
-                        disabled={busy || Boolean(studio.modelAction)}
+                        disabled={busy || Boolean(studio.modelAction) || attachingImage}
+                        aria-describedby={starterRequirements ? `${starterSummaryId} ${starterRequirementsId}` : starterSummaryId}
                         onClick={() => {
                           inputRef.current?.focus({ preventScroll: true });
                           void studio.installRecommendedModel(starterModel.id, false);
@@ -1484,9 +1485,9 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                       >
                         {!studio.modelAction ? <Download size={15} aria-hidden="true" /> : null}
                         <span>
-                          {install?.status === "paused"
+                          {starterInstall?.status === "paused" || starterModel.hasPartialDownload
                             ? "Resume download"
-                            : install?.status === "failed"
+                            : starterInstall?.status === "failed"
                               ? "Retry download"
                               : "Download & start chatting"}
                         </span>

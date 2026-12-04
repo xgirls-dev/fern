@@ -5,11 +5,7 @@ import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, 
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
-import { canRelinkTextModel, formatTextModelDownloadSize, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
-
-function gigabytes(bytes: number) {
-  return `${(bytes / 1e9).toFixed(2)} GB`;
-}
+import { canRelinkTextModel, formatTextModelDownloadSize, formatTextModelFreeSpace, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
 export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEditLoadDefaults }: {
   studio: ReturnType<typeof useTextChat>; recommendedId?: string; onOpenDiscover?: () => void;
@@ -117,7 +113,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
               ? <><dt>{model.experimental ? "Target device" : "Verified on"}</dt><dd>{model.recommendedDevices.join(", ")}</dd></>
               : <><dt>Device</dt><dd>{device}</dd></>}
             {model.minimumFreeBytes !== undefined && <><dt>Free space</dt>
-              <dd>{gigabytes(Math.ceil(model.minimumFreeBytes / 1e7) * 1e7)} for a fresh install</dd></>}
+              <dd>{formatTextModelFreeSpace(model.minimumFreeBytes)} for a fresh install</dd></>}
             {model.projectorBytes !== undefined && <><dt>Includes</dt><dd>Vision projector · {formatTextModelDownloadSize(model.projectorBytes)}</dd></>}
             {model.format === "openvino-vlm" ? <><dt>Includes</dt><dd>Vision, tokenizer, and a dedicated OpenVINO runtime</dd></>
               : !gguf && <><dt>Files</dt><dd>Fern prepares the tokenizer and detokenizer</dd></>}

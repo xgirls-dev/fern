@@ -11,7 +11,7 @@ import { HubModelDiscovery } from "./HubModelDiscovery";
 import { SpeechModelRequirements } from "./SpeechModelRequirements";
 import type { ModelDeckSnapshot } from "../lib/api";
 import type { ModelSetup, SetupSelection } from "../lib/modelSetup";
-import { formatTextModelDownloadSize, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
+import { formatTextModelDownloadSize, smallestRecommendedTextDownload, textModelReadiness, textSetupDownloads } from "../lib/textThreads";
 
 export type ModelCategory = "deck" | "text" | "image" | "video" | "audio" | "discover";
 export function ModelsView({ active = true, category: tab, onCategoryChange, text, audio, setup, onReturnToDraft, imageGpuAvailable, onDeckChanged, onOpenSplitChat, onEditLoadDefaults }: {
@@ -54,19 +54,14 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
     ...text.status, residentModel: text.statusError ? undefined : text.status.residentModel,
     runningModelId: text.status.job.status === "running" ? text.status.job.modelId : null,
   }, installedText);
-  const compatibleDownloads = text.status.recommendedModels?.filter((model) => !model.installed &&
-    !recommendedTextModelIssue(text.status, model) && (!needsVision || !!model.projectorBytes || model.supportsVision) &&
-    (!needsImageTools || model.supportsTools)) ?? [];
+  const compatibleDownloads = textSetupDownloads(text.status, needsVision, needsImageTools);
   const repairTarget = setupThread?.modelId
     ? compatibleDownloads.find((model) => model.repairModelId === setupThread.modelId) : undefined;
   const install = text.status.modelInstall;
   const unfinishedDownload = compatibleDownloads.find((model) =>
     model.id === install?.modelId && install.status !== "idle" && install.status !== "complete");
   const recommendedText = repairTarget ?? (!installedText
-    ? unfinishedDownload ?? compatibleDownloads
-      .filter((model) => model.recommendedDevices?.includes(text.computeDevice) !== false)
-      .sort((a, b) => a.bytes - b.bytes ||
-        Number(b.id === text.status.defaultModelId) - Number(a.id === text.status.defaultModelId))[0]
+    ? unfinishedDownload ?? smallestRecommendedTextDownload(compatibleDownloads, text.computeDevice, text.status.defaultModelId)
     : undefined);
   const installedTool = text.status.imageToolModels?.[0];
   const installedImage = needsImageTools ? installedTool : imageCatalog.find((model) => model.installed &&

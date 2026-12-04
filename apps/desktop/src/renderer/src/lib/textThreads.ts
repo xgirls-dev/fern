@@ -539,8 +539,27 @@ export function recommendedTextModelIssue(status: TextRuntimeAvailability, model
   return textRuntimeIssue(status, model);
 }
 
+export function textSetupDownloads(status: TextRuntimeStatus, needsVision: boolean, needsImageTools = false) {
+  return (status.recommendedModels ?? []).filter((model) =>
+    !model.installed && !recommendedTextModelIssue(status, model) &&
+    (!needsVision || model.supportsVision || !!model.projectorBytes) &&
+    (!needsImageTools || model.supportsTools));
+}
+
+export function smallestRecommendedTextDownload(
+  models: RecommendedTextModel[], device: "CPU" | "GPU", defaultModelId?: string,
+) {
+  return models
+    .filter((model) => !model.experimental && model.recommendedDevices?.includes(device) !== false)
+    .sort((a, b) => a.bytes - b.bytes || Number(b.id === defaultModelId) - Number(a.id === defaultModelId))[0];
+}
+
 export function formatTextModelDownloadSize(bytes: number) {
   return bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(2)} GB`;
+}
+
+export function formatTextModelFreeSpace(bytes: number) {
+  return `${(Math.ceil(bytes / 1e7) / 100).toFixed(2)} GB`;
 }
 
 export function textModelReadiness(
