@@ -60,7 +60,7 @@ import { useVoiceDictation } from "../hooks/useVoiceDictation";
 import { useVoiceMode } from "../hooks/useVoiceMode";
 import type { ChatSearchMatch } from "../lib/chatSearch";
 import { notify } from "../lib/notifications";
-import { canContinueTextReply, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, latestTextPrompt, matchesTextMessage, messageImages, recommendedTextModelIssue, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
+import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, latestTextPrompt, matchesTextMessage, messageImages, recommendedTextModelIssue, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
 import { chatTokenLimits, isTextModelInstalling, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
@@ -424,6 +424,9 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const hasAlternativeModel = availableAlternatives.length > 0;
   const hasAlternativeVisionModel = availableAlternatives.some((model) => model.supportsVision);
   const modelSetupAction = { label: hasAlternativeModel ? "Choose another model" : "Browse models", run: openModels };
+  const unavailableModelAction = repairTarget ? { label: "Repair model", run: openModels }
+    : canRelinkTextModel(status, modelRecord) ? { label: "Locate model files", run: () => void studio.importModel("gguf", modelRecord.id) }
+    : modelSetupAction;
   const pendingHere = !!activeThread?.pendingJobId && !runningHere;
   const responseHere = runningHere || pendingHere;
   const deferredBusy = useDeferredValue(busy);
@@ -503,7 +506,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       ? { label: repairing ? "Model repair paused." : "Model download paused.", detail: "Downloaded files are kept.",
         action: { label: repairing ? "Resume model repair" : "Resume model download", run: openModels } }
     : selectedModel && !modelAvailable ? { label: modelRecord ? `${modelRecord.name} is unavailable.` : "This chat’s model is unavailable.",
-        detail: modelRecord?.error, tone: "error", action: repairTarget ? { label: "Repair model", run: openModels } : modelSetupAction }
+        detail: modelRecord?.error, tone: "error", action: unavailableModelAction }
     : incompatibleImages && !runtimeIssue ? { label: "Choose a vision model or remove the attachment",
         action: { label: "Choose a vision model", run: openModels } }
     : !modelAvailable ? { label: "Download a local model to start chatting.", action: { label: "Browse models", run: openModels } }

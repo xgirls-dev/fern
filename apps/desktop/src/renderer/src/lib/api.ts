@@ -288,11 +288,12 @@ export function inspectChatImage(payload: {
   return submitTextJob("/api/text/inspect-image", payload);
 }
 
-export function addTextModel(source: string | string[]): Promise<{ model: TextModel; models: TextModel[] }> {
+export function addTextModel(source: string | string[], relinkModelId?: string):
+  Promise<Pick<TextRuntimeStatus, "models" | "recommendedModels" | "residentModel" | "residentModels"> & { model: TextModel }> {
   return requestJson("/api/text/models/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(typeof source === "string" ? { path: source } : { ggufPaths: source }),
+    body: JSON.stringify(typeof source === "string" ? { path: source } : { ggufPaths: source, relinkModelId }),
   });
 }
 

@@ -1047,11 +1047,11 @@ function registerIpc(): void {
     return assertNotUncPath(result.filePaths[0], "text model folders");
   });
 
-  ipcMain.handle("studio:pick-gguf-files", async (event) => {
+  ipcMain.handle("studio:pick-gguf-files", async (event, purpose: unknown) => {
     assertMainWindow(event);
     const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options = {
-      title: "Choose a GGUF model and optional vision projector",
+      title: purpose === "relink" ? "Locate the model or its vision projector" : "Choose a GGUF model and optional vision projector",
       properties: ["openFile", "multiSelections"] as Array<"openFile" | "multiSelections">,
       filters: [{ name: "GGUF", extensions: ["gguf"] }],
     };

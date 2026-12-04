@@ -136,7 +136,7 @@ const studioApi: StudioApi = {
   pickReferenceImage: () => ipcRenderer.invoke("studio:pick-reference-image"),
   pickLoraFiles: () => ipcRenderer.invoke("studio:pick-lora-files"),
   pickTextModelFolder: () => ipcRenderer.invoke("studio:pick-text-model-folder"),
-  pickGgufFiles: () => ipcRenderer.invoke("studio:pick-gguf-files"),
+  pickGgufFiles: (purpose) => ipcRenderer.invoke("studio:pick-gguf-files", purpose),
   pickCustomImageModel: (kind) => ipcRenderer.invoke("studio:pick-custom-image-model", kind),
   saveImageAs: (defaultName) =>
     ipcRenderer.invoke("studio:save-image-as", defaultName),

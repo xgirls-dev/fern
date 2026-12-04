@@ -64,7 +64,7 @@ export interface StudioApi {
   pickReferenceImage: () => Promise<string | null>;
   pickLoraFiles: () => Promise<string[]>;
   pickTextModelFolder: () => Promise<string | null>;
-  pickGgufFiles: () => Promise<string[]>;
+  pickGgufFiles: (purpose?: "relink") => Promise<string[]>;
   pickCustomImageModel: (kind: "folder" | "gguf") => Promise<string | null>;
   saveImageAs: (defaultName: string) => Promise<string | null>;
   writeImageFile: (targetPath: string, sourceUrl: string) => Promise<string>;

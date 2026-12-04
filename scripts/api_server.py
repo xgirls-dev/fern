@@ -3678,10 +3678,15 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/api/text/models/import", "/api/text/models/remove"):
             try:
                 payload = self.read_json_body()
-                if text_job_running() or ARENA_MANAGER.is_running() or text_model_install_running():
+                if text_job_running() or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading() or text_model_install_running():
                     raise ValueError("Wait for the current text response or model installation before changing models.")
                 if parsed.path.endswith("/import"):
                     paths = payload.get("ggufPaths")
+                    relink_id = payload.get("relinkModelId")
+                    if relink_id is not None and (
+                        not isinstance(relink_id, str) or not relink_id or len(relink_id) > 64 or paths is None
+                    ):
+                        raise ValueError("Choose the GGUF files for an existing linked model.")
                     if paths is None:
                         if apple_silicon():
                             raise ValueError("Choose a GGUF model on this Mac.")
@@ -3700,9 +3705,21 @@ class Handler(BaseHTTPRequestHandler):
                         for path in paths:
                             metadata = read_gguf_metadata(Path(path).expanduser().resolve(strict=True))
                             (projectors if is_projector(metadata) else models).append(path)
-                        if len(models) != 1 or len(projectors) > 1:
+                        if len(models) > 1 or len(projectors) > 1 or (relink_id is None and not models):
                             raise ValueError("Select one language model and at most one GGUF projector.")
-                        model = TEXT_MODEL_REGISTRY.add(models[0], projectors[0] if projectors else None)
+                        projector = projectors[0] if projectors else None
+                        if relink_id is None:
+                            model = TEXT_MODEL_REGISTRY.add(models[0], projector)
+                        else:
+                            def prepare_relink(original, replacement):
+                                specs = text_model_catalog()
+                                if any(managed_download_id(TEXT_MODEL_ROOT, entry, specs) for entry in (original, replacement)):
+                                    raise ValueError("Use Repair model for a Fern-managed download.")
+                                MODEL_DECK.unload_model(relink_id)
+
+                            model = TEXT_MODEL_REGISTRY.relink_gguf(
+                                relink_id, models[0] if models else None, projector, prepare_relink,
+                            )
                 else:
                     model_id = payload.get("modelId")
                     if not isinstance(model_id, str) or len(model_id) > 64:
@@ -3721,7 +3738,9 @@ class Handler(BaseHTTPRequestHandler):
                         TEXT_MODEL_REGISTRY.remove(model_id)
                 snapshot = text_runtime_snapshot()
                 self.send_json(200, {"model": model, "models": snapshot["models"],
-                                     "recommendedModels": snapshot["recommendedModels"]})
+                                     "recommendedModels": snapshot["recommendedModels"],
+                                     "residentModel": snapshot["residentModel"],
+                                     "residentModels": snapshot["residentModels"]})
             except Exception as error:
                 self.send_json(400, {"error": str(error)})
             return

@@ -1093,24 +1093,31 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     clearModelLoadAttempt(id);
   }, [busy, clearAttachment, clearModelLoadAttempt, dismissMessageDeletion, getThread, setActionError, setWorkspace, status.job.threadId]);
 
-  const importModel = useCallback(async (format: "openvino" | "gguf" = "openvino") => {
-    if (modelActionRef.current) return;
+  const importModel = useCallback(async (format: "openvino" | "gguf" = "openvino", relinkModelId?: string) => {
+    if (busy || modelActionRef.current || submission.current) return false;
     modelActionRef.current = true;
-    setModelAction("Adding model…");
+    setModelAction(relinkModelId ? "Locating model files…" : "Adding model…");
     setActionError(null);
     try {
-      const source = format === "gguf" ? await window.studio.pickGgufFiles() : await window.studio.pickTextModelFolder();
-      if (!source?.length) return;
-      const result = await addTextModel(source);
-      setStatus((current) => ({ ...current, models: result.models }));
+      const source = format === "gguf" ? await window.studio.pickGgufFiles(relinkModelId ? "relink" : undefined)
+        : await window.studio.pickTextModelFolder();
+      if (!source?.length) return false;
+      const result = await addTextModel(source, relinkModelId);
+      activePoll.current = null;
+      setStatus((current) => ({ ...current, models: result.models,
+        recommendedModels: result.recommendedModels ?? current.recommendedModels,
+        residentModel: result.residentModel === undefined ? current.residentModel : result.residentModel,
+        residentModels: result.residentModels ?? current.residentModels }));
       setRefreshKey((value) => value + 1);
+      return true;
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Could not add this model.");
+      setActionError(error instanceof Error ? error.message : relinkModelId ? "Could not locate this model." : "Could not add this model.");
+      return false;
     } finally {
       modelActionRef.current = false;
       setModelAction(null);
     }
-  }, [setStatus]);
+  }, [busy, setStatus]);
 
   const attachImages = useCallback(async (threadId: string, files: File[]) => {
     const activeThread = getThread(threadId);

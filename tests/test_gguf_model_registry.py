@@ -174,6 +174,67 @@ class GGUFRegistryTests(unittest.TestCase):
         self.assertFalse(unavailable["installed"])
         self.assertIn("vision projector GGUF is incomplete or invalid", unavailable["error"])
 
+    def test_relink_moved_weights_keeps_identity_across_future_imports(self) -> None:
+        entry = self.registry.add(str(self.model), str(self.projector))
+        model_id = entry["id"]
+        moved = self.model.with_name("moved.gguf")
+        self.model.rename(moved)
+        self.assertFalse(self.registry.snapshot()[0]["installed"])
+        before_write = Mock()
+
+        relinked = self.registry.relink_gguf(model_id, str(moved), None, before_write)
+        self.assertEqual(relinked["id"], model_id)
+        self.assertEqual(relinked["path"], str(moved.resolve()))
+        self.assertEqual(relinked["projectorPath"], str(self.projector.resolve()))
+        before_write.assert_called_once()
+        self.assertEqual(before_write.call_args.args[0]["path"], entry["path"])
+        self.assertEqual(self.registry.add(str(moved))["id"], model_id)
+
+        self.model.write_bytes(moved.read_bytes())
+        fresh = self.registry.add(str(self.model))
+        self.assertNotEqual(fresh["id"], model_id)
+        entries = {model["id"]: model for model in TextModelRegistry(self.registry.path).snapshot()}
+        self.assertEqual(entries[model_id]["path"], str(moved.resolve()))
+        self.assertEqual(entries[fresh["id"]]["path"], str(self.model.resolve()))
+
+    def test_relink_projector_alone_leaves_weights_in_place(self) -> None:
+        entry = self.registry.add(str(self.model), str(self.projector))
+        moved = self.projector.with_name("moved-mmproj.gguf")
+        self.projector.rename(moved)
+        relinked = self.registry.relink_gguf(entry["id"], None, str(moved), Mock())
+        self.assertEqual(relinked["id"], entry["id"])
+        self.assertEqual(relinked["path"], entry["path"])
+        self.assertEqual(relinked["projectorPath"], str(moved.resolve()))
+        self.assertTrue(self.registry.snapshot()[0]["installed"])
+
+    def test_relink_leaves_registry_intact_on_rejected_candidate(self) -> None:
+        entry = self.registry.add(str(self.model))
+        model_id = entry["id"]
+        original = self.registry.path.read_bytes()
+        different = self.model.with_name("different.gguf")
+        write_gguf(different, **{"general.architecture": "llama", "tokenizer.chat_template": "{{ messages }}"})
+        before_write = Mock()
+        with self.assertRaisesRegex(ValueError, "Choose the original GGUF model"):
+            self.registry.relink_gguf(model_id, str(different), None, before_write)
+        before_write.assert_not_called()
+        self.assertEqual(self.registry.path.read_bytes(), original)
+
+        copy = self.model.with_name("already-linked.gguf")
+        copy.write_bytes(self.model.read_bytes())
+        self.registry.add(str(copy))
+        original = self.registry.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "already linked to another library entry"):
+            self.registry.relink_gguf(model_id, str(copy), None, before_write)
+        before_write.assert_not_called()
+        self.assertEqual(self.registry.path.read_bytes(), original)
+
+        self.registry.remove(self.registry.add(str(copy))["id"])
+        original = self.registry.path.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, "Could not release the resident model"):
+            self.registry.relink_gguf(model_id, str(copy), None,
+                                      Mock(side_effect=RuntimeError("Could not release the resident model")))
+        self.assertEqual(self.registry.path.read_bytes(), original)
+
     def test_same_named_variants_keep_distinct_ids_and_report_quantization(self) -> None:
         renamed = self.root / "gemma-custom.gguf"
         fallback = self.root / "gemma-Q4_K_M.gguf"

@@ -5,7 +5,7 @@ import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, 
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
-import { formatTextModelDownloadSize, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
+import { canRelinkTextModel, formatTextModelDownloadSize, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
 
 function gigabytes(bytes: number) {
   return `${(bytes / 1e9).toFixed(2)} GB`;
@@ -174,6 +174,10 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           }}>
           {managed ? "Delete this download from disk? Your chats and drafts stay." : "Unlink this model? Its files stay on disk."}
         </InlineConfirmation> : <div className="models-installed-actions">
+          {canRelinkTextModel(status, model) && <Button variant="secondary" aria-disabled={busy || undefined}
+            aria-label={`Locate files for ${model.name}`} onClick={async () => {
+              if (!busy && await studio.importModel("gguf", model.id)) heading.current?.focus({ preventScroll: true });
+            }}>Locate files</Button>}
           {model.installed && model.format === "gguf" && <Button variant="ghost" aria-label={`Edit load defaults for ${model.name}`}
             onClick={(event) => onEditLoadDefaults(model.id, event.currentTarget)}>Load defaults</Button>}
           {status.supportsModelUnload && runtime.residentModel?.modelId === model.id &&

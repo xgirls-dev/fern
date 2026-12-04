@@ -6,6 +6,8 @@ import json
 import re
 import os
 import threading
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree
@@ -152,19 +154,21 @@ class TextModelRegistry:
             raise ValueError("The text model registry could not be read; it has been preserved.") from error
 
     def snapshot(self) -> list[dict[str, Any]]:
-        result = []
-        for item in self._read():
-            current = item
-            try:
-                inspected = inspect_model(item["path"], projector_path=item.get("projectorPath"))
-                ready = True
-                reason = None
-                current = {**item, **inspected, "id": item["id"], "path": item["path"]}
-            except (KeyError, OSError, TypeError, ValueError) as error:
-                ready = False
-                reason = str(error)
-            result.append({**current, "installed": ready, "error": reason})
-        return result
+        return [self._snapshot_model(item) for item in self._read()]
+
+    @staticmethod
+    def _snapshot_model(item: dict[str, Any]) -> dict[str, Any]:
+        try:
+            inspected = inspect_model(item["path"], projector_path=item.get("projectorPath"))
+        except (KeyError, OSError, TypeError, ValueError) as error:
+            return {**item, "installed": False, "error": str(error)}
+        return {**item, **inspected, "id": item["id"], "path": item["path"], "installed": True, "error": None}
+
+    def _write(self, models: list[dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix(self.path.suffix + ".tmp")
+        temp.write_text(json.dumps({"schemaVersion": 1, "models": models}, indent=2), encoding="utf-8")
+        temp.replace(self.path)
 
     def add(self, path: str, projector_path: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -174,19 +178,52 @@ class TextModelRegistry:
         model = inspect_model(path, projector_path=projector_path, validate_ir=True)
         models = self._read()
         for index, item in enumerate(models):
-            if item["id"] != model["id"]:
+            if os.path.normcase(item["path"]) != os.path.normcase(model["path"]):
                 continue
             if not projector_path or item.get("projectorPath") == model.get("projectorPath"):
-                return next(item for item in self.snapshot() if item["id"] == model["id"])
+                return self._snapshot_model(item)
+            model["id"] = item["id"]
             models[index] = model
             break
         else:
+            if any(item["id"] == model["id"] for item in models):
+                model["id"] = uuid.uuid4().hex
             models.append(model)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(self.path.suffix + ".tmp")
-        temp.write_text(json.dumps({"schemaVersion": 1, "models": models}, indent=2), encoding="utf-8")
-        temp.replace(self.path)
+        self._write(models)
         return {**model, "installed": True}
+
+    def relink_gguf(
+        self,
+        model_id: str,
+        path: str | None,
+        projector_path: str | None,
+        before_write: Callable[[dict[str, Any], dict[str, Any]], None],
+    ) -> dict[str, Any]:
+        if not path and not projector_path:
+            raise ValueError("Choose the original GGUF model or its vision projector.")
+        with self._lock:
+            models = self._read()
+            for index, item in enumerate(models):
+                if item["id"] == model_id:
+                    break
+            else:
+                raise ValueError("That model is no longer in the library.")
+            if item.get("format") != "gguf":
+                raise ValueError("Locate files is available for linked GGUF models.")
+            updated = inspect_model(path or item["path"], projector_path=projector_path or item.get("projectorPath"))
+            fields = ("architecture", "bytes", "blockCount", "maxContextSize")
+            if updated.get("format") != "gguf" or any(
+                item.get(field) is not None and item[field] != updated.get(field) for field in fields
+            ):
+                raise ValueError("Choose the original GGUF model. To use a different model, add it separately.")
+            if any(other["id"] != model_id and os.path.normcase(other["path"]) == os.path.normcase(updated["path"])
+                   for other in models):
+                raise ValueError("Those model weights are already linked to another library entry.")
+            updated = {**updated, "id": model_id}
+            before_write(item, updated)
+            models[index] = updated
+            self._write(models)
+            return {**updated, "installed": True, "error": None}
 
     def remove(self, model_id: str) -> None:
         with self._lock:
@@ -197,7 +234,4 @@ class TextModelRegistry:
         updated = [item for item in models if item.get("id") != model_id]
         if len(updated) == len(models):
             raise ValueError("That text model is no longer in the library.")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(self.path.suffix + ".tmp")
-        temp.write_text(json.dumps({"schemaVersion": 1, "models": updated}, indent=2), encoding="utf-8")
-        temp.replace(self.path)
+        self._write(updated)

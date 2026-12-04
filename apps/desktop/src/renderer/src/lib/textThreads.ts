@@ -542,6 +542,10 @@ export function textModelReadiness(
   return { label: "Ready to load", usable: true };
 }
 
+export function canRelinkTextModel(status: Pick<TextRuntimeStatus, "ggufAvailable">, model?: TextModel): model is TextModel {
+  return status.ggufAvailable === true && model?.format === "gguf" && model.ownership === "linked" && !model.installed;
+}
+
 export function residentTextModel(status: Pick<TextRuntimeStatus, "residentModel" | "residentModels">, modelId?: string) {
   return status.residentModel?.modelId === modelId ? status.residentModel
     : status.residentModels?.find((model) => model.modelId === modelId);
