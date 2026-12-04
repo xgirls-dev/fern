@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
+import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 from pathlib import Path
@@ -21,6 +24,8 @@ GALLERY_PATH = DATA_DIR / "flux2_gallery.json"
 GALLERY_LOCK = threading.Lock()
 SEED_PATTERN = re.compile(r"-seed(\d+)", re.IGNORECASE)
 THUMBNAIL_DECODERS = threading.BoundedSemaphore(2)
+IMAGE_FILENAME = re.compile(r"[a-zA-Z0-9_-]+\.png")
+logger = logging.getLogger(__name__)
 
 
 def thumbnail_version(stat: os.stat_result) -> str:
@@ -105,13 +110,104 @@ def _write_unlocked(data: dict[str, Any]) -> None:
     temp.replace(GALLERY_PATH)
 
 
+def _save_image_metadata_unlocked(filename: str, metadata: dict[str, Any]) -> None:
+    data = _read_unlocked()
+    images = data.setdefault("images", {})
+    images[filename] = {**images.get(filename, {}), **metadata, "name": filename}
+    _write_unlocked(data)
+
+
 def save_image_metadata(name: str, metadata: dict[str, Any]) -> None:
-    filename = Path(name).name
     with GALLERY_LOCK:
-        data = _read_unlocked()
-        images = data.setdefault("images", {})
-        images[filename] = {**images.get(filename, {}), **metadata, "name": filename}
-        _write_unlocked(data)
+        _save_image_metadata_unlocked(Path(name).name, metadata)
+
+
+def _publication_root() -> Path:
+    return DATA_DIR / "pending-images"
+
+
+def _read_publication(bundle: Path) -> tuple[str, dict[str, Any]]:
+    manifest = bundle / "publish.json"
+    if manifest.is_symlink():
+        raise ValueError("Invalid image publication manifest.")
+    record = json.loads(manifest.read_text(encoding="utf-8"))
+    if isinstance(record, dict):
+        name, metadata = record.get("name"), record.get("metadata")
+        if isinstance(name, str) and IMAGE_FILENAME.fullmatch(name) and isinstance(metadata, dict):
+            return name, metadata
+    raise ValueError("Invalid image publication manifest.")
+
+
+def _finish_image_publication(bundle: Path, destination: Path, metadata: dict[str, Any]) -> None:
+    staged = bundle / "image.png"
+    if staged.is_symlink() or not staged.is_file():
+        raise ValueError("Missing staged image.")
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(f"Could not publish {destination.name} because that name is already in use.")
+    _save_image_metadata_unlocked(destination.name, metadata)
+    staged.replace(destination)
+
+
+def publish_image(source: Path, stage: Path, outputs: Path, metadata: dict[str, Any]) -> Path:
+    if source.is_symlink() or source.resolve().parent != stage.resolve() or not IMAGE_FILENAME.fullmatch(source.name):
+        raise ValueError("The worker returned an invalid image path.")
+    with Image.open(source, formats=("PNG",)) as image:
+        image.verify()
+
+    with GALLERY_LOCK:
+        pending = _publication_root()
+        pending.mkdir(parents=True, exist_ok=True)
+        bundle = Path(tempfile.mkdtemp(prefix="image-", dir=pending))
+        destination = outputs / source.name
+        if destination.exists() or destination.is_symlink():
+            destination = outputs / f"{source.stem}-{bundle.name}{source.suffix}"
+        try:
+            manifest = {"name": destination.name, "metadata": metadata}
+            (bundle / "publish.json").write_text(json.dumps(manifest), encoding="utf-8")
+            # Keep the complete bytes outside the evictable worker cache. A bundle
+            # is ready to replay as soon as the PNG arrives by atomic rename.
+            source.replace(bundle / "image.png")
+        except OSError:
+            shutil.rmtree(bundle, ignore_errors=True)
+            raise
+        try:
+            _finish_image_publication(bundle, destination, metadata)
+        except OSError as error:
+            if error.errno == errno.ENOSPC:
+                raise RuntimeError("The render is saved. Free up disk space and restart Fern to recover it in the gallery.") from error
+            raise
+        shutil.rmtree(bundle, ignore_errors=True)
+        return destination
+
+
+def recover_image_publications(outputs: Path) -> None:
+    with GALLERY_LOCK:
+        for bundle in _publication_root().glob("image-*"):
+            if bundle.is_symlink() or not bundle.is_dir():
+                continue
+            staged = bundle / "image.png"
+            if staged.exists() or staged.is_symlink():
+                try:
+                    name, metadata = _read_publication(bundle)
+                    _finish_image_publication(bundle, outputs / name, metadata)
+                except (OSError, ValueError) as error:
+                    logger.warning("Could not recover a saved image: %s", error)
+                    continue
+            # The image either moved to Gallery already or never reached this bundle.
+            shutil.rmtree(bundle, ignore_errors=True)
+
+
+def discard_image_publications(thread_id: str) -> None:
+    with GALLERY_LOCK:
+        for bundle in _publication_root().glob("image-*"):
+            if bundle.is_symlink() or not bundle.is_dir():
+                continue
+            try:
+                _, metadata = _read_publication(bundle)
+            except (OSError, ValueError):
+                continue
+            if metadata.get("threadId") == thread_id:
+                shutil.rmtree(bundle)
 
 
 def get_image_metadata(name: str) -> dict[str, Any] | None:

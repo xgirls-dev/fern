@@ -236,12 +236,13 @@ class UxWorkflowTests(unittest.TestCase):
                 nonlocal sequence
                 sequence += 1
                 self.assertIsNotNone(kwargs["reference_image"])
-                path = outputs / f"image-{sequence}.png"
+                path = kwargs["output_dir"] / f"image-{sequence}.png"
                 Image.new("RGB", (32, 32)).save(path)
                 return path, 1.0
 
             with (
                 patch.object(api_server, "OUTPUTS", outputs),
+                patch.object(api_server, "CACHE_DIR", root / "cache"),
                 patch.object(api_server, "DATA_DIR", root / "data"),
                 patch.object(gallery_store, "DATA_DIR", root / "data"),
                 patch.object(gallery_store, "GALLERY_PATH", root / "data" / "gallery.json"),

@@ -2142,9 +2142,10 @@ def latest_images() -> list[dict[str, Any]]:
     with IMAGE_LIST_LOCK:
         if IMAGE_LIST_CACHE["key"] == key and now - IMAGE_LIST_CACHE["checkedAt"] < 30:
             return list(IMAGE_LIST_CACHE["records"])
+        paths = list(OUTPUTS.glob("*.png"))
         metadata = gallery_store.metadata_snapshot()
         records = []
-        for path in OUTPUTS.glob("*.png"):
+        for path in paths:
             try:
                 record = output_asset(path, path.stat())
             except FileNotFoundError:
@@ -2155,11 +2156,8 @@ def latest_images() -> list[dict[str, Any]]:
         return list(records)
 
 
-def image_record(path: Path, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-    record = output_asset(path, path.stat())
-    if metadata:
-        gallery_store.save_image_metadata(path.name, metadata)
-    return gallery_store.enrich_image_record(record)
+def image_record(path: Path) -> dict[str, Any]:
+    return gallery_store.enrich_image_record(output_asset(path, path.stat()))
 
 
 def mark_flux_job(**updates: Any) -> None:
@@ -2630,8 +2628,6 @@ def run_flux_generation(
                 ):
                     raise RuntimeError("Qwen Turbo output metadata failed validation.")
                 with Image.open(output_path) as output_image:
-                    output_image.verify()
-                with Image.open(output_path) as output_image:
                     if output_image.size != (payload["width"], payload["height"]):
                         raise RuntimeError("Qwen Turbo output dimensions do not match the request.")
             elif tame_pony.is_model(payload["model"]):
@@ -2657,8 +2653,6 @@ def run_flux_generation(
                 if not math.isfinite(generation_time) or generation_time < 0:
                     raise RuntimeError("Tame Pony returned an invalid generation duration.")
                 with Image.open(output_path) as output_image:
-                    output_image.verify()
-                with Image.open(output_path) as output_image:
                     if output_image.size != (payload["width"], payload["height"]):
                         raise RuntimeError("Tame Pony output dimensions do not match the request.")
             elif custom_image.is_model(payload["model"]):
@@ -2676,8 +2670,6 @@ def run_flux_generation(
                     raise RuntimeError("Custom image model did not create a valid output image.")
                 if not math.isfinite(generation_time) or generation_time < 0:
                     raise RuntimeError("Custom image model returned an invalid generation duration.")
-                with Image.open(output_path) as output_image:
-                    output_image.verify()
                 with Image.open(output_path) as output_image:
                     if output_image.size != (payload["width"], payload["height"]):
                         raise RuntimeError("Custom image output dimensions do not match the request.")
@@ -2706,13 +2698,8 @@ def run_flux_generation(
                     with Image.open(output_path) as output_image:
                         if output_image.format != "PNG" or output_image.size != (payload["width"], payload["height"]):
                             raise RuntimeError("Klein MLX output does not match the requested PNG dimensions.")
-                        output_image.verify()
             if cancel_event.is_set():
                 raise FluxGenerationCancelled("Generation stopped by user.")
-            destination = OUTPUTS / output_path.name
-            if output_path != destination:
-                output_path.replace(destination)
-            output_path = destination
             metadata["referenceUsed"] = payload["reference_image"] is not None
             if on_chat_progress is not None:
                 metadata["source"] = "chat"
@@ -2721,7 +2708,8 @@ def run_flux_generation(
                 metadata["referenceUrl"] = reference_urls[0]
                 metadata["referenceUrls"] = reference_urls
             metadata["generationTime"] = round(generation_time, 1)
-            last_record = image_record(output_path, metadata)
+            published = gallery_store.publish_image(output_path, stage, OUTPUTS, metadata)
+            last_record = image_record(published)
             if on_chat_artifact is not None:
                 on_chat_artifact(last_record)
         if on_chat_progress is not None:
@@ -2927,6 +2915,7 @@ def delete_thread_assets(thread_id: str, legacy_names: list[str]) -> list[str]:
     for name in names:
         if "/" in name or "\\" in name or not name.lower().endswith(".png") or Path(name).name != name:
             raise ValueError("Invalid image name.")
+    gallery_store.discard_image_publications(thread_id)
     for name in names:
         (OUTPUTS / name).unlink(missing_ok=True)
         for extension in (".png", ".jpg", ".webp"):
@@ -4685,6 +4674,7 @@ def run_server(
     watch_stdin: bool = False,
 ) -> None:
     OUTPUTS.mkdir(parents=True, exist_ok=True)
+    gallery_store.recover_image_publications(OUTPUTS)
 
     class ConfiguredHandler(Handler):
         pass
