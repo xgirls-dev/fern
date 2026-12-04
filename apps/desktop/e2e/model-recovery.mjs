@@ -79,7 +79,10 @@ try {
   }, { timeout: 180_000 }).toBe(true);
   const window = await app.browserWindow(page);
   await window.evaluate(browser => browser.webContents.setBackgroundThrottling(false));
-  await page.evaluate(() => localStorage.setItem("fern-compute-preference:v1", JSON.stringify({ allowCpu: true, device: "CPU" })));
+  await page.evaluate(() => {
+    localStorage.setItem("fern-compute-preference:v1", JSON.stringify({ allowCpu: true, device: "CPU" }));
+    localStorage.setItem("fern-last-workspace:v1", "text");
+  });
   await page.reload();
   const api = await page.evaluate(() => window.studio.getApiBaseUrl());
   const status = () => chatApi(page, api, "/api/text/status");
@@ -103,7 +106,11 @@ try {
   const newChat = async () => {
     await expandSidebar();
     await button("Create").click();
-    await page.getByRole("menuitem", { name: "Chat", exact: true }).click();
+    const item = page.getByRole("menuitem", { name: "Chat", exact: true });
+    await item.click();
+    await expect(item).toBeHidden();
+    // The menu hands focus back before the next frame creates and focuses the chat.
+    await expect(composer).toBeFocused();
   };
   const reopenChat = async (prompt) => {
     await expandSidebar();
@@ -174,7 +181,7 @@ try {
   traceStep("Fresh draft and recommended installation");
   await expect.poll(async () => (await status()).ggufAvailable, { timeout: 120_000 }).toBe(true);
   assert.deepEqual((await status()).models, []);
-  if (!await composer.isVisible()) await newChat();
+  await expect(composer).toBeVisible({ timeout: 30_000 });
   await composer.fill(firstDraft);
   await expect(composer).toHaveValue(firstDraft);
   const starter = page.getByRole("region", { name: "Starter chat model" });
