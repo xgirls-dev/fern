@@ -215,6 +215,22 @@ for line in sys.stdin:
             self.assertEqual(cold["gguf"], {"contextSize": 16384, "loadOptions": {}})
             self.assertEqual(worker.resident_model()["modelId"], other["id"])
 
+    def test_superseded_idle_timer_cannot_eject_the_model(self):
+        worker = TextGenerationProcess()
+        worker._residency = (Mock(), {"modelId": self.model["id"]})
+        old_timer = threading.Timer(60, worker._on_idle_timeout)
+        current_timer = threading.Timer(60, worker._on_idle_timeout)
+        worker._idle_timer = current_timer
+
+        with patch.object(worker, "_unload_locked") as unload:
+            with patch.object(threading, "current_thread", return_value=old_timer):
+                old_timer.function()
+            unload.assert_not_called()
+
+            with patch.object(threading, "current_thread", return_value=current_timer):
+                current_timer.function()
+            unload.assert_called_once_with(self.model["id"])
+
     def test_unload_releases_engine_when_the_worker_cannot_reap_it(self):
         script = self.root / "unload_fixture.py"
         script.write_text("""import json, os, subprocess, sys, time

@@ -290,6 +290,7 @@ MODEL_DECK = model_deck.ModelDeck(
     on_swap=_sync_swapped_workers,
     get_resident_image_model=_resident_image_model,
     eject_image_model=_eject_image_models,
+    idle_ttl_path=DATA_DIR / "model-idle-timeout.txt",
 )
 
 ARENA_MANAGER = arena_runner.ArenaManager(

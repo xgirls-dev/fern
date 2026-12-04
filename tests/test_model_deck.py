@@ -107,8 +107,31 @@ class ModelDeckTests(unittest.TestCase):
             build_load_command=lambda m, d: ["python", "worker.py", m["path"], d],
             worker_cwd=tmp,
             worker_env=lambda: {},
+            idle_ttl_path=tmp / "model-idle-timeout.txt",
         )
         return deck, w_a, w_b
+
+    def test_idle_timeout_persists_across_deck_restarts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deck, primary, secondary = self._make_deck(root)
+            self.assertEqual(deck.idle_ttl_seconds(), 0)
+            self.assertEqual(deck.set_idle_ttl(300), 300)
+            self.assertEqual((primary.idle_ttl_seconds(), secondary.idle_ttl_seconds()), (300, 300))
+
+            with self.assertRaisesRegex(ValueError, "finite"):
+                deck.set_idle_ttl(float("inf"))
+            with mock.patch.object(Path, "replace", side_effect=PermissionError("read-only")):
+                with self.assertRaises(PermissionError):
+                    deck.set_idle_ttl(60)
+            self.assertEqual(deck.idle_ttl_seconds(), 300)
+
+            reopened, primary, secondary = self._make_deck(root)
+            self.assertEqual((primary.idle_ttl_seconds(), secondary.idle_ttl_seconds()), (300, 300))
+            reopened.set_idle_ttl(0)
+            reopened_again, primary, secondary = self._make_deck(root)
+            self.assertEqual(reopened_again.idle_ttl_seconds(), 0)
+            self.assertEqual((primary.idle_ttl_seconds(), secondary.idle_ttl_seconds()), (0, 0))
 
     def test_unload_leaves_another_slots_load_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as td:

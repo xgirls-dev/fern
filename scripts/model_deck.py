@@ -236,6 +236,12 @@ def _image_gpu_bytes(resident: dict[str, Any] | None) -> int:
     return int(resident.get("estimatedTotalBytes") or 0)
 
 
+def _idle_ttl_value(seconds: float) -> float:
+    if not -threading.TIMEOUT_MAX <= seconds <= threading.TIMEOUT_MAX:
+        raise ValueError("Choose a finite idle auto-unload timeout.")
+    return max(0.0, seconds)
+
+
 class ModelDeck:
     """Manages two independent warm model slots (Slot A + Slot B) and live GPU budget telemetry."""
 
@@ -254,6 +260,7 @@ class ModelDeck:
         on_swap: Callable[[TextGenerationProcess, TextGenerationProcess], None] | None = None,
         get_resident_image_model: Callable[[], dict[str, Any] | None] | None = None,
         eject_image_model: Callable[[], None] | None = None,
+        idle_ttl_path: Path | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._workers: dict[str, TextGenerationProcess] = {
@@ -276,6 +283,14 @@ class ModelDeck:
         }
         self._cancels: dict[str, threading.Event | None] = {"slot-a": None, "slot-b": None}
         self._speculative: dict[str, Any] = {"enabled": False, "draftModelId": None, "draftMax": 8}
+        self._idle_ttl_path = idle_ttl_path
+        if idle_ttl_path is not None:
+            try:
+                ttl = _idle_ttl_value(float(idle_ttl_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                ttl = 0.0
+            primary_worker.set_idle_ttl(ttl)
+            secondary_worker.set_idle_ttl(ttl)
 
     def set_speculative(
         self,
@@ -449,9 +464,15 @@ class ModelDeck:
             return any(slot.get("status") == "loading" for slot in self._slots.values())
 
     def set_idle_ttl(self, seconds: float) -> float:
+        ttl = _idle_ttl_value(seconds)
         with self._lock:
-            ttl = self._slot_worker_locked("slot-a").set_idle_ttl(seconds)
-            self._slot_worker_locked("slot-b").set_idle_ttl(seconds)
+            if path := self._idle_ttl_path:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(f"{ttl}\n", encoding="utf-8")
+                temporary.replace(path)
+            for slot_id in SLOT_IDS:
+                self._slot_worker_locked(slot_id).set_idle_ttl(ttl)
             return ttl
 
     def idle_ttl_seconds(self) -> float:

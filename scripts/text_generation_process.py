@@ -141,13 +141,14 @@ class TextGenerationProcess:
         timer.start()
 
     def _on_idle_timeout(self) -> None:
-        with self._control_lock:
-            if self._active is not None or self._residency is None:
-                return
-            model_id = str(self._residency[1].get("modelId") or "")
-        if model_id:
+        with self._lock:
+            with self._control_lock:
+                # A reply or preference change may have replaced this timer while it waited.
+                if self._idle_timer is not threading.current_thread() or self._residency is None:
+                    return
+                model_id = self._residency[1]["modelId"]
             try:
-                self.unload(model_id)
+                self._unload_locked(model_id)
             except Exception:
                 logger.debug("Idle TTL unload skipped for %s", model_id, exc_info=True)
 
@@ -227,27 +228,30 @@ class TextGenerationProcess:
 
     def unload(self, model_id: str) -> None:
         with self._lock:
-            live = self._live_residency()
-            if live is None or live[0]["modelId"] != model_id:
-                return
-            _, engine = live
-            process = self._process
-            assert process is not None and process.stdin is not None
+            self._unload_locked(model_id)
+
+    def _unload_locked(self, model_id: str) -> None:
+        live = self._live_residency()
+        if live is None or live[0]["modelId"] != model_id:
+            return
+        _, engine = live
+        process = self._process
+        assert process is not None and process.stdin is not None
+        try:
+            # Let the idle worker reap its GGUF engine before it exits.
+            process.stdin.write('{"op":"shutdown"}\n')
+            process.stdin.flush()
+            process.wait(timeout=UNLOAD_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
+        finally:
             try:
-                # Let the idle worker reap its GGUF engine before it exits.
-                process.stdin.write('{"op":"shutdown"}\n')
-                process.stdin.flush()
-                process.wait(timeout=UNLOAD_TIMEOUT)
-            except (OSError, subprocess.TimeoutExpired):
-                process.kill()
+                self._stop_unlocked()
             finally:
-                try:
-                    self._stop_unlocked()
-                finally:
-                    # Keep the validated process handle across a worker crash or
-                    # timeout, when the engine might already have a new parent.
-                    if engine is not None:
-                        stop_unloaded_engine(engine)
+                # Keep the validated process handle across a worker crash or
+                # timeout, when the engine might already have a new parent.
+                if engine is not None:
+                    stop_unloaded_engine(engine)
 
     def interrupt(self) -> None:
         # Terminating before acquiring _lock releases a request blocked on stdout.
