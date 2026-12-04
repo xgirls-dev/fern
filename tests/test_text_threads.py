@@ -474,6 +474,8 @@ os._exit(0)
                 self.assertTrue(finished.wait(5))
                 self.assertEqual(api.TEXT_MODEL_INSTALL["status"], "complete", api.TEXT_MODEL_INSTALL.get("error"))
                 self.assertEqual(api.TEXT_MODEL_INSTALL["phase"], "Repaired and verified.")
+                self.assertEqual(api.TEXT_MODEL_INSTALL["timings"]["downloadedBytes"], 0)
+                self.assertIn("registrationMs", api.TEXT_MODEL_INSTALL["timings"])
                 fetch.assert_not_called()
                 record = next(item for item in self.registry.snapshot() if item["id"] == registered["id"])
                 self.assertEqual(record["path"], str(folder))
@@ -490,10 +492,11 @@ os._exit(0)
         allow_install = threading.Event()
         pauses = []
 
-        def install(_model, _root, progress, *, pause, repair=False):
+        def install(_model, _root, progress, *, pause, repair=False, timings):
             self.assertFalse(repair)
             pauses.append(pause)
             if len(pauses) == 1:
+                timings.downloaded_bytes = 12
                 progress("Downloading model weights…")
                 downloading.set()
                 if not allow_pause.wait(5):
@@ -550,6 +553,7 @@ os._exit(0)
                     register.assert_not_called()
                     allow_pause.set()
                     await_status("paused")
+                    self.assertEqual(api.TEXT_MODEL_INSTALL["timings"]["downloadedBytes"], 12)
                     self.assertFalse(api.text_model_install_running())
                     register.assert_not_called()
 
@@ -562,6 +566,7 @@ os._exit(0)
                     self.assertFalse(pauses[-1].is_set())
                     allow_install.set()
                     await_status("complete")
+                    self.assertEqual(api.TEXT_MODEL_INSTALL["timings"]["downloadedBytes"], 0)
                     register.assert_called_once()
                 finally:
                     allow_pause.set()

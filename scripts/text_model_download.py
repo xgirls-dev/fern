@@ -11,7 +11,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Callable
@@ -36,6 +36,36 @@ PREPARING_MODEL_FILES = "Preparing downloaded model files…"
 
 class TextModelDownloadPaused(Exception):
     pass
+
+
+class ModelInstallTimings:
+    """Accumulate backend timings for one text model install or repair."""
+
+    def __init__(self) -> None:
+        self.started_ns = time.perf_counter_ns()
+        self.downloaded_bytes = 0
+        self.durations_ns = dict.fromkeys((
+            "unloadMs", "requestMs", "readMs", "writeMs", "checksumMs", "prepareMs", "publishMs", "registrationMs",
+        ), 0)
+
+    @contextmanager
+    def measure(self, stage: str):
+        started = time.perf_counter_ns()
+        try:
+            yield
+        finally:
+            self.durations_ns[stage] += time.perf_counter_ns() - started
+
+    def snapshot(self) -> dict[str, int]:
+        return {
+            "elapsedMs": round((time.perf_counter_ns() - self.started_ns) / 1_000_000),
+            "downloadedBytes": self.downloaded_bytes,
+            **{stage: round(duration / 1_000_000) for stage, duration in self.durations_ns.items()},
+        }
+
+
+def _measure(timings: ModelInstallTimings | None, stage: str):
+    return timings.measure(stage) if timings is not None else nullcontext()
 
 
 def check_download_pause(pause: Event | None) -> None:
@@ -205,19 +235,24 @@ def digest(path: Path, file: dict, pause: Event | None = None) -> str:
     return hasher.hexdigest()
 
 
-def verified(path: Path, file: dict, pause: Event | None = None) -> bool:
+def verified(path: Path, file: dict, pause: Event | None = None, *,
+             timings: ModelInstallTimings | None = None) -> bool:
     check_download_pause(pause)
     try:
-        return path.is_file() and path.stat().st_size == file["size"] and digest(path, file, pause) == file["digest"]
+        if not path.is_file() or path.stat().st_size != file["size"]:
+            return False
+        with _measure(timings, "checksumMs"):
+            return digest(path, file, pause) == file["digest"]
     except OSError:
         return False
 
 
-def download_file(url: str, target: Path, file: dict, progress: Callable[[str], None], *, pause: Event | None = None) -> None:
+def download_file(url: str, target: Path, file: dict, progress: Callable[[str], None], *,
+                  pause: Event | None = None, timings: ModelInstallTimings | None = None) -> None:
     check_download_pause(pause)
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".part")
-    if verified(target, file, pause):
+    if verified(target, file, pause, timings=timings):
         return
     if target.exists():
         target.unlink()
@@ -226,7 +261,7 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
         partial.unlink()
         offset = 0
     if offset == file["size"]:
-        if verified(partial, file, pause):
+        if verified(partial, file, pause, timings=timings):
             os.replace(partial, target)
             return
         partial.unlink()
@@ -237,7 +272,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
     request = urllib.request.Request(url, headers=headers)
     try:
         # Interactive downloads yield promptly if the peer stops sending data.
-        response = urllib.request.urlopen(request, timeout=10 if pause is not None else 90)
+        with _measure(timings, "requestMs"):
+            response = urllib.request.urlopen(request, timeout=10 if pause is not None else 90)
     except (OSError, urllib.error.URLError) as error:
         check_download_pause(pause)
         raise RuntimeError(f"Could not download {file['path']}: {error}. Retry to resume.") from error
@@ -260,7 +296,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
             while True:
                 check_download_pause(pause)
                 try:
-                    block = read(1024 * 1024)
+                    with _measure(timings, "readMs"):
+                        block = read(1024 * 1024)
                 except OSError as error:
                     if pause is None:
                         raise
@@ -271,7 +308,10 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
                 downloaded += len(block)
                 if downloaded > file["size"]:
                     raise RuntimeError(f"Download exceeded the expected size for {file['path']}.")
-                stream.write(block)
+                with _measure(timings, "writeMs"):
+                    stream.write(block)
+                if timings is not None:
+                    timings.downloaded_bytes += len(block)
                 now = time.monotonic()
                 if now - last_update >= 1.5:
                     progress(f"Downloading {file['path']} · {downloaded / file['size']:.0%}")
@@ -280,7 +320,7 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
     if partial.stat().st_size != file["size"]:
         raise RuntimeError(f"Download of {file['path']} was interrupted. Retry to resume.")
     progress(f"Verifying {file['path']}…")
-    if not verified(partial, file, pause):
+    if not verified(partial, file, pause, timings=timings):
         partial.unlink(missing_ok=True)
         raise RuntimeError(f"Checksum verification failed for {file['path']}. Retry the download.")
     os.replace(partial, target)
@@ -311,7 +351,8 @@ def convert_tokenizers(folder: Path, progress: Callable[[str], None]) -> None:
 
 
 def _install_model(model_id: str, model_root: str | Path, progress: Callable[[str], None], *,
-                   pause: Event | None = None, repair: bool = False) -> Path:
+                   pause: Event | None = None, repair: bool = False,
+                   timings: ModelInstallTimings | None = None) -> Path:
     check_download_pause(pause)
     spec = model_spec(model_id)
     root = Path(model_root).resolve()
@@ -333,13 +374,14 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         check_package_paths(stage, names | {f"{item['path']}.part" for item in files} | {INSTALL_MARKER})
         progress("Checking downloaded files…")
         if gguf:
-            reused = {item["path"] for item in files if verified(folder / item["path"], item, pause)}
+            reused = {item["path"] for item in files if verified(folder / item["path"], item, pause, timings=timings)}
     elif marker.is_file():
         try:
             current = json.loads(marker.read_text(encoding="utf-8"))
             if current.get("revision") == spec["revision"]:
                 model, projector = model_files(folder, spec)
-                inspect_model(model, projector_path=projector)
+                with _measure(timings, "prepareMs"):
+                    inspect_model(model, projector_path=projector)
                 if gguf and any((folder / item["path"]).stat().st_size != item["size"] for item in files):
                     raise ValueError("An installed GGUF file has an unexpected length.")
                 progress(PREPARING_MODEL_FILES)
@@ -348,7 +390,10 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         except (OSError, ValueError, json.JSONDecodeError):
             pass
     stage.mkdir(exist_ok=True)
-    needed = [item for item in files if item["path"] not in reused and not verified(stage / item["path"], item, pause)]
+    needed = [
+        item for item in files
+        if item["path"] not in reused and not verified(stage / item["path"], item, pause, timings=timings)
+    ]
     required_missing = sum(
         max(0, item["size"] - ((stage / item["path"]).with_name(Path(item["path"]).name + ".part").stat().st_size
                               if (stage / item["path"]).with_name(Path(item["path"]).name + ".part").is_file()
@@ -370,14 +415,14 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         target = stage / file["path"]
         partial = target.with_name(target.name + ".part")
         source = folder / file["path"]
-        if repair and not gguf and not partial.exists() and verified(source, file, pause):
+        if repair and not gguf and not partial.exists() and verified(source, file, pause, timings=timings):
             progress(f"Reusing {source.name}…")
             with source.open("rb") as reader, partial.open("wb") as writer:
                 while block := reader.read(4 * 1024 * 1024):
                     check_download_pause(pause)
                     writer.write(block)
         url = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{file['path']}"
-        download_file(url, target, file, progress, pause=pause)
+        download_file(url, target, file, progress, pause=pause, timings=timings)
     check_download_pause(pause)
     progress(PREPARING_MODEL_FILES)
     model, projector = model_files(stage, spec)
@@ -386,10 +431,11 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
             model = folder / spec["modelFile"]
         if projector is not None and projector.name in reused:
             projector = folder / projector.name
-    else:
-        convert_tokenizers(stage, progress)
     try:
-        inspect_model(model, projector_path=projector, validate_ir=True)
+        with _measure(timings, "prepareMs"):
+            if not gguf:
+                convert_tokenizers(stage, progress)
+            inspect_model(model, projector_path=projector, validate_ir=True)
     except ValueError as error:
         raise RuntimeError(f"The downloaded export failed Fern's model validation: {error}") from error
     metadata = {
@@ -401,12 +447,14 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         "tokenizersConvertedByFern": not gguf,
         "verifiedChecksums": True,
     }
-    (stage / INSTALL_MARKER).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    with _measure(timings, "publishMs"):
+        (stage / INSTALL_MARKER).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     if repair:
         try:
-            for name in sorted(model_package_files(spec) - reused):
-                os.replace(stage / name, folder / name)
-            os.replace(stage / INSTALL_MARKER, marker)
+            with _measure(timings, "publishMs"):
+                for name in sorted(model_package_files(spec) - reused):
+                    os.replace(stage / name, folder / name)
+                os.replace(stage / INSTALL_MARKER, marker)
         except OSError as error:
             raise RuntimeError("Fern could not replace the files. Close any other app using the model and retry.") from error
         for name in reused | {f"{item['path']}.part" for item in files}:
@@ -416,28 +464,30 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                 pass
         progress("Model files repaired and verified.")
         return folder
-    previous = None
-    if folder.exists():
-        previous = root / (spec["folder"] + f".previous-{time.time_ns()}")
-        os.replace(folder, previous)
-    try:
-        os.replace(stage, folder)
-    except BaseException:
-        if previous is not None:
-            os.replace(previous, folder)
-        raise
+    with _measure(timings, "publishMs"):
+        previous = None
+        if folder.exists():
+            previous = root / (spec["folder"] + f".previous-{time.time_ns()}")
+            os.replace(folder, previous)
+        try:
+            os.replace(stage, folder)
+        except BaseException:
+            if previous is not None:
+                os.replace(previous, folder)
+            raise
     progress("Recommended text model installed and verified.")
     return folder
 
 
 def install_model(model_id: str, model_root: str | Path, progress: Callable[[str], None] = print, *,
-                  pause: Event | None = None, repair: bool = False) -> Path:
+                  pause: Event | None = None, repair: bool = False,
+                  timings: ModelInstallTimings | None = None) -> Path:
     check_download_pause(pause)
     spec = model_spec(model_id)
     root = Path(model_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     with model_install_lock(root, spec):
-        return _install_model(model_id, root, progress, pause=pause, repair=repair)
+        return _install_model(model_id, root, progress, pause=pause, repair=repair, timings=timings)
 
 
 @contextmanager

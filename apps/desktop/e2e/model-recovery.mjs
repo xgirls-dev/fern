@@ -130,12 +130,17 @@ try {
       if (install.operation === operation && install.status === "failed") throw Error(install.error);
       return install.operation === operation && install.status === "complete";
     }, { timeout: 720_000, intervals: [1_000, 2_000, 5_000] }).toBe(true);
+    const elapsedMs = Math.round(performance.now() - started);
+    const timings = snapshot.modelInstall.timings;
+    assert(timings?.elapsedMs > 0, "The completed install should include backend timings");
+    assert.equal(timings.downloadedBytes, operation === "install" && !seed ? weights.size : 0);
     const catalogEntry = snapshot.recommendedModels.find(model => model.id === catalogId);
     const model = snapshot.models.find(model => model.id === catalogEntry?.registeredModelId);
     assert.equal(model?.ownership, "managed");
     assert(model.installed);
     assert.equal(await digest(model.path), weights.digest, "Installed GGUF checksum");
-    report.steps[operation] = { elapsedMs: Math.round(performance.now() - started), checksum: weights.digest };
+    report.steps[operation] = { elapsedMs, timings, checksum: weights.digest };
+    console.log(`${operation} backend timings ${JSON.stringify(timings)}`);
     return model;
   };
   const reply = async (expected, modelId) => {

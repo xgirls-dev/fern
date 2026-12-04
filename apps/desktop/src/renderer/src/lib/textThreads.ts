@@ -289,6 +289,18 @@ export interface TextModelInstall {
   status: "idle" | "downloading" | "pausing" | "paused" | "preparing" | "complete" | "failed";
   phase: string | null;
   error: string | null;
+  timings?: {
+    elapsedMs: number;
+    downloadedBytes: number;
+    unloadMs: number;
+    requestMs: number;
+    readMs: number;
+    writeMs: number;
+    checksumMs: number;
+    prepareMs: number;
+    publishMs: number;
+    registrationMs: number;
+  } | null;
 }
 
 export function isTextModelInstalling(install: TextModelInstall | undefined):

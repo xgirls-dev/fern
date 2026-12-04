@@ -92,7 +92,7 @@ from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
 from text_model_download import model_download_details as text_model_download_details
-from text_model_download import PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
+from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
 from text_model_download import managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
@@ -461,6 +461,8 @@ def text_model_install_running() -> bool:
 
 
 def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, repair: bool = False) -> None:
+    timings = ModelInstallTimings()
+
     def progress(phase: str) -> None:
         with TEXT_MODEL_INSTALL_LOCK:
             if TEXT_MODEL_INSTALL.get("id") == job_id:
@@ -469,10 +471,12 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
                 TEXT_MODEL_INSTALL.update(status="preparing" if preparing else "downloading", phase=phase)
     try:
         check_download_pause(pause)
-        MODEL_DECK.close_all()
-        folder = install_text_model(model_id, TEXT_MODEL_ROOT, progress, pause=pause, repair=repair)
-        model_path, projector_path = text_model_files(folder, text_model_catalog()[model_id])
-        model = TEXT_MODEL_REGISTRY.add(str(model_path), str(projector_path) if projector_path else None)
+        with timings.measure("unloadMs"):
+            MODEL_DECK.close_all()
+        folder = install_text_model(model_id, TEXT_MODEL_ROOT, progress, pause=pause, repair=repair, timings=timings)
+        with timings.measure("registrationMs"):
+            model_path, projector_path = text_model_files(folder, text_model_catalog()[model_id])
+            model = TEXT_MODEL_REGISTRY.add(str(model_path), str(projector_path) if projector_path else None)
         fields = {"status": "complete", "phase": "Repaired and verified." if repair else "Installed and verified.",
                   "error": None, "modelId": model_id if repair else model["id"]}
     except TextModelDownloadPaused:
@@ -481,7 +485,7 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
         fields = {"status": "failed", "phase": None, "error": str(error)[:1000]}
     with TEXT_MODEL_INSTALL_LOCK:
         if TEXT_MODEL_INSTALL.get("id") == job_id:
-            TEXT_MODEL_INSTALL.update(fields)
+            TEXT_MODEL_INSTALL.update(fields, timings=timings.snapshot())
 QWEN_JOB_LOCK = threading.Lock()
 QWEN_PROCESS_LOCK = threading.Lock()
 QWEN_ACTIVE_PROCESS: subprocess.Popen[str] | None = None
@@ -3646,7 +3650,7 @@ class Handler(BaseHTTPRequestHandler):
                     TEXT_MODEL_DOWNLOAD_PAUSE = pause
                     TEXT_MODEL_INSTALL.update(id=job_id, status="downloading", error=None, modelId=model_id,
                                               phase="Checking downloaded files…" if repair else "Preparing download…",
-                                              operation="repair" if repair else "install")
+                                              operation="repair" if repair else "install", timings=None)
                 threading.Thread(target=run_text_model_install, args=(model_id, job_id, pause, repair), daemon=True).start()
                 self.send_json(202, text_runtime_snapshot())
             except Exception as error:
