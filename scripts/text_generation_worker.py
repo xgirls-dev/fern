@@ -336,7 +336,9 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
     try:
         emit({"type": "runtime", "backend": "openvino", "device": device})
         emit({"type": "phase", "stage": "setting-up-runtime"})
+        setup_started = time.perf_counter()
         import openvino_genai as genai
+        runtime_setup_ms = (time.perf_counter() - setup_started) * 1000
     except Exception as error:
         emit({"type": "error", "error": f"OpenVINO GenAI is unavailable: {error}", "code": text_runtime_error_code(error)})
         return 1
@@ -355,16 +357,21 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             if not load_only and request.get("op") != "generate":
                 raise ValueError("Unsupported text worker request.")
             emit({"type": "runtime", "backend": "openvino", "device": device})
+            runtime_timing = {}
             if pipeline is None:
+                runtime_timing["runtimeSetupMs"] = runtime_setup_ms
                 emit({"type": "phase", "stage": "loading-model", "text": "Loading the OpenVINO model…"})
+                load_started = time.perf_counter()
                 pipeline = genai.LLMPipeline(str(folder), device)
                 tokenizer = pipeline.get_tokenizer()
+                runtime_timing["modelReadyMs"] = (time.perf_counter() - load_started) * 1000
                 emit({"type": "residency", "model": {"backend": "openvino", "device": device}})
 
             if load_only:
-                emit({"type": "result", "backend": "openvino", "device": device})
+                emit({"type": "result", "backend": "openvino", "device": device, "runtimeTiming": runtime_timing})
                 continue
             emit({"type": "phase", "stage": "preparing-conversation", "text": "Preparing conversation…"})
+            preparing = time.perf_counter()
 
             messages = request.get("messages")
             if not isinstance(messages, list) or not messages:
@@ -397,9 +404,10 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 config.stop_strings = set(sampling["stopSequences"])
 
             parts: list[str] = []
-            started = time.perf_counter()
 
             def stream(token: str) -> bool:
+                if token and "firstOutputChunkMs" not in runtime_timing:
+                    runtime_timing["firstOutputChunkMs"] = (time.perf_counter() - started) * 1000
                 parts.append(token)
                 emit({"type": "token", "text": token})
                 return False
@@ -407,11 +415,26 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             # A one-element batch returns DecodedResults (single strings return
             # only text in supported release runtimes), retaining true metrics.
             emit({"type": "phase", "stage": "waiting-for-first-token", "text": "Waiting for the first token…"})
+            started = time.perf_counter()
+            runtime_timing["contextPreparationMs"] = (started - preparing) * 1000
             result = pipeline.generate([prompt], config, stream)
             elapsed = max(time.perf_counter() - started, 0.001)
             output = result.texts[0] if result.texts else "".join(parts)
-            input_tokens = result.perf_metrics.get_num_input_tokens()
-            output_tokens = result.perf_metrics.get_num_generated_tokens()
+            metrics = result.perf_metrics
+            input_tokens = metrics.get_num_input_tokens()
+            output_tokens = metrics.get_num_generated_tokens()
+            # A single-sequence request starts with prompt inference, followed by
+            # one inference per decode step. OpenVINO reports these in microseconds.
+            inference_times = getattr(getattr(metrics, "raw_metrics", None), "token_infer_durations", None)
+            if isinstance(inference_times, (list, tuple)) and inference_times and all(
+                type(value) in (int, float) and 0 <= value < float("inf") for value in inference_times
+            ):
+                runtime_timing["prefillMs"] = inference_times[0] / 1000
+                runtime_timing["decodeMs"] = sum(inference_times[1:]) / 1000
+            cached_tokens = getattr(metrics, "get_num_prefix_cache_hit_tokens", lambda: None)()
+            if type(cached_tokens) is int and 0 <= cached_tokens <= input_tokens:
+                runtime_timing["cachedPromptTokens"] = cached_tokens
+                runtime_timing["evaluatedPromptTokens"] = input_tokens - cached_tokens
             reasons = getattr(result, "finish_reasons", ())
             finish_reason = reasons[0].name.lower() if reasons else None
             emit({
@@ -424,6 +447,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 "finishReason": finish_reason,
                 "generationSeconds": elapsed,
                 "tokensPerSecond": output_tokens / elapsed,
+                "runtimeTiming": runtime_timing,
             })
         except Exception as error:
             emit({"type": "error", "error": str(error), "code": text_runtime_error_code(error),
