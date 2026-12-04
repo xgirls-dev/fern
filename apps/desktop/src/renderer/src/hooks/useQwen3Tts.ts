@@ -70,23 +70,23 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [recoveredTake, setRecoveredTake] = useState<{ jobId: string; threadId: string; name: string } | null>(null);
-  const [referenceFiles, setReferenceFiles] = useState<Record<string, File>>({});
-  const hydratedRefThreads = useRef<Set<string>>(new Set());
+  // An absent key still needs a read. A null entry records that the clip is absent or was removed.
+  const [referenceFiles, setReferenceFiles] = useState<Partial<Record<string, File | null>>>({});
   const activeThread = workspace.threads.find((thread) => thread.id === workspace.activeId) ?? workspace.threads[0];
+  const referenceLoading = !Object.hasOwn(referenceFiles, activeThread.id);
 
   useEffect(() => {
-    const id = activeThread?.id;
-    if (!id || hydratedRefThreads.current.has(id)) return;
-    hydratedRefThreads.current.add(id);
+    if (!referenceLoading) return;
+    const id = activeThread.id;
     let cancelled = false;
     void readTtsReference(id).then((file) => {
-      if (cancelled || !file) return;
-      setReferenceFiles((current) => (current[id] ? current : { ...current, [id]: file }));
+      if (cancelled || !workspaceRef.current.threads.some((thread) => thread.id === id)) return;
+      setReferenceFiles((current) => Object.hasOwn(current, id) ? current : { ...current, [id]: file });
     });
     return () => {
       cancelled = true;
     };
-  }, [activeThread?.id]);
+  }, [activeThread.id, referenceLoading]);
 
   const flushWorkspace = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -252,13 +252,14 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const newThread = useCallback(() => {
     const untouched = workspaceRef.current.threads.find((thread) => !thread.archived && !thread.renamed &&
       thread.title === "New audio thread" && !thread.text && !thread.outputs.length && !thread.instruction &&
-      !thread.designInstruction && !thread.referenceText && !referenceFiles[thread.id] && pendingJob.current?.threadId !== thread.id);
+      !thread.designInstruction && !thread.referenceText && referenceFiles[thread.id] === null && pendingJob.current?.threadId !== thread.id);
     if (untouched) {
       commit((current) => current.activeId === untouched.id ? current : { ...current, activeId: untouched.id });
       setError(null);
       return;
     }
     const thread = createAudioThread();
+    setReferenceFiles((current) => ({ ...current, [thread.id]: null }));
     commit((current) => ({ activeId: thread.id, threads: [thread, ...current.threads] }));
   }, [commit, referenceFiles]);
 
@@ -288,7 +289,6 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
         : item) }));
     }
     setReferenceFiles((current) => { const next = { ...current }; delete next[id]; return next; });
-    hydratedRefThreads.current.delete(id);
     void writeTtsReference(id, null);
     commit((current) => {
       let threads = current.threads.filter((thread) => thread.id !== id);
@@ -304,11 +304,10 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     pendingJob.current = null;
     setRecoveredTake(null);
     try { localStorage.removeItem(PENDING_JOB_KEY); } catch { /* The active workspace is still reset. */ }
-    setReferenceFiles({});
-    hydratedRefThreads.current.clear();
     void clearTtsReferences();
     setError(null);
     const thread = createAudioThread();
+    setReferenceFiles({ [thread.id]: null });
     const next = { activeId: thread.id, threads: [thread] };
     workspaceRef.current = next;
     setWorkspace(next);
@@ -316,13 +315,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, []);
 
   const setReferenceFile = useCallback((id: string, file: File | null) => {
-    hydratedRefThreads.current.add(id);
-    setReferenceFiles((current) => {
-      const next = { ...current };
-      if (file) next[id] = file;
-      else delete next[id];
-      return next;
-    });
+    setReferenceFiles((current) => ({ ...current, [id]: file }));
     void writeTtsReference(id, file);
   }, []);
 
@@ -447,5 +440,5 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [jobRunning, status.id, status.status]);
 
   const stopping = jobRunning && (status.status === "stopping" || (stoppingJobId !== null && stoppingJobId === status.id));
-  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, computeDevice, retryStatus: refresh, busy, error, clearError: () => setError(null), referenceFiles, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
+  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, computeDevice, retryStatus: refresh, busy, error, clearError: () => setError(null), referenceFiles, referenceLoading, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
 }
