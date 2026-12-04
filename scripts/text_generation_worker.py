@@ -362,14 +362,26 @@ def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list
     turns = []
     images = []
     names = []
+    earlier_images = []
+    current_image = ""
     for index, turn in enumerate(messages):
         content = turn["content"]
         if index in recent_images:
             name, pixels = recent_images[index]
-            content = f"<ov_genai_image_{len(images)}>\n{content}"
+            image_tag = f"<ov_genai_image_{len(images)}>"
+            if index == len(messages) - 1:
+                current_image = image_tag + "\n"
+            else:
+                label = f"Earlier image {len(images) + 1}"
+                content += f"\n[{label}]"
+                earlier_images.append(f"{label}: {image_tag}")
             images.append(ov.Tensor(pixels))
             names.append(name)
         turns.append({"role": turn["role"], "content": content})
+    # OpenVINO assigns newly supplied tensors to the last user message only.
+    # Label older images so that the model can still relate them to their turns.
+    if earlier_images or current_image:
+        turns[-1]["content"] = "\n".join([*earlier_images, current_image + turns[-1]["content"]])
     history = genai.ChatHistory(turns)
     history.set_extra_context({"enable_thinking": False, "reasoning_effort": "off"})
     return history, images, names, unavailable

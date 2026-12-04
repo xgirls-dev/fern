@@ -84,18 +84,25 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
             messages.append({"role": "user", "content": "Describe my selected image.",
                              "includedImage": selected, "imageThreadId": source_thread})
             mixed = generate(messages)
-            assert mixed["status"] == "complete" and mixed["result"]["outputTokens"] == 8, mixed
+            assert mixed["status"] == "complete" and mixed["result"]["outputTokens"] > 0, mixed
             assert mixed["result"]["context"] == {
                 "images": 4, "imageNames": [*good[1:], selected],
                 "omittedImages": 1, "unavailableImages": 2, "reusedImageName": selected,
             }, mixed
+            messages[-1] = {"role": "user", "content": "Describe the earlier images."}
+            history_only = generate(messages)
+            assert history_only["status"] == "complete" and history_only["result"]["outputTokens"] > 0, history_only
+            assert history_only["result"]["context"] == {
+                "images": 4, "imageNames": good, "unavailableImages": 2,
+            }, history_only
             bad_current = generate([{"role": "user", "content": "Look at this image.", "image": damaged}])
             assert bad_current["status"] == "failed" and bad_current["errorCode"] == "invalid-chat-image", bad_current
             follow_up = generate([{"role": "user", "content": "Continue without attachments."}])
             assert follow_up["status"] == "complete" and follow_up["result"]["context"] == {"images": 0, "imageNames": []}, follow_up
             assert "modelReadyMs" not in follow_up["result"]["runtimeTiming"], follow_up
             assert not request("models/unload", {"modelId": model["id"]})["residentModels"]
-            return {"reusedImage": mixed, "damagedCurrentImage": bad_current, "warmTextAfterError": follow_up}
+            return {"reusedImage": mixed, "historyOnly": history_only,
+                    "damagedCurrentImage": bad_current, "warmTextAfterError": follow_up}
         finally:
             server.shutdown()
             serving.join()

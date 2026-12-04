@@ -1246,8 +1246,10 @@ for line in sys.stdin:
         np.testing.assert_array_equal([image[0, 0] for image in images], [[2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]])
         turns = genai.ChatHistory.call_args.args[0]
         self.assertEqual([turn["content"] for turn in turns], [
-            "oldest.png", "<ov_genai_image_0>\nolder.png", "<ov_genai_image_1>\nrecent.png",
-            "damaged.png", "<ov_genai_image_2>\nnewer.png", "<ov_genai_image_3>\nselected.png",
+            "oldest.png", "older.png\n[Earlier image 1]", "recent.png\n[Earlier image 2]",
+            "damaged.png", "newer.png\n[Earlier image 3]",
+            "Earlier image 1: <ov_genai_image_0>\nEarlier image 2: <ov_genai_image_1>\n"
+            "Earlier image 3: <ov_genai_image_2>\n<ov_genai_image_3>\nselected.png",
         ])
 
         result = {"context": {"images": len(names), "imageNames": names, "unavailableImageNames": unavailable}}
