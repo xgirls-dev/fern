@@ -199,7 +199,7 @@ export function App() {
       )
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   }, [tts.availableOutputs, tts.statusLoaded, tts.threads]);
-  const audioBusy = ["running", "setting_up", "stopping"].includes(tts.status.status);
+  const audioBusy = tts.jobRunning;
   const [modelCategory, setModelCategory] = useState<"deck" | "text" | "image" | "video" | "audio" | "discover">(
     modelSetup ? (modelSetup.task !== "image" ? "text" : "image") : "deck",
   );
@@ -1194,6 +1194,7 @@ export function App() {
             <ErrorBoundary scope="tts">
               <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening audio workspace…</div></section>}>
                 <Qwen3TtsWorkspace studio={tts} sidebarCollapsed={sidebarIsCollapsed} onOpenThreadSearch={openAudioThreadSearch}
+                  backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
                   activity={<ActivityTerminal jobs={speechActivity} running={audioBusy} scrollbackLabel="Speech activity scrollback" />} />
               </Suspense>
             </ErrorBoundary>

@@ -3,6 +3,7 @@ import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 import { UploadSimpleIcon as Upload } from "@phosphor-icons/react/dist/csr/UploadSimple";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import type { BackendFailure } from "../../../preload/types";
 import type { useQwen3Tts } from "../hooks/useQwen3Tts";
 import type { AudioOutput, QwenTtsModel } from "../lib/ttsThreads";
 import { Button, ChoiceCard, IconButton, Select, Textarea } from "./ui/controls";
@@ -53,13 +54,16 @@ const SPEECH_DELIVERY_GROUPS: readonly QuickModifierGroup[] = [
 ];
 const outputLabel = (output: AudioOutput) => models.find((item) => item.id === output.model)?.label ?? "Qwen3-TTS";
 
-export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch, activity }: {
+export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch, backendFailure, backendConnecting, onRestartBackend, activity }: {
   studio: ReturnType<typeof useQwen3Tts>;
   sidebarCollapsed: boolean;
   onOpenThreadSearch: () => void;
+  backendFailure: BackendFailure | null;
+  backendConnecting: boolean;
+  onRestartBackend?: () => Promise<void>;
   activity: ReactNode;
 }) {
-  const { activeThread, status, busy, error, stopping, updateThread } = studio;
+  const { activeThread, status, busy, error, stopping, jobRunning: working, updateThread } = studio;
   const setupRequirementsId = useId();
   const scriptCountId = useId();
   const setupFocusThread = useRef<string | undefined>(undefined);
@@ -71,11 +75,12 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
   const modelReady = selectedModel?.ready ?? selectedModel?.installed ?? false;
   const setupUnavailable = !modelReady ? status.setupUnavailableReason : null;
   const setupNeeded = studio.statusLoaded && !studio.statusError && !modelReady && !setupUnavailable;
-  const working = status.status === "running" || status.status === "setting_up" || status.status === "stopping";
   const workingHere = working && status.threadId === activeThread.id;
   const diagnostics = status.threadId === activeThread.id ? status.diagnostics : undefined;
   const failedHere = status.threadId === activeThread.id && status.status === "failed";
-  const availability = studio.statusError ? "Audio unavailable"
+  const availability = backendFailure ? "Audio unavailable"
+    : backendConnecting ? "Connecting…"
+    : studio.statusError ? "Audio unavailable"
     : !studio.statusLoaded ? "Checking audio"
     : failedHere ? status.operation === "setup" ? "Setup failed" : "Generation failed"
     : status.threadId === activeThread.id && status.status === "stopped" ? "Audio stopped"
@@ -106,6 +111,8 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     (model.mode !== "design" || !!activeThread.designInstruction.trim());
   const submitHint = stopping ? "Stopping the current audio job"
     : working ? workingHere ? "This take is in progress" : "Another audio thread is busy"
+    : backendFailure ? "Audio service unavailable"
+    : backendConnecting ? "Connecting to the local service…"
     : studio.statusError ? "Audio service unavailable · retry above"
     : !studio.statusLoaded ? "Checking audio models…"
     : setupUnavailable ? setupUnavailable
@@ -345,13 +352,19 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
             </label>
           </div> : null}
         </div>
-        <div className="tts-control-group tts-output-group"><div className="tts-group-heading"><strong>Output</strong><small>Language and model for this take.</small></div><div className="tts-output-fields"><label className="tts-field">Language<Select value={activeThread.language} onChange={(language) => updateThread(activeThread.id, { language })} options={languages.map((language) => ({ value: language, label: language }))} /></label><div className="tts-field"><span>Model size</span><div className="tts-size-list" role="group" aria-label="Model size">{models.filter((item) => item.mode === model.mode).map((item) => <ChoiceCard key={item.id} className="tts-size-option" selected={item.id === model.id} disabled={busy || working} onClick={() => updateThread(activeThread.id, { model: item.id })}><span><strong>{item.size}</strong><small>{item.size === "0.6B" ? "Faster setup and generation · less memory" : "More voice detail · slower, more memory"}</small></span><em>{studio.statusError ? "Unknown" : !studio.statusLoaded ? "Checking" : status.models.some((candidate) => candidate.id === item.id && (candidate.ready ?? candidate.installed)) ? "Ready" : status.setupUnavailableReason ? "Unavailable" : "Set up"}</em></ChoiceCard>)}</div></div></div></div>
+        <div className="tts-control-group tts-output-group"><div className="tts-group-heading"><strong>Output</strong><small>Language and model for this take.</small></div><div className="tts-output-fields"><label className="tts-field">Language<Select value={activeThread.language} onChange={(language) => updateThread(activeThread.id, { language })} options={languages.map((language) => ({ value: language, label: language }))} /></label><div className="tts-field"><span>Model size</span><div className="tts-size-list" role="group" aria-label="Model size">{models.filter((item) => item.mode === model.mode).map((item) => <ChoiceCard key={item.id} className="tts-size-option" selected={item.id === model.id} disabled={busy || working} onClick={() => updateThread(activeThread.id, { model: item.id })}><span><strong>{item.size}</strong><small>{item.size === "0.6B" ? "Faster setup and generation · less memory" : "More voice detail · slower, more memory"}</small></span><em>{backendFailure || studio.statusError ? "Unknown" : !studio.statusLoaded ? "Checking" : status.models.some((candidate) => candidate.id === item.id && (candidate.ready ?? candidate.installed)) ? "Ready" : status.setupUnavailableReason ? "Unavailable" : "Set up"}</em></ChoiceCard>)}</div></div></div></div>
 
         </div>
         <div className="tts-composer-footer">
 
 
-          {studio.statusError || error || (status.threadId === activeThread.id && status.status === "failed" && status.error) ? <div className="tts-footer-error" role="alert"><span>{studio.statusError ?? error ?? status.error}</span>{studio.statusError ? <Button variant="secondary" className="tts-retry-status" loading={retryingStatus} onClick={() => {
+          {backendFailure ? <div className="tts-footer-error" role="alert">
+            <span>{backendFailure.message}</span>
+            {onRestartBackend && <Button variant="secondary" onClick={() => {
+              script.current?.focus();
+              void onRestartBackend();
+            }}>{backendFailure.stage === "running" ? "Restart local service" : "Retry starting Fern"}</Button>}
+          </div> : !backendConnecting && (studio.statusError || error || (status.threadId === activeThread.id && status.status === "failed" && status.error)) ? <div className="tts-footer-error" role="alert"><span>{studio.statusError ?? error ?? status.error}</span>{studio.statusError ? <Button variant="secondary" className="tts-retry-status" loading={retryingStatus} onClick={() => {
             if (retryingStatus) return;
             setRetryingStatus(true);
             void studio.retryStatus().finally(() => setRetryingStatus(false));
