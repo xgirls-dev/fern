@@ -1242,7 +1242,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             None,
         )
         if model is None or not model.get("installed"):
-            raise ValueError("Add this text model again; its files are no longer available.")
+            raise ValueError((model or {}).get("error") or "Add this text model again; its files are no longer available.")
         device = payload["device"]
         diagnostics["runtime"] = "gguf" if model.get("format") == "gguf" else "openvino"
         if model_load and model.get("format") == "gguf":
@@ -2787,7 +2787,7 @@ def prepare_image_inspection(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Choose Auto, Intel GPU, or CPU.")
     model = next((item for item in TEXT_MODEL_REGISTRY.snapshot() if item["id"] == model_id), None)
     if not model or not model.get("installed") or not model.get("supportsVision"):
-        raise ValueError("Choose an installed vision model before checking this image.")
+        raise ValueError((model or {}).get("error") or "Choose an installed vision model before checking this image.")
     gguf = model.get("format") == "gguf"
     if gguf and not gguf_runtime_supported():
         raise ValueError(RUNTIME_PLATFORM_ERROR)
@@ -3742,9 +3742,10 @@ class Handler(BaseHTTPRequestHandler):
                 model_id = payload.get("modelId")
                 if not isinstance(model_id, str) or len(model_id) > 64:
                     raise ValueError("Select a text model first.")
-                model = next((item for item in TEXT_MODEL_REGISTRY.snapshot() if item["id"] == model_id), None)
+                models = TEXT_MODEL_REGISTRY.snapshot()
+                model = next((item for item in models if item["id"] == model_id), None)
                 if model is None or not model.get("installed"):
-                    raise ValueError("Add the selected text model again.")
+                    raise ValueError((model or {}).get("error") or "Add the selected text model again.")
                 if model.get("format") == "gguf" and not gguf_runtime_supported():
                     raise ValueError(RUNTIME_PLATFORM_ERROR)
                 mode = "instant" if model_load else payload.get("mode", "instant")
@@ -3761,7 +3762,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Choose a GGUF model on this Mac.")
                 registered_gguf_paths = {
                     str(item["path"])
-                    for item in TEXT_MODEL_REGISTRY.snapshot()
+                    for item in models
                     if item.get("installed") and str(item.get("format") or "gguf").lower() == "gguf" and item.get("path")
                 }
                 if model_load:

@@ -17,7 +17,7 @@ from text_model_registry import TextModelRegistry, inspect_model
 from text_generation_process import TextGenerationProcess
 
 
-def write_gguf(path: Path, *, tensors: tuple[tuple[str, int], ...] = (), **metadata: gguf_metadata.HeaderValue) -> None:
+def write_gguf(path: Path, *, tensors: tuple[tuple[str, int], ...] = (("test.weight", 32),), **metadata: gguf_metadata.HeaderValue) -> None:
     def string(value: str) -> bytes:
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
@@ -70,7 +70,8 @@ class GGUFRegistryTests(unittest.TestCase):
         write_gguf(last, tensors=(("blk.1.attn_q.weight", 32),), **{"split.count": 2, "split.no": 1})
         gguf_metadata.validate_model_files(first)
         last.write_bytes(last.read_bytes()[:-1])
-        self.assertEqual(inspect_model(first)["format"], "gguf")
+        with self.assertRaisesRegex(ValueError, "GGUF model file is incomplete or invalid"):
+            inspect_model(first)
 
         worker = TextGenerationProcess()
         with (patch.object(worker, "_stop_unlocked") as stop,
@@ -125,7 +126,53 @@ class GGUFRegistryTests(unittest.TestCase):
         self.assertTrue(vision_model["supportsVision"])
         self.assertEqual(self.registry.snapshot()[0]["projectorPath"], str(self.projector.resolve()))
         self.projector.unlink()
-        self.assertFalse(self.registry.snapshot()[0]["installed"])
+        unavailable = self.registry.snapshot()[0]
+        self.assertFalse(unavailable["installed"])
+        self.assertIn("vision projector is missing", unavailable["error"])
+        self.assertNotIn(str(self.root), unavailable["error"])
+
+        replacement = self.root / "replacement-mmproj.gguf"
+        write_gguf(replacement, **{"general.architecture": "clip"})
+        restored = self.registry.add(str(self.model), str(replacement))
+        self.assertEqual(restored["id"], text_model["id"])
+        self.assertEqual(self.registry.snapshot()[0]["projectorPath"], str(replacement.resolve()))
+        self.assertTrue(self.registry.snapshot()[0]["installed"])
+
+    def test_import_and_existing_registry_reject_truncated_weights(self) -> None:
+        original = self.model.read_bytes()
+        self.model.write_bytes(original[:-1])
+        with self.assertRaisesRegex(ValueError, "GGUF model file is incomplete or invalid"):
+            self.registry.add(str(self.model))
+        self.assertEqual(self.registry.snapshot(), [])
+
+        self.model.write_bytes(original)
+        registered = self.registry.add(str(self.model))
+        self.assertTrue(self.registry.snapshot()[0]["installed"])
+        self.model.write_bytes(original[:-1])
+        unavailable = self.registry.snapshot()[0]
+        self.assertFalse(unavailable["installed"])
+        self.assertIn("GGUF model file is incomplete or invalid", unavailable["error"])
+        with patch("gguf_metadata._parse_header", wraps=gguf_metadata._parse_header) as parse:
+            self.assertEqual(self.registry.snapshot()[0], unavailable)
+            parse.assert_not_called()
+        self.model.write_bytes(original)
+        recovered = self.registry.snapshot()[0]
+        self.assertTrue(recovered["installed"])
+        self.assertEqual(recovered["id"], registered["id"])
+
+    def test_failed_projector_replacement_preserves_the_installed_model(self) -> None:
+        original = self.registry.add(str(self.model), str(self.projector))
+        damaged = self.root / "damaged-mmproj.gguf"
+        damaged.write_bytes(self.projector.read_bytes()[:-1])
+        with self.assertRaisesRegex(ValueError, "vision projector GGUF is incomplete or invalid"):
+            self.registry.add(str(self.model), str(damaged))
+        self.assertEqual(self.registry.snapshot()[0]["projectorPath"], original["projectorPath"])
+        self.assertTrue(self.registry.snapshot()[0]["installed"])
+
+        self.projector.write_bytes(damaged.read_bytes())
+        unavailable = self.registry.snapshot()[0]
+        self.assertFalse(unavailable["installed"])
+        self.assertIn("vision projector GGUF is incomplete or invalid", unavailable["error"])
 
     def test_same_named_variants_keep_distinct_ids_and_report_quantization(self) -> None:
         renamed = self.root / "gemma-custom.gguf"

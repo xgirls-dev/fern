@@ -118,9 +118,28 @@ def read_metadata(path: Path, *, require_architecture: bool = True) -> dict[str,
     return metadata
 
 
-@lru_cache(maxsize=64)
 def _read_header(
     path: Path, size: int, modified: int, changed: int, require_architecture: bool, tensor_sizes: bool = False,
+) -> tuple[dict[str, HeaderValue], tuple[tuple[str, int], ...]]:
+    header = _cached_header(path, size, modified, changed, require_architecture, tensor_sizes)
+    if isinstance(header, str):
+        raise ValueError(header)
+    return header
+
+
+@lru_cache(maxsize=64)
+def _cached_header(
+    path: Path, size: int, modified: int, changed: int, require_architecture: bool, tensor_sizes: bool,
+) -> tuple[dict[str, HeaderValue], tuple[tuple[str, int], ...]] | str:
+    # Status polls reuse structural failures until a file changes. I/O errors can be retried.
+    try:
+        return _parse_header(path, size, require_architecture, tensor_sizes)
+    except (ValueError, struct.error) as error:
+        return str(error)
+
+
+def _parse_header(
+    path: Path, size: int, require_architecture: bool, tensor_sizes: bool,
 ) -> tuple[dict[str, HeaderValue], tuple[tuple[str, int], ...]]:
     if not path.is_file() or path.suffix.lower() != ".gguf" or size < 24:
         raise ValueError("Choose a valid .gguf file.")
@@ -262,14 +281,16 @@ def _read_tensor_header(path: Path) -> tuple[dict[str, HeaderValue], tuple[tuple
     return _read_header(path, info.st_size, info.st_mtime_ns, info.st_ctime_ns, False, True)
 
 
-def validate_model_files(path: Path) -> None:
-    """Check the tensor directory and payload extents of each GGUF shard."""
+def validate_model_files(path: Path) -> tuple[dict[str, HeaderValue], tuple[Path, ...]]:
+    """Validate tensor extents and return the first shard's metadata and all shard paths."""
     try:
         metadata, _ = _read_tensor_header(path)
         if not metadata.get("general.architecture"):
             raise ValueError("The GGUF file does not declare a model architecture.")
-        for shard in model_files(path, metadata)[1:]:
+        files = model_files(path, metadata)
+        for shard in files[1:]:
             _read_tensor_header(shard)
+        return metadata, files
     except OSError as error:
         raise ValueError("The GGUF model files could not be read. Check their location and try again.") from error
     except (ValueError, struct.error) as error:

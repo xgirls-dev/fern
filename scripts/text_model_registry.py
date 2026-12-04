@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree
-from gguf_metadata import is_projector, model_files, quantization_label, read_metadata
+from gguf_metadata import is_projector, model_files, quantization_label, read_metadata, validate_model_files
 
 
 REQUIRED_FILES = (
@@ -25,7 +25,12 @@ REQUIRED_FILES = (
 
 
 def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any]:
-    metadata = read_metadata(file)
+    try:
+        metadata, files = validate_model_files(file)
+    except ValueError:
+        # Keep specific metadata and missing-shard errors from the lightweight inspection.
+        model_files(file, read_metadata(file))
+        raise
     if is_projector(metadata):
         raise ValueError("Select the language model GGUF along with the optional vision projector.")
     template = metadata.get("tokenizer.chat_template", "")
@@ -33,15 +38,21 @@ def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any
         raise ValueError("Choose an instruction-tuned GGUF with a built-in chat template.")
     projector = None
     if projector_path:
-        projector = Path(projector_path).expanduser().resolve(strict=True)
-        if not is_projector(read_metadata(projector)):
+        try:
+            projector = Path(projector_path).expanduser().resolve(strict=True)
+        except OSError as error:
+            raise ValueError("The vision projector is missing or cannot be read. Add the model again with its matching projector.") from error
+        try:
+            projector_metadata, _ = validate_model_files(projector)
+        except ValueError as error:
+            raise ValueError("The vision projector GGUF is incomplete or invalid. Add the model again with its matching projector.") from error
+        if not is_projector(projector_metadata):
             raise ValueError("The second GGUF file must be a vision projector for this model.")
     architecture = metadata["general.architecture"]
     context = metadata.get(f"{architecture}.context_length")
     block_count = metadata.get(f"{architecture}.block_count")
     file_type = metadata.get("general.file_type")
     quantization = quantization_label(file_type if isinstance(file_type, int) else None, file.name)
-    files = model_files(file, metadata)
     name = re.sub(r"[\r\n\t]+", " ", metadata.get("general.name", file.stem)).strip()[:100]
     return {
         "id": hashlib.sha256(os.path.normcase(str(file)).encode("utf-8")).hexdigest()[:16],
