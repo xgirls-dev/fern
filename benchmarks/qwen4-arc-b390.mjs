@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, link, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+import { _electron as electron } from "@playwright/test";
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const artifact = path.resolve(process.env.FERN_BENCH_OUTPUT ?? "artifacts/qwen4-arc-b390.json");
+const setup = process.env.FERN_BENCH_INSTALLER;
+const exe = process.env.FERN_E2E_EXECUTABLE;
+const assets = process.env.FERN_QWEN4_ASSETS;
+assert(process.platform === "win32" && exe && assets,
+  "Set FERN_E2E_EXECUTABLE and FERN_QWEN4_ASSETS on the Windows Arc machine.");
+const stage = await mkdtemp(path.join(os.tmpdir(), "fern-qwen4-bench-"));
+const data = path.join(stage, "data");
+const modelId = "qwen4-35b-a3b-gguf";
+const downloads = path.join(data, "models", "text", modelId + ".download");
+await mkdir(downloads, { recursive: true });
+await mkdir(path.dirname(artifact), { recursive: true });
+for (const file of ["Qwen4-35B-A3B-Q4_K_M.gguf", "mmproj-Qwen4-35B-A3B-BF16.gguf"]) {
+  // The normal managed installer rechecks both SHA-256 digests before it registers the files.
+  const source = path.join(assets, file);
+  const target = path.join(downloads, file);
+  try {
+    await link(source, target);
+  } catch (error) {
+    if (error.code !== "EXDEV") throw error;
+    await copyFile(source, target);
+  }
+}
+
+const env = {
+  ...process.env, FERN_ROOT: data, INTEL_IRIS_ROOT: data, FERN_E2E_HEADLESS: "1",
+  FERN_TEXT_MODEL_ROOT: path.join(data, "models", "text"),
+};
+delete env.ELECTRON_RUN_AS_NODE;
+const threadId = `text-thread-qwen4-benchmark-${randomUUID()}`;
+const report = { contextTokens: 4096, samples: [] };
+
+async function sha256(file) {
+  const digest = createHash("sha256");
+  for await (const bytes of createReadStream(file)) digest.update(bytes);
+  return digest.digest("hex");
+}
+
+async function until(task, deadline, label) {
+  while (Date.now() < deadline) {
+    const value = await task();
+    if (value) return value;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(label + " timed out");
+}
+
+let app;
+try {
+  app = await electron.launch({
+    executablePath: exe,
+    args: [`--user-data-dir=${path.join(stage, "profile")}`, "--fern-software-rendering", "--disable-gpu-compositing"],
+    env, cwd: root, timeout: 180_000,
+  });
+  assert(await app.evaluate(({ app }) => app.isPackaged), "Benchmark requires packaged Fern.");
+  report.version = await app.evaluate(({ app }) => app.getVersion());
+  report.appSha256 = await sha256(exe);
+  if (setup) report.installerSha256 = await sha256(setup);
+  const page = await until(async () => {
+    for (const window of app.windows()) {
+      if (await window.evaluate(() => typeof window.studio?.getApiBaseUrl === "function").catch(() => false)) return window;
+    }
+  }, Date.now() + 180_000, "Packaged app startup");
+  const base = await page.evaluate(() => window.studio.getApiBaseUrl());
+  const api = (route, body) => page.evaluate(async ({ base, route, body }) => {
+    const reply = await fetch(base + "/api/" + route, body ? {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    } : {});
+    const result = await reply.json();
+    if (!reply.ok) throw new Error(`HTTP ${reply.status}: ${JSON.stringify(result)}`);
+    return result;
+  }, { base, route, body });
+  const hardware = await api("hardware?refresh=1&openvino=0");
+  report.system = { gpu: hardware.primaryGpu?.name, ramBytes: hardware.memory?.totalBytes };
+  const before = await api("text/status");
+  const entry = before.recommendedModels.find(model => model.id === modelId);
+  assert(entry && !entry.installed && entry.bytes === 36_910_737_504);
+  await api("text/models/install", { modelId });
+  const installation = await until(async () => {
+    const snapshot = await api("text/status");
+    if (snapshot.modelInstall.status === "failed") throw new Error(snapshot.modelInstall.error);
+    return snapshot.modelInstall.status === "complete" && snapshot;
+  }, Date.now() + 240_000, "Managed model checksum and registration");
+  const curated = installation.recommendedModels.find(model => model.id === modelId);
+  const installed = installation.models.find(model => model.id === curated.registeredModelId);
+  assert(curated.installed && installed.ownership === "managed" && installed.supportsVision);
+  report.downloadBytes = entry.bytes;
+
+  async function run(name, content, verify, image) {
+    const begin = performance.now();
+    const requestId = randomUUID();
+    await api("text/generate", {
+      modelId: installed.id, device: "GPU", threadId, requestId, contextSize: report.contextTokens,
+      jobOnly: true, temperature: 0, seed: 42, maxNewTokens: 100,
+      messages: [{ role: "user", content, ...(image && { image }) }],
+    });
+    const job = await until(async () => {
+      const response = await api("text/job");
+      const status = response.status ? response : response.job;
+      return status && ["complete", "failed", "cancelled"].includes(status.status) && status;
+    }, Date.now() + 180_000, name);
+    assert.equal(job.status, "complete", JSON.stringify(job));
+    assert(verify(job.result.text), job.result.text);
+    const resident = job.residentModel;
+    assert.equal(resident.backend, "vulkan");
+    assert.equal(resident.device, "GPU");
+    assert.deepEqual(resident.modelPlacement, { gpuLayers: 41, totalLayers: 41 });
+    const timing = job.result.runtimeTiming;
+    const sample = {
+      name, seconds: (performance.now() - begin) / 1000,
+      answer: job.result.text, inputTokens: job.result.inputTokens, outputTokens: job.result.outputTokens,
+      tokensPerSecond: job.result.tokensPerSecond, timing, layers: resident.modelPlacement,
+      ...(resident.projectorDevice && { projectorDevice: resident.projectorDevice }),
+    };
+    report.samples.push(sample);
+    await writeFile(artifact, JSON.stringify(report, null, 2) + "\n");
+    console.log(JSON.stringify(sample));
+    return sample;
+  }
+
+  const cold = await run("cold text", "Name only the capital of France.", answer => /\bparis\b/i.test(answer));
+  assert(cold.timing.modelReadyMs > 0);
+  for (const [start, end] of [[1, 20], [21, 40], [41, 60]]) {
+    const warm = await run(`warm stream ${start}–${end}`, `Give the integers from ${start} to ${end} inclusive, separated by commas. Output only the numbers.`,
+      answer => answer.match(/\d+/g)?.map(Number).join(",") === Array.from({ length: 20 }, (_, index) => index + start).join(","));
+    assert.equal(warm.timing.modelReadyMs, undefined, "Warm sample reloaded the model");
+  }
+  for (const color of ["green", "blue"]) {
+    const pixels = await page.evaluate((color) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 384;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 384, 384);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(192, 192, 120, 0, 2 * Math.PI);
+      ctx.fill();
+      return canvas.toDataURL("image/png");
+    }, color);
+    const { image } = await api("text/images", { image: pixels });
+    await run(`vision ${color}`, "What color is the circle? Give only one color.", answer => new RegExp(`\\b${color}\\b`, "i").test(answer), image);
+  }
+  report.complete = true;
+  await writeFile(artifact, JSON.stringify(report, null, 2) + "\n");
+} finally {
+  await app?.close();
+}

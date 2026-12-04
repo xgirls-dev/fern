@@ -6,8 +6,11 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.54] - 2026-12-04
+
 ### Added
 
+- Install Qwen4-35B-A3B from Models on Windows or import an existing Qwen4 GGUF. Fern uses a compatible llama.cpp runtime for Vulkan inference. The Q4_K_M download includes the vision projector. [Arc B390 benchmarks](https://github.com/xgirls-dev/fern/blob/main/benchmarks/qwen4-arc-b390.md)
 - Open the chat model loader from the title bar to search installed models, configure a load, and manage GPU offload. GGUF models support a layer slider, exact layer counts, automatic fitting, full offload, and CPU-only loading.
 - Preview estimated GPU and system RAM use in the chat model loader before loading a GGUF. The preview updates with context length, GPU layers, and KV cache precision.
 - Keep a GGUF model’s KV cache in system RAM to free GPU memory for model weights. The load preview shows the effect before you reload.
@@ -15,6 +18,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Improved
 
+- Estimate Qwen4 context memory using its attention, indexer, and recurrent state. Long contexts and partial GPU offload show a more accurate memory estimate before loading.
 - Edit a model’s saved load defaults from Models. Saving there leaves the current chat’s settings and loaded model alone.
 - Automatically fit GGUF layers to the GPU by default. If GPU allocation fails in Auto compute mode, Fern can load on CPU and keep that model warm for the next reply.
 - Edit context length and advanced load settings in the same place for chat and Model Deck. Opening Split Chat from the deck keeps each slot's load settings.

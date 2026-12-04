@@ -50,6 +50,11 @@ def catalog() -> dict:
     return data
 
 
+def available_on_platform(spec: dict) -> bool:
+    platforms = spec.get("platforms")
+    return platforms is None or sys.platform in platforms
+
+
 def model_spec(model_id: str) -> dict:
     spec = catalog().get(model_id)
     if not isinstance(spec, dict):
