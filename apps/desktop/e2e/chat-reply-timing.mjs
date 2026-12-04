@@ -350,9 +350,9 @@ export async function measureUnloadAndReload(page, readStatus, modelId, { prompt
   const unloadRequestMs = receipt.request().timing().responseEnd;
   assert(Number.isFinite(unloadRequestMs) && unloadRequestMs >= 0);
   await expect(unload).toHaveCount(0);
-  await expect(composer).toHaveValue(prompt);
   assert.equal((await readStatus()).residentModel, null);
   await button(usePicker ? "Close chat model loader" : "Close chat settings").click();
+  await expect(composer).toHaveValue(prompt);
 
   const timing = await observeChatReply(send);
   const request = page.waitForRequest((entry) => entry.method() === "POST" &&

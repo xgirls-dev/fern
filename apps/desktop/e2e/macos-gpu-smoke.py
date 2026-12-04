@@ -146,11 +146,18 @@ def run_checks(fern, root, proof, results):
         turn = {"role": "user", "content": f"Use the generate_image tool to create this image: {PROMPT}."}
         job = fern.text(text_model["modelId"], [turn], imageModel=IMAGE_MODEL)
         image = job["image"]
-        result = job["result"]
-        assert result["visionChecked"] and image["name"] in result["context"]["imageNames"], result
         png = root / "outputs" / image["name"]
         verify_png(png)
         shutil.copyfile(png, proof / "chat-image.png")
+        receipt = fern.request("/api/text/inspect-image", {
+            "modelId": text_model["modelId"], "threadId": job["threadId"], "image": image["name"],
+            "device": "GPU", "contextSize": 4096,
+        })["job"]["job"]
+        inspection = wait_for("Inspect generated image", lambda: fern.request("/api/text/job"), "complete", 420)
+        assert inspection["id"] == receipt["id"], inspection
+        result = inspection["result"]
+        assert (result["backend"], result["device"]) == ("Metal", "GPU"), result
+        assert result["visionChecked"] and image["name"] in result["context"]["imageNames"], result
         follow_up = fern.text(text_model["modelId"], [
             turn, {"role": "assistant", "content": result["text"], "generatedImage": image["name"]},
             {"role": "user", "content": "Which animal is shown and what is under its feet?"},

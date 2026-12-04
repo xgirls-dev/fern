@@ -36,6 +36,7 @@ from text_model_download import PREPARING_MODEL_FILES, check_download_pause
 class TextThreadsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.folder = self.root / "external-model"
         self.folder.mkdir()
@@ -45,9 +46,6 @@ class TextThreadsTests(unittest.TestCase):
         (self.folder / "tokenizer_config.json").write_text(json.dumps({"chat_template": "{{messages}}"}))
         self.registry = TextModelRegistry(self.root / "data" / "models.json")
         self.model = self.registry.add(str(self.folder))
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def test_registration_is_idempotent_and_never_removes_external_files(self):
         self.assertEqual(self.model["id"], self.registry.add(str(self.folder))["id"])
