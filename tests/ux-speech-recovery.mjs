@@ -51,6 +51,7 @@ try {
 
   await page.reload();
   releaseReceipt();
+  await expect(script).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText("Recovered your audio take", { exact: true })).toBeVisible();
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const card = page.locator(".audio-take");
@@ -73,6 +74,7 @@ try {
   state.ttsStatus.outputs = [`qwen3-tts-${savedId}.wav`];
   await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [receiptKey, receipt]);
   await page.reload();
+  await expect(script).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
   await expect(page.locator(".audio-take")).toHaveCount(1);
   await expect(page.getByText("Recovered your audio take", { exact: true })).toHaveCount(0);
@@ -90,6 +92,7 @@ try {
 
   state.ttsStatus.outputs = [];
   await page.reload();
+  await expect(script).toBeVisible({ timeout: 30_000 });
   await expect(card).toHaveCount(1);
   await expect(card.getByText("WAV file unavailable")).toBeVisible();
   await expect(card.getByRole("button", { name: "Save audio as…" })).toBeDisabled();
@@ -113,6 +116,7 @@ try {
 
   state.ttsStatus.outputs = [];
   await page.reload();
+  await expect(script).toBeVisible({ timeout: 30_000 });
   await expect(card.getByText("WAV file unavailable")).toBeVisible();
   await page.evaluate(() => {
     window.trashedWavs = [];
@@ -135,6 +139,17 @@ try {
     .getByRole("button", { name: "Remove take" }).click();
   await expect(card).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => window.trashedWavs), []);
+
+  await page.route("**/api/tts/generate", (route) => route.fulfill({ status: 503, json: {
+    error: "Fern could not save this speech request. Check local storage and try again.",
+    errorCode: "speech-request-storage",
+  } }), { times: 1 });
+  await generate.click();
+  await expect(page.getByRole("region", { name: "Speech generation settings" }).getByRole("alert"))
+    .toContainText("Check local storage and try again.");
+  await expect(generate).toBeEnabled();
+  await expect(script).toHaveValue(nextDraft);
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
 
   assert.deepEqual(errors, []);
   console.log("Speech preserved the recovered take against a stale listing, retained its script while unavailable, and reopened the WAV without regenerating.");

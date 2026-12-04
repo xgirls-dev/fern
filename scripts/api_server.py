@@ -86,7 +86,8 @@ import flux2_klein_text_encoder
 import lora_download
 from generation_worker import GenerationWorker, GenerationCancelled, tame_pony_inference_loop, custom_image_inference_loop
 from tts_generation_worker import TtsGenerationWorker
-from tts_outputs import read_take as read_tts_take, take_name as tts_take_name, valid_job_id as valid_tts_job_id
+from tts_outputs import read_take as read_tts_take, record_admission as record_tts_admission
+from tts_outputs import take_name as tts_take_name, valid_job_id as valid_tts_job_id
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
@@ -4195,6 +4196,19 @@ class Handler(BaseHTTPRequestHandler):
                     if generation is not None and (OUTPUTS / tts_take_name(job_id)).exists():
                         self.send_json(409, {"error": "This speech request already has a saved take."})
                         return
+                    if generation is not None:
+                        try:
+                            admitted = record_tts_admission(DATA_DIR, job_id)
+                        except OSError:
+                            logging.getLogger(__name__).warning("Could not record speech request.", exc_info=True)
+                            self.send_json(503, {
+                                "error": "Fern could not save this speech request. Check local storage and try again.",
+                                "errorCode": "speech-request-storage",
+                            })
+                            return
+                        if not admitted:
+                            self.send_json(409, {"error": "This speech request already started. Generate a new take to try again."})
+                            return
                     cancel_event = threading.Event()
                     TTS_CANCEL_EVENT = cancel_event
                     TTS_JOB.update(

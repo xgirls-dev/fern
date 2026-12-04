@@ -18,6 +18,17 @@ def take_name(job_id: str) -> str:
     return f"qwen3-tts-{job_id}.wav"
 
 
+def record_admission(data_dir: Path, job_id: str) -> bool:
+    directory = data_dir / "speech-requests"
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        # Reserve the ID before starting inference so a restart cannot replay it.
+        with (directory / job_id).open("xb"):
+            return True
+    except FileExistsError:
+        return False
+
+
 def read_take(path: Path, *, published_name: str | None = None) -> dict[str, str | int | float] | None:
     try:
         if path.is_symlink():

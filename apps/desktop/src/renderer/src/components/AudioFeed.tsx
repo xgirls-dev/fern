@@ -11,7 +11,7 @@ import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/Ma
 import { StarIcon as Star } from "@phosphor-icons/react/dist/csr/Star";
 import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { resolveAssetUrl } from "../lib/api";
 import type { AudioOutput, AudioThread } from "../lib/ttsThreads";
 import { Button, IconButton, Input, SegmentedControl, Select } from "./ui/controls";
@@ -286,6 +286,7 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
   const renameButton = useRef<HTMLButtonElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const cardRef = useRef<HTMLElement>(null);
+  const recheckTrigger = useRef<HTMLButtonElement | null>(null);
   const title = output.title?.trim() || `Take ${number}`;
   const createdAt = new Date(output.createdAt);
   const validDate = !Number.isNaN(createdAt.getTime());
@@ -294,6 +295,15 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
     setEditing(false);
     requestAnimationFrame(() => renameButton.current?.focus({ preventScroll: true }));
   };
+  useLayoutEffect(() => {
+    if (rechecking || !recheckTrigger.current) return;
+    const previous = recheckTrigger.current;
+    recheckTrigger.current = null;
+    // The check can replace its own button. Restore focus after the new player
+    // mounts, as long as the user has not moved to another control.
+    if (document.activeElement !== document.body && document.activeElement !== previous) return;
+    (unavailable ? previous : takeFocusTarget(cardRef.current))?.focus({ preventScroll: true });
+  }, [rechecking, unavailable]);
   const saveTitle = () => { onUpdate({ title: draftTitle.trim().slice(0, 80) || undefined }); finishRenaming(); };
   const togglePlayback = async () => {
     const player = audioRef.current;
@@ -333,16 +343,10 @@ function AudioTakeCard({ output, number, featured, modelLabel, onUseText, onReus
     <div className="audio-take-player">
       {unavailable ? <div className="audio-take-error audio-take-unavailable" role="status">
         <span>WAV file unavailable</span>
-        <Button className="audio-take-recheck" variant="secondary" loading={rechecking} onClick={() => {
+        <Button variant="secondary" loading={rechecking} onClick={(event) => {
+          recheckTrigger.current = event.currentTarget;
           setRechecking(true);
-          void onRecheck().finally(() => {
-            setRechecking(false);
-            requestAnimationFrame(() => {
-              if (document.activeElement !== document.body) return;
-              const retry = cardRef.current?.querySelector<HTMLButtonElement>(".audio-take-recheck");
-              (retry ?? takeFocusTarget(cardRef.current))?.focus({ preventScroll: true });
-            });
-          });
+          void onRecheck().finally(() => setRechecking(false));
         }}>Check again</Button>
       </div> : <>
       <AudioWaveform

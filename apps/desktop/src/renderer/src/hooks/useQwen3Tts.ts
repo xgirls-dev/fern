@@ -39,7 +39,7 @@ function loadPendingJob(): PendingAudioJob | null {
 }
 
 class TtsRequestError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
 }
 
 async function request<T>(path: string, body?: object): Promise<T> {
@@ -49,7 +49,7 @@ async function request<T>(path: string, body?: object): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({ error: "The TTS service returned an unreadable response." }));
-  if (!response.ok) throw new TtsRequestError(data.error || "Qwen3-TTS request failed.", response.status);
+  if (!response.ok) throw new TtsRequestError(data.error || "Qwen3-TTS request failed.", response.status, data.errorCode);
   return data as T;
 }
 
@@ -442,7 +442,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       setStatus(started.job);
       await waitForJob(pending.id, "generate");
     } catch (caught) {
-      if (!pending || admitted || (caught instanceof TtsRequestError && caught.status === 400)) {
+      if (!pending || admitted || (caught instanceof TtsRequestError && (caught.status === 400 || caught.code === "speech-request-storage"))) {
         if (pending && !admitted) clearPendingJob(pending);
         setError(caught instanceof Error ? caught.message : String(caught));
       }

@@ -176,8 +176,24 @@ class GenerationLifecycleTests(unittest.TestCase):
                         self.assertEqual(error.code, 400)
                         self.assertEqual(json.load(error)["error"], platform_reason)
                     unready_generate.assert_not_called()
-                with patch.object(api_server, "OUTPUTS", outputs), patch.object(api_server, "tts_model_ready", return_value=True), patch.object(api_server.TTS_GENERATION_WORKER, "generate", side_effect=generate), patch.object(api_server.TTS_GENERATION_WORKER, "interrupt", side_effect=interrupted.set), patch.object(api_server.TTS_GENERATION_WORKER, "close"):
+                with (
+                    patch.object(api_server, "OUTPUTS", outputs),
+                    patch.object(api_server, "DATA_DIR", outputs / "data"),
+                    patch.object(api_server, "tts_model_ready", return_value=True),
+                    patch.object(api_server.TTS_GENERATION_WORKER, "generate", side_effect=generate) as unfinished,
+                    patch.object(api_server.TTS_GENERATION_WORKER, "interrupt", side_effect=interrupted.set),
+                    patch.object(api_server.TTS_GENERATION_WORKER, "close"),
+                ):
                     first = str(uuid.uuid4())
+                    with patch.object(api_server, "record_tts_admission", side_effect=OSError(errno.ENOSPC, "Disk full")):
+                        with self.assertRaises(urllib.error.HTTPError) as no_space:
+                            post("/api/tts/generate", requestId=first)
+                        with no_space.exception as response:
+                            self.assertEqual(response.code, 503)
+                            unavailable = json.load(response)
+                            self.assertEqual(unavailable["errorCode"], "speech-request-storage")
+                            self.assertIn("Check local storage", unavailable["error"])
+                    unfinished.assert_not_called()
                     self.assertEqual(post("/api/tts/generate", requestId=first)["job"]["id"], first)
                     self.assertTrue(started.wait(5))
                     with self.assertRaises(urllib.error.HTTPError) as duplicate:
@@ -229,6 +245,13 @@ class GenerationLifecycleTests(unittest.TestCase):
                     self.assertIsNone(json.load(urllib.request.urlopen(base + f"/api/tts/result?jobId={second}"))["output"])
                     target.unlink()
                     self.assertIsNone(json.load(urllib.request.urlopen(base + f"/api/tts/result?jobId={second}"))["output"])
+                    for request_id in (first, second):
+                        with self.assertRaises(urllib.error.HTTPError) as replay:
+                            post("/api/tts/generate", requestId=request_id)
+                        with replay.exception as response:
+                            self.assertEqual(response.code, 409)
+                            self.assertIn("already started", json.load(response)["error"])
+                    unfinished.assert_called_once()
             finally:
                 server.shutdown()
                 server.server_close()
