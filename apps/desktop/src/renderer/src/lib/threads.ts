@@ -4,6 +4,8 @@ import { fixedImagePreset, isKleinLoraModel } from "./imageModels";
 import type { ReferenceAttachment } from "./reference";
 
 const THREADS_KEY = "fern-threads:v1";
+const PENDING_IMAGE_KEY = "fern-image-pending:v1";
+export const IMAGE_REQUEST_TIMEOUT_MS = 30_000;
 const REFERENCES_DB = "fern-thread-references";
 
 // Retired model IDs can remain in old threads and gallery metadata.
@@ -66,6 +68,27 @@ export interface ImageThread {
 export interface ThreadWorkspace {
   activeId: string;
   threads: ImageThread[];
+}
+
+export interface PendingImageRequest {
+  id: string;
+  threadId: string;
+  admitBefore: number;
+}
+
+export function loadPendingImageRequest(): PendingImageRequest | null {
+  try {
+    const request = JSON.parse(localStorage.getItem(PENDING_IMAGE_KEY) ?? "null");
+    if (request && typeof request.id === "string" && /^\d{13}-[a-f0-9]{8}$/.test(request.id) &&
+        typeof request.threadId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(request.threadId) &&
+        Number.isSafeInteger(request.admitBefore)) return request;
+  } catch { /* Keep the saved thread available if the request record is unreadable. */ }
+  return null;
+}
+
+export function savePendingImageRequest(request: PendingImageRequest | null): void {
+  if (request) localStorage.setItem(PENDING_IMAGE_KEY, JSON.stringify(request));
+  else localStorage.removeItem(PENDING_IMAGE_KEY);
 }
 
 export function createImageThread(settings: StudioSettings): ImageThread {

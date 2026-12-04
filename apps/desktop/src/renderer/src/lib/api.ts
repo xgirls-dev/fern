@@ -1,10 +1,12 @@
 import type {
   FluxStatusResponse,
   GenerationPayload,
+  ImageRequestJob,
   StorageMutationResponse,
   StorageStatus,
   DeviceId,
 } from "./types";
+import { IMAGE_REQUEST_TIMEOUT_MS, type PendingImageRequest } from "./threads";
 import { repairMojibake, repairMojibakeDeep } from "./text";
 import {
   assertDeveloperServerStatus,
@@ -66,25 +68,29 @@ export async function fetchStatus(
   device?: DeviceId,
   model = "9b",
   pollImages = true,
+  request?: PendingImageRequest | null,
 ): Promise<FluxStatusResponse> {
   const includeImages = pollImages && Date.now() - imagesFetchedAt > 3000;
-  const query = `?device=${encodeURIComponent(device ?? "AUTO")}&model=${encodeURIComponent(model)}&images=${includeImages ? "1" : "0"}`;
-  const response = await fetch(`${apiBaseUrl}/api/flux2/status${query}`, {
+  const query = new URLSearchParams({ device: device ?? "AUTO", model, images: includeImages ? "1" : "0" });
+  if (request) {
+    query.set("requestId", request.id);
+    query.set("threadId", request.threadId);
+  }
+  const base = apiBaseUrl;
+  const response = await fetch(`${base}/api/flux2/status?${query}`, {
     signal: AbortSignal.timeout(15_000),
   });
   const data = repairMojibakeDeep(await response.json());
   if (!response.ok) {
     throw new Error(data.error || "Failed to fetch status");
   }
+  if (apiBaseUrl !== base) throw new DOMException("The local service changed.", "AbortError");
   if (Array.isArray(data.images)) {
     cachedImages = data.images;
     imagesFetchedAt = Date.now();
   }
-  if (
-    data.job?.output &&
-    !cachedImages.some((image) => image.name === data.job.output.name)
-  ) {
-    cachedImages = [data.job.output, ...cachedImages];
+  for (const output of [data.job?.output, data.requestJob?.output]) {
+    if (output && !cachedImages.some((image) => image.name === output.name)) cachedImages = [output, ...cachedImages];
   }
   data.images = cachedImages;
   return data;
@@ -92,30 +98,31 @@ export async function fetchStatus(
 
 export async function startGeneration(
   payload: GenerationPayload,
-): Promise<void> {
+): Promise<ImageRequestJob | undefined> {
   const response = await fetch(`${apiBaseUrl}/api/flux2/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(IMAGE_REQUEST_TIMEOUT_MS),
   });
-
   if (!response.ok) {
-    const data = repairMojibakeDeep(
-      await response.json().catch(() => ({ error: "Request failed" })),
-    );
-    throw new Error(data.error || "Generation request failed");
+    const data = repairMojibakeDeep(await response.json().catch(() => ({})));
+    throw new ApiResponseError(data.error || "Generation request failed", response.status);
   }
+  return repairMojibakeDeep(await response.json()).job;
 }
 
-export async function stopGeneration(): Promise<void> {
+export async function stopGeneration(jobId: string): Promise<void> {
   const response = await fetch(`${apiBaseUrl}/api/flux2/stop`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId }),
   });
   const data = repairMojibakeDeep(await response.json().catch(() => ({})));
   if (!response.ok) {
     // The job can finish between the button click and this request. Treat
     // that race as success; the next status refresh will show the result.
-    if (response.status === 409 && data?.job?.status !== "running") return;
+    if (response.status === 409 && (data?.job?.status !== "running" || data.job.id !== jobId)) return;
     throw new Error(data?.error || "Could not stop generation");
   }
 }

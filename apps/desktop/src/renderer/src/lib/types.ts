@@ -8,6 +8,8 @@ export interface ImageRecord {
   referenceUrl?: string;
   referenceUrls?: string[];
   threadId?: string;
+  imageJobId?: string;
+  batchIndex?: number;
   name: string;
   url: string;
   thumbnailUrl?: string;
@@ -88,9 +90,15 @@ export interface RuntimeStatus {
   error: string | null;
 }
 
+export type ImageRequestJob = Omit<FluxJob, "status"> & {
+  status: FluxJob["status"] | "interrupted";
+  savedCount?: number;
+};
+
 export interface FluxStatusResponse {
   installedModels?: { id: string; label: string; family?: string; familyLabel?: string; defaultSteps?: number; defaultGuidance?: number; defaultWidth?: number; defaultHeight?: number; installed?: boolean }[];
   job: FluxJob;
+  requestJob?: ImageRequestJob | null;
   images: ImageRecord[];
   model: ModelStatus;
   runtime: RuntimeStatus;
@@ -104,6 +112,8 @@ export interface FluxStatusResponse {
 }
 
 export interface GenerationPayload {
+  requestId?: string;
+  admitBefore?: number;
   loras?: { path: string; strength: number; enabled: boolean }[];
   model?: string;
   thread_id?: string;

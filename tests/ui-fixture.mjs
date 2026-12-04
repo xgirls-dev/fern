@@ -166,6 +166,7 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     );
   const state = {
     job: { id: null, threadId: null, status: "idle", logs: [], output: null },
+    imageRequests: new Map(),
     runtime: { status: "ready", message: "Ready", logs: [] },
     images: Array.from({ length: imageCount }, (_, i) => ({
       name: `audit-${i + 1}.png`,
@@ -231,13 +232,15 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     return r.fulfill({ json: { ok: true } });
   });
   await page.route("**/api/flux2/status*", (r) => {
-    const include =
-      new URL(r.request().url()).searchParams.get("images") !== "0";
+    const parameters = new URL(r.request().url()).searchParams;
+    const include = parameters.get("images") !== "0";
+    const requestId = parameters.get("requestId");
     state.statusCalls++;
     if (include) state.imageListings++;
     return r.fulfill({
       json: {
         job: state.job,
+        ...(requestId && requestId !== state.job.id && { requestJob: state.imageRequests.get(requestId) ?? null }),
         images: include ? state.images : null,
         runtime: state.runtime,
         installedModels: state.installedModels,

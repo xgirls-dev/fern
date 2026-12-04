@@ -1964,6 +1964,9 @@ FLUX_JOB: dict[str, Any] = {
     "error": None,
 }
 FLUX_CANCEL_EVENT: threading.Event | None = None
+IMAGE_REQUEST_ID = re.compile(r"[0-9]{13}-[a-f0-9]{8}")
+IMAGE_THREAD_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+IMAGE_ADMISSION_MS = 30_000
 
 RUNTIME_LOCK = threading.Lock()
 RUNTIME_STATUS: dict[str, Any] = {
@@ -2196,6 +2199,64 @@ def flux_job_snapshot() -> dict[str, Any]:
         }
 
 
+def _image_request_path(identifier: str) -> Path:
+    return DATA_DIR / "image-requests" / f"{identifier}.json"
+
+
+def _write_image_request(record: dict[str, Any]) -> None:
+    path = _image_request_path(record["id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _image_request_job(identifier: str, thread_id: str) -> dict[str, Any] | None:
+    current = flux_job_snapshot()
+    if current["id"] == identifier:
+        if current["threadId"] != thread_id:
+            raise ValueError("This image request belongs to a different thread.")
+        return current
+    try:
+        saved = json.loads(_image_request_path(identifier).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if saved.get("threadId") != thread_id:
+        raise ValueError("This image request belongs to a different thread.")
+    images = [image for image in latest_images() if image.get("imageJobId") == identifier and image.get("threadId") == thread_id]
+    output = max(images, key=lambda image: image.get("batchIndex", 0), default=None)
+    status, error = saved["status"], saved["error"]
+    if len(images) == saved["batchSize"]:
+        status, error = "complete", None
+    elif status == "running":
+        status = "interrupted"
+    return {**saved, "status": status, "error": error, "savedCount": len(images), "output": output, "logs": []}
+
+
+def finish_flux_job(receipt, *, status, output, error=None) -> None:
+    finished_at = time.time()
+    if receipt is not None:
+        try:
+            _write_image_request({**receipt, "status": status, "error": error, "finishedAt": finished_at})
+        except OSError:
+            logging.getLogger(__name__).warning("Could not save the final image request status.", exc_info=True)
+    mark_flux_job(status=status, finishedAt=finished_at, output=output, error=error)
+
+
+def image_admission_conflict() -> str | None:
+    if VIDEO_JOBS.running():
+        return "Finish or stop the current video generation first."
+    if flux_job_snapshot()["status"] == "running":
+        return "A generation job is already running."
+    if (text_job_running() or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading()
+            or text_model_install_running() or tts_job_running() or qwen_turbo_setup_running()):
+        return "Stop the active text/audio/video response or model setup before starting image generation."
+    return None
+
+
 def decode_flux_reference_image(value: Any) -> Image.Image | None:
     if not value:
         return None
@@ -2332,11 +2393,7 @@ def validate_flux_payload(payload: dict[str, Any]) -> dict[str, Any]:
     seed = int(payload.get("seed", 42))
     batch_size = int(payload.get("batch_size", 1))
     thread_id = payload.get("thread_id")
-    if thread_id is not None and (
-        not isinstance(thread_id, str)
-        or not 1 <= len(thread_id) <= 128
-        or not all(character.isascii() and (character.isalnum() or character in "-_") for character in thread_id)
-    ):
+    if thread_id is not None and (not isinstance(thread_id, str) or not IMAGE_THREAD_ID.fullmatch(thread_id)):
         raise ValueError("Thread ID must contain 1 to 128 letters, numbers, hyphens, or underscores.")
     reference_sources = payload.get("reference_images")
     if reference_sources is None:
@@ -2447,6 +2504,7 @@ def run_flux_generation(
     chat_job_id: str | None = None,
 ) -> dict[str, Any] | None:
     log_event = on_chat_progress or append_flux_log
+    receipt = payload.get("image_request")
     payload["use_uncensored_text_encoder"] = bool(
         payload.get("model") in ("4b", "4b-lora")
         and KLEIN_TEXT_ENCODER_MANAGER.snapshot(
@@ -2708,6 +2766,8 @@ def run_flux_generation(
                 metadata["referenceUrl"] = reference_urls[0]
                 metadata["referenceUrls"] = reference_urls
             metadata["generationTime"] = round(generation_time, 1)
+            if receipt is not None:
+                metadata.update(imageJobId=job_id, batchIndex=index)
             published = gallery_store.publish_image(output_path, stage, OUTPUTS, metadata)
             last_record = image_record(published)
             if on_chat_artifact is not None:
@@ -2715,12 +2775,6 @@ def run_flux_generation(
         if on_chat_progress is not None:
             return last_record
         append_flux_log(f"Batch complete | {payload['batch_size']} image(s).")
-        mark_flux_job(
-            status="complete",
-            finishedAt=time.time(),
-            output=last_record,
-            error=None,
-        )
         if payload["model"] == QWEN_TURBO_MODEL_ID:
             mark_runtime(status="ready", device=payload["device"], message="Qwen Turbo is ready for another image.", error=None)
         elif intel_model:
@@ -2729,7 +2783,7 @@ def run_flux_generation(
             mark_runtime(status="ready", device=payload["device"], message=f"{tame_pony.display_name(payload['model'])} is ready for another image.", error=None)
         elif custom_image.is_model(payload["model"]):
             mark_runtime(status="ready", device=payload["device"], message=f"{custom_image.model_spec(payload['model'])['label']} is ready for another image.", error=None)
-        cleanup_cache_when_model_idle()
+        finish_flux_job(receipt, status="complete", output=last_record)
     except FluxGenerationCancelled:
         if intel_model:
             INTEL_MEDIA.close()
@@ -2740,7 +2794,7 @@ def run_flux_generation(
         CUSTOM_IMAGE_GENERATION_WORKER.close()
         mark_runtime(status="idle", message="Generation stopped. Model will reload on the next generation.", error=None)
         append_flux_log("Generation stopped by user.")
-        mark_flux_job(status="cancelled", finishedAt=time.time(), output=None, error=None)
+        finish_flux_job(receipt, status="cancelled", output=None)
     except Exception as exc:
         if intel_model:
             INTEL_MEDIA.close()
@@ -2752,7 +2806,7 @@ def run_flux_generation(
             CUSTOM_IMAGE_GENERATION_WORKER.close()
             mark_runtime(status="idle", message="Generation stopped. Model will reload on the next generation.", error=None)
             append_flux_log("Generation stopped by user.")
-            mark_flux_job(status="cancelled", finishedAt=time.time(), output=None, error=None)
+            finish_flux_job(receipt, status="cancelled", output=None)
             return
         if payload.get("model") == QWEN_TURBO_MODEL_ID:
             QWEN_GENERATION_WORKER.close()
@@ -2762,7 +2816,12 @@ def run_flux_generation(
             CUSTOM_IMAGE_GENERATION_WORKER.close()
         mark_runtime(status="idle", message="Ready to retry generation.", error=None)
         append_flux_log(str(exc))
-        mark_flux_job(status="failed", finishedAt=time.time(), output=None, error=str(exc))
+        finish_flux_job(receipt, status="failed", output=None, error=str(exc))
+    else:
+        try:
+            cleanup_cache_when_model_idle()
+        except OSError:
+            logging.getLogger(__name__).warning("Could not clear unused image cache files.", exc_info=True)
     finally:
         # Only this job's validated staging directory is removed. Cancelled/partial
         # worker files never become anonymous images in the user's gallery.
@@ -3200,6 +3259,20 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/flux2/status":
             query = urllib.parse.parse_qs(parsed.query)
+            request_id = query.get("requestId", [None])[0]
+            thread_id = query.get("threadId", [""])[0]
+            request_status = {}
+            current_job = flux_job_snapshot()
+            if request_id is not None:
+                if not IMAGE_REQUEST_ID.fullmatch(request_id) or not IMAGE_THREAD_ID.fullmatch(thread_id):
+                    self.send_json(400, {"error": "Choose a valid image request and thread."})
+                    return
+                if (request_id, thread_id) != (current_job["id"], current_job["threadId"]):
+                    try:
+                        request_status["requestJob"] = _image_request_job(request_id, thread_id)
+                    except (OSError, ValueError) as error:
+                        self.send_json(400, {"error": str(error)})
+                        return
             requested_device = query.get("device", [flux2.DEFAULT_DEVICE])[0]
             qwen_model_ready = qwen_turbo_model_ready()
             qwen_runtime_ready, _ = qwen_turbo_runtime_status() if qwen_model_ready else (False, set())
@@ -3219,7 +3292,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(
                 200,
                 {
-                    "job": flux_job_snapshot(),
+                    "job": current_job,
+                    **request_status,
                     "images": latest_images() if query.get("images", ["1"])[0] != "0" else None,
                     "installedModels": installed_models,
                     "model": model_snapshot(requested_device, query.get("model", ["9b"])[0]),
@@ -3408,17 +3482,24 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_post()
 
     def _handle_flux_stop(self) -> None:
-        current = flux_job_snapshot()
-        if current["status"] != "running":
-            self.send_json(409, {"error": "No generation is currently running.", "job": current})
+        try:
+            requested_id = self.read_json_body().get("jobId")
+            if requested_id is not None and (not isinstance(requested_id, str) or not requested_id):
+                raise ValueError("Choose a valid image job to stop.")
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
             return
         with FLUX_JOB_LOCK:
-            cancel_event = FLUX_CANCEL_EVENT
+            running = FLUX_JOB["status"] == "running"
+            if requested_id is not None and requested_id != FLUX_JOB["id"]:
+                running = False
+            cancel_event = FLUX_CANCEL_EVENT if running else None
             job_model = FLUX_JOB.get("model")
+            if cancel_event is not None:
+                cancel_event.set()
         if cancel_event is None:
-            self.send_json(409, {"error": "The generation job cannot be stopped.", "job": current})
+            self.send_json(409, {"error": "The image job is no longer running.", "job": flux_job_snapshot()})
             return
-        cancel_event.set()
         if uses_intel_media(job_model):
             INTEL_MEDIA.interrupt()
         elif job_model == QWEN_TURBO_MODEL_ID:
@@ -3626,7 +3707,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if VIDEO_JOBS.running() and parsed.path in (
-            "/api/flux2/generate", "/api/text/generate", "/api/text/inspect-image",
+            "/api/text/generate", "/api/text/inspect-image",
             "/api/text/models/install", "/api/text/models/load", "/api/tts/setup", "/api/tts/generate",
             "/api/storage/cleanup-cache", "/api/storage/clear-local-data",
         ):
@@ -4433,20 +4514,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
 
-        current = flux_job_snapshot()
-        if current["status"] == "running":
-            self.send_json(409, {"error": "A generation job is already running."})
+        try:
+            raw = self.read_json_body()
+        except (OSError, ValueError) as error:
+            conflict = image_admission_conflict()
+            self.send_json(409 if conflict else 400, {"error": conflict or str(error)})
             return
-        if (
-            VIDEO_JOBS.running() or text_job_running() or ARENA_MANAGER.is_running()
-            or MODEL_DECK.is_loading() or text_model_install_running()
-            or tts_job_running() or qwen_turbo_setup_running()
-        ):
-            self.send_json(409, {"error": "Stop the active text/audio/video response or model setup before starting image generation."})
+
+        request_id = raw.get("requestId")
+        deadline = raw.get("admitBefore")
+        thread_id = raw.get("thread_id")
+        tracked = (isinstance(request_id, str) and IMAGE_REQUEST_ID.fullmatch(request_id)
+                   and isinstance(thread_id, str) and IMAGE_THREAD_ID.fullmatch(thread_id))
+        if tracked:
+            try:
+                if existing := _image_request_job(request_id, thread_id):
+                    self.send_json(202, {"job": existing})
+                    return
+            except (OSError, ValueError) as error:
+                self.send_json(400, {"error": str(error)})
+                return
+
+        if conflict := image_admission_conflict():
+            self.send_json(409, {"error": conflict})
             return
 
         try:
-            payload = validate_flux_payload(self.read_json_body())
+            if request_id is not None or deadline is not None:
+                if not tracked:
+                    raise ValueError("Choose a valid image request and thread.")
+                if type(deadline) is not int or deadline > int(request_id[:13]) + IMAGE_ADMISSION_MS or deadline <= time.time() * 1000:
+                    raise ValueError("The image request expired before it could start. Try again.")
+            payload = validate_flux_payload(raw)
             if uses_intel_media(payload["model"]) and payload["device"] in ("AUTO", "INTEL_GPU"):
                 INTEL_MEDIA.require_device(payload["model"])
         except Exception as exc:
@@ -4479,7 +4578,8 @@ class Handler(BaseHTTPRequestHandler):
             payload["model"] = status["selectedModel"]
             payload["modelRevision"] = status["modelRevision"]
 
-            job_id = str(int(time.time() * 1000))
+            started_at = time.time()
+            job_id = request_id or f"{int(started_at * 1000)}-{uuid.uuid4().hex[:8]}"
             cancel_event = threading.Event()
             with JOB_ADMISSION_LOCK:
                 if (
@@ -4493,7 +4593,21 @@ class Handler(BaseHTTPRequestHandler):
                     if FLUX_JOB["status"] == "running":
                         self.send_json(409, {"error": "A generation job is already running."})
                         return
-                    FLUX_JOB["status"] = "running"
+                    if request_id is not None:
+                        started_at = time.time()
+                        if deadline <= started_at * 1000:
+                            self.send_json(400, {"error": "The image request expired before it could start. Try again."})
+                            return
+                        receipt = {"id": job_id, "threadId": thread_id, "startedAt": started_at, "finishedAt": None,
+                                   "batchSize": payload["batch_size"], "status": "running", "error": None}
+                        try:
+                            _write_image_request(receipt)
+                        except OSError as error:
+                            self.send_json(400, {"error": f"Could not save this image request. {error.strerror or str(error)}"})
+                            return
+                        payload["image_request"] = receipt
+                    FLUX_JOB.update(id=job_id, threadId=thread_id, status="running", startedAt=started_at,
+                                    model=payload["model"], error=None, output=None, logs=[])
                     FLUX_CANCEL_EVENT = cancel_event
         finally:
             if qwen_locked:
@@ -4525,7 +4639,7 @@ class Handler(BaseHTTPRequestHandler):
                     else f"{model_label} image-to-image enabled"
                 ),
             ],
-            startedAt=time.time(),
+            startedAt=started_at,
             finishedAt=None,
             output=None,
             error=None,

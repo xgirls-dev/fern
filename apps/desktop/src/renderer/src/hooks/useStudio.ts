@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BackendFailure, BackendFailureStage } from "../../../preload/types";
 import {
+  ApiResponseError,
   clearLocalData,
   deleteThreadAssets,
   invalidateImages,
@@ -13,13 +14,17 @@ import {
 import {
   createImageThread,
   hasImageThreadWork,
+  IMAGE_REQUEST_TIMEOUT_MS,
+  loadPendingImageRequest,
   loadThreadWorkspace,
   normalizeImageSettings,
   readThreadReferences,
   saveThreadWorkspace,
+  savePendingImageRequest,
   threadTitle,
   writeThreadReference,
   type ThreadWorkspace,
+  type PendingImageRequest,
 } from "../lib/threads";
 import type {
   DeviceId,
@@ -198,6 +203,14 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [preview, setPreviewState] = useState<ImageRecord | null>(null);
   const [previewedJobId, setPreviewedJobId] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [pendingImage, setPendingImage] = useState(loadPendingImageRequest);
+  const pendingImageRef = useRef(pendingImage);
+  const [requestIssue, setRequestIssue] = useState<{ threadId: string; message: string } | null>(null);
+  const forgetImageRequest = useCallback(() => {
+    pendingImageRef.current = null;
+    setPendingImage(null);
+    try { savePendingImageRequest(null); } catch { /* The finished request can be checked again on reopen. */ }
+  }, []);
   const [stopping, setStopping] = useState(false);
   const [localStartedAt, setLocalStartedAt] = useState<number | null>(null);
   const [resetRevision, setResetRevision] = useState(0);
@@ -474,6 +487,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     async (id: string) => {
       if (
         submitting ||
+        pendingImageRef.current?.threadId === id ||
         (status?.job.status === "running" && status.job.threadId === id)
       )
         return false;
@@ -548,12 +562,15 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     refreshQueuedRef.current = false;
     const requestedDevice = computeDevice === "CPU" ? "CPU" : "AUTO";
     const requestedModel = settingsRef.current.model;
+    const waiting = pendingImageRef.current;
+    const polledAt = Date.now();
 
     try {
       const data = await fetchStatus(
         requestedDevice,
         requestedModel,
         imagePollingActiveRef.current,
+        waiting,
       );
       if (
         requestedDevice !== (computeDeviceRef.current === "CPU" ? "CPU" : "AUTO") ||
@@ -565,6 +582,25 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       setStatus((current) => reuseUnchangedStatus(current, data));
       setConnectionError(null);
 
+      let recovered = null;
+      if (waiting && waiting === pendingImageRef.current) {
+        const job = data.requestJob ?? (data.job.id === waiting.id && data.job.threadId === waiting.threadId ? data.job : null);
+        if (job && job.status !== "running") {
+          recovered = job;
+          if (job.status === "interrupted") {
+            const saved = job.savedCount ?? 0;
+            const partial = saved ? ` ${saved} ${saved === 1 ? "image was" : "images were"} saved.` : "";
+            setRequestIssue({ threadId: waiting.threadId, message: `Image generation was interrupted.${partial} Generate again to retry.` });
+          } else if (job.status === "failed" && job.error) {
+            setRequestIssue({ threadId: waiting.threadId, message: job.error });
+          }
+          forgetImageRequest();
+        } else if (!job && polledAt >= waiting.admitBefore) {
+          setRequestIssue({ threadId: waiting.threadId, message: "The image request expired before it could start. Generate again to retry." });
+          forgetImageRequest();
+        }
+      }
+
       const selected = workspaceRef.current.threads.find(
         (thread) => thread.id === workspaceRef.current.activeId,
       )!;
@@ -572,8 +608,9 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       const images = data.images.filter(
         (image) => image.threadId === selected.id || imageNames.has(image.name),
       );
-      const output = data.job.output;
-      if (output && data.job.id !== previewedJobIdRef.current) {
+      const output = recovered?.output ?? data.job.output;
+      const outputJobId = recovered?.output ? recovered.id : data.job.id;
+      if (output && outputJobId !== previewedJobIdRef.current) {
         if (output.threadId) {
           commitWorkspace((current) => ({
             ...current,
@@ -584,7 +621,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
             ),
           }));
         }
-        setPreviewedJobId(data.job.id ?? "");
+        setPreviewedJobId(outputJobId ?? "");
         if (output.threadId === selected.id) {
           setPreviewState(output);
           return true;
@@ -599,7 +636,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
           setPreviewState(refreshed);
       } else if (
         output?.threadId !== selected.id ||
-        data.job.id === previewedJobIdRef.current
+        outputJobId === previewedJobIdRef.current
       ) {
         setPreviewState(
           images.find((image) => image.name === selected.previewName) ??
@@ -611,6 +648,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Status refresh failed";
+      if (err instanceof DOMException && err.name === "AbortError") return false;
       if (
         (err instanceof DOMException && err.name === "TimeoutError") ||
         message.toLowerCase().includes("signal timed out")
@@ -629,7 +667,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
         queueMicrotask(() => void refreshRef.current());
       }
     }
-  }, [commitWorkspace, computeDevice]);
+  }, [commitWorkspace, computeDevice, forgetImageRequest]);
   refreshRef.current = refresh;
 
   const setImagePollingActive = useCallback((active: boolean) => {
@@ -701,6 +739,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       connectedUrl = null;
       setBackendFailure({ message, stage });
       setReady(false);
+      setStatus((current) => current?.job.status === "running" ? { ...current, job: { ...current.job, status: "idle" } } : current);
       setConnecting(false);
     };
     void window.studio.getApiBaseUrl().then(connected, (err: unknown) => {
@@ -729,7 +768,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     }
   }, []);
 
-  const running = status?.job.status === "running";
+  const running = ready && status?.job.status === "running";
   const runtimeStatus = status?.runtime ?? null;
   const runtimeLoading =
     runtimeStatus?.status === "pending" || runtimeStatus?.status === "loading";
@@ -739,13 +778,13 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
 
   useEffect(() => {
     if (!ready) return;
-    const intervalMs = running ? 750 : imagePollingActive || runtimeLoading ? 3000 : 12000;
+    const intervalMs = running || pendingImage ? 750 : imagePollingActive || runtimeLoading ? 3000 : 12000;
     const timer = setInterval(() => {
-      if (document.hidden && !running) return;
+      if (document.hidden && !running && !pendingImage) return;
       void refresh();
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [imagePollingActive, ready, refresh, running, runtimeLoading]);
+  }, [imagePollingActive, pendingImage, ready, refresh, running, runtimeLoading]);
 
   useEffect(() => {
     if (ready) void refresh();
@@ -837,7 +876,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const generate = useCallback(async () => {
-    if (submitting || running || referenceLoading) return;
+    if (submitting || running || referenceLoading || pendingImageRef.current) return;
     const generationThreadId = workspaceRef.current.activeId;
     if (!settings.prompt.trim()) {
       setError("Prompt is required.");
@@ -893,12 +932,28 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       return;
     }
 
+    const now = Date.now();
+    const request: PendingImageRequest = {
+      id: `${now}-${crypto.randomUUID().slice(0, 8)}`, threadId: generationThreadId, admitBefore: now + IMAGE_REQUEST_TIMEOUT_MS,
+    };
+    try {
+      saveThreadWorkspace(workspaceRef.current);
+      savePendingImageRequest(request);
+    } catch {
+      setError("Could not save this image request. Free local storage before generating.");
+      return;
+    }
+    pendingImageRef.current = request;
+    setPendingImage(request);
+    setRequestIssue(null);
     setSubmitting(true);
     setError(null);
     setNotice(null);
     setLocalStartedAt(Date.now() / 1000);
 
     const payload: GenerationPayload = {
+      requestId: request.id,
+      admitBefore: request.admitBefore,
       thread_id: generationThreadId,
       prompt: settings.prompt.trim(),
       model: settings.model ?? "9b",
@@ -919,7 +974,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     }
 
     try {
-      await startGeneration(payload);
+      const job = await startGeneration(payload);
+      if ((!job || job.id !== request.id) && pendingImageRef.current === request) forgetImageRequest();
       commitWorkspace((current) => ({
         ...current,
         threads: current.threads.map((thread) =>
@@ -935,7 +991,12 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       }
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Generation failed");
+      if (err instanceof ApiResponseError && err.status >= 400 && err.status < 500) {
+        if (pendingImageRef.current === request) forgetImageRequest();
+        setError(err.message);
+      } else {
+        await refresh();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -943,6 +1004,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     referenceImages,
     referenceLoading,
     commitWorkspace,
+    forgetImageRequest,
     refresh,
     running,
     computeDevice,
@@ -956,12 +1018,13 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   }, [running]);
 
   const stopGeneration = useCallback(async () => {
-    if (!running || stopping) return;
+    const jobId = status?.job.id;
+    if (!running || stopping || !jobId) return;
     setStopping(true);
     setError(null);
     setNotice("Stopping generation...");
     try {
-      await requestStopGeneration();
+      await requestStopGeneration(jobId);
       await refresh();
     } catch (err) {
       setError(
@@ -969,7 +1032,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       );
       setStopping(false);
     }
-  }, [refresh, running, stopping]);
+  }, [refresh, running, status?.job.id, stopping]);
 
   const dismissNotice = useCallback(() => {
     setNotice(null);
@@ -1087,7 +1150,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const resetLocalData = useCallback(async () => {
-    if (running || submitting) {
+    if (running || submitting || pendingImageRef.current) {
       throw new Error("Wait for the current generation to finish.");
     }
     await Promise.all([
@@ -1106,6 +1169,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     setPreviewedJobId("");
     setError(null);
     setNotice(null);
+    setRequestIssue(null);
     setResetRevision((value) => value + 1);
     await refresh();
   }, [commitWorkspace, refresh, running, submitting]);
@@ -1169,13 +1233,14 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     settings,
     updateSettings,
     status,
-    error: persistenceError ?? connectionError ?? error,
+    error: persistenceError ?? connectionError ?? error ?? (requestIssue?.threadId === activeThread.id ? requestIssue.message : null),
     connectionError,
     fieldErrors,
     dismissError: () => {
       setError(null);
       setConnectionError(null);
       setPersistenceError(null);
+      setRequestIssue(null);
     },
     archiveThread,
     deleteImage,
@@ -1189,7 +1254,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     setReferenceLabel,
     preview,
     setPreview,
-    submitting,
+    submitting: submitting || (ready && !!pendingImage && !running),
     stopping,
     running,
     runtimeLoading,

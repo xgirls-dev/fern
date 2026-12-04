@@ -243,6 +243,8 @@ def enrich_image_record(record: dict[str, Any], metadata: dict[str, Any] | None 
         "referenceUrl",
         "referenceUrls",
         "threadId",
+        "imageJobId",
+        "batchIndex",
         "prompt",
         "negativePrompt",
         "seed",

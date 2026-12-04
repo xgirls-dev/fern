@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import errno
+import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 from PIL import Image
 
@@ -16,6 +21,68 @@ import gallery_store
 
 
 class ImageThreadTests(unittest.TestCase):
+    def test_image_request_replay_survives_backend_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), api_server.Handler) as server:
+            root = Path(directory)
+            outputs = root / "outputs"
+            now = int(time.time() * 1000)
+            request_id = f"{now}-aabbccdd"
+            thread_id = "thread-original"
+            body = {"requestId": request_id, "admitBefore": now + 30_000, "thread_id": thread_id, "model": "9b",
+                    "device": "CPU", "prompt": "Keep this request", "batch_size": 2}
+            ready = {"runtimeReady": True, "selectedDevice": "CPU", "selectedModel": "9b", "modelRevision": "fixture"}
+            base = f"http://127.0.0.1:{server.server_port}/api/flux2"
+
+            def post(route, payload):
+                req = Request(base + route, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+                try:
+                    response = urlopen(req, timeout=5)
+                except HTTPError as error:
+                    response = error
+                with response:
+                    return response.status, json.load(response)
+
+            serving = threading.Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            try:
+                with (
+                    patch.object(api_server, "DATA_DIR", root / "data"),
+                    patch.object(api_server, "OUTPUTS", outputs),
+                    patch.object(api_server, "FLUX_CANCEL_EVENT", None),
+                    patch.object(api_server.flux2, "model_status", return_value=ready) as preflight,
+                    patch.object(api_server, "run_flux_generation") as render,
+                    patch.object(gallery_store, "DATA_DIR", root / "data"),
+                    patch.object(gallery_store, "GALLERY_PATH", root / "data" / "gallery.json"),
+                    patch.dict(api_server.FLUX_JOB, id=None, status="idle", threadId=None, logs=[], output=None),
+                ):
+                    status, admitted = post("/generate", body)
+                    self.assertEqual((status, admitted["job"]["id"], admitted["job"]["status"]), (202, request_id, "running"))
+                    self.assertEqual(post("/generate", {**body, "admitBefore": 1}), (202, admitted))
+                    self.assertEqual(post("/generate", {**body, "thread_id": "thread-other"})[0], 400)
+                    self.assertEqual(post("/stop", {"jobId": f"{now}-deadbeef"})[0], 409)
+                    self.assertFalse(api_server.FLUX_CANCEL_EVENT.is_set())
+
+                    outputs.mkdir()
+                    Image.new("RGB", (64, 64), "blue").save(outputs / "partial.png")
+                    gallery_store.save_image_metadata("partial.png", {"imageJobId": request_id, "batchIndex": 0,
+                                                                      "threadId": thread_id, "prompt": body["prompt"]})
+                    api_server.mark_flux_job(id=None, status="idle", threadId=None, output=None)
+                    status, replay = post("/generate", {**body, "admitBefore": 1})
+                    self.assertEqual((status, replay["job"]["status"], replay["job"]["savedCount"]), (202, "interrupted", 1))
+                    self.assertEqual(replay["job"]["output"]["prompt"], body["prompt"])
+                    Image.new("RGB", (64, 64), "green").save(outputs / "second.png")
+                    gallery_store.save_image_metadata("second.png", {"imageJobId": request_id, "batchIndex": 1,
+                                                                     "threadId": thread_id, "prompt": body["prompt"]})
+                    status, replay = post("/generate", {**body, "admitBefore": 1})
+                    self.assertEqual((status, replay["job"]["status"], replay["job"]["savedCount"]), (202, "complete", 2))
+                    self.assertEqual(replay["job"]["output"]["name"], "second.png")
+                    self.assertEqual(post("/generate", {**body, "requestId": f"{now}-deadbeef", "admitBefore": 1})[0], 400)
+                    preflight.assert_called_once()
+                    render.assert_called_once()
+            finally:
+                server.shutdown()
+                serving.join()
+
     def test_thread_id_validation_and_legacy_requests(self) -> None:
         self.assertIsNone(api_server.validate_flux_payload({"prompt": "A forest"})["thread_id"])
         self.assertEqual(
