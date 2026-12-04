@@ -874,13 +874,21 @@ export function App() {
   const modelLoaderThread = modelLoader && text.threads.find((thread) => thread.id === modelLoader.threadId);
   const loadingChatModel = text.activeModelLoad;
   const modelIsResident = !!chatResidency;
+  const { job: chatJob } = text.status;
+  const chatModelInUse = chatJob.status === "running" && chatJob.modelId === currentChatModel;
+  const chatModelPreparing = /^(Preparing model|Preparing (Apple|Metal) GPU|Checking model memory|Loading model|Warming up model)\b/i
+    .test(chatJob.phase ?? "");
+  const replyStarting = text.submitting && !!text.activeThread.pendingJobId;
+  const replyModelDetail = chatModelInUse
+    ? text.statusError ? "Reconnecting" : chatModelPreparing ? "Loading" : "In use"
+    : replyStarting ? "Starting" : currentChatModel ? "Unloaded" : undefined;
   const titleModelId = loadingChatModel ? loadModelId : failedLoadModelId ?? currentChatModel;
   const runtimePill = {
     label: text.status.models.find((model) => model.id === titleModelId)?.name
       ?? (loadingChatModel ? "Loading model" : "Choose a chat model"),
     detail: loadingChatModel ? loadingChatModel.stopping ? "Cancelling" : text.statusError ? "Reconnecting" : "Loading"
       : failedLoadModelId ? "Load failed" : modelIsResident ? deckLoadedCount > 1 ? `${deckLoadedCount}/2 slots` : residentBackend
-        : currentChatModel ? "Unloaded" : undefined,
+        : replyModelDetail,
     phase: loadingChatModel?.phase,
     state: loadingChatModel ? "busy" as const : modelIsResident && !failedLoadModelId ? "ready" as const : "idle" as const,
     open: !!modelLoaderThread,

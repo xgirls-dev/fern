@@ -40,9 +40,25 @@ async function send(prompt, root = page) {
 try {
   await page.route("**/api/text/job", (route) => route.fulfill({ json: state.textStatus.job }));
   await expect(page.getByRole("heading", { name: "What can I help with?" })).toBeVisible();
+  const titleModel = button("Chat models: Local model");
+  await expect(titleModel).toHaveAccessibleDescription("Unloaded");
   await capture("01-new");
 
-  await send("Draft a short workshop agenda.");
+  let acceptFirstSend;
+  const firstSendGate = new Promise((resolve) => { acceptFirstSend = resolve; });
+  await page.route("**/api/text/generate", async (route) => {
+    await firstSendGate;
+    await route.fallback();
+  }, { times: 1 });
+  try {
+    await composer().fill("Draft a short workshop agenda.");
+    await button("Send message").click();
+    await expect(titleModel).toHaveAccessibleDescription("Starting");
+  } finally {
+    acceptFirstSend();
+  }
+  await expect(live()).toContainText("Loading model…");
+  await expect(titleModel).toHaveAccessibleDescription("Loading");
   await capture("02-loading");
   await expect(status()).toHaveText("Loading model…");
   await expect(status()).toHaveClass(/sr-only/);
@@ -51,12 +67,14 @@ try {
   const partial = "## Workshop agenda\n\n- Welcome and introductions\n- Hands-on practice";
   update({ phase: "Waiting for the first token…", partialText: partial });
   await expect(live().getByRole("heading", { name: "Workshop agenda" })).toBeVisible();
+  await expect(titleModel).toHaveAccessibleDescription("In use");
   await expect(status()).toHaveText("Responding…");
   await expect(status()).not.toHaveClass(/sr-only/);
   await capture("03-streaming");
   update({ status: "complete", partialText: partial + "\n- Questions and next steps", finishedAt: Date.now() / 1000 });
   await expect(live()).toHaveCount(0);
   await expect(page.getByText("Questions and next steps", { exact: true })).toBeVisible();
+  await expect(titleModel).toHaveAccessibleDescription("Unloaded");
   await expect(hint()).toHaveText("Enter to send · Shift + Enter for newline");
   await capture("04-completed");
 
