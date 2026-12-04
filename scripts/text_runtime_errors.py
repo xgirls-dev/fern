@@ -1,8 +1,9 @@
-"""Recognize explicit allocation failures reported by the local text runtimes."""
+"""Identify failures reported by the local text runtimes."""
 import errno
 import re
 
 OUT_OF_MEMORY = "out-of-memory"
+INVALID_CHAT_IMAGE = "invalid-chat-image"
 _MEMORY_FAILURE = re.compile(
     r"\bout of (?:(?:gpu|host|device) )?memory\b"
     r"|\b(?:ggml_aligned_malloc:\s*insufficient memory|cannot allocate memory)\b"

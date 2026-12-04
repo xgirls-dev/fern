@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from gguf_metadata import validate_model_files
 from qwen4_openvino import FORMAT as QWEN4_OPENVINO_FORMAT
-from text_runtime_errors import OUT_OF_MEMORY, has_memory_failure
+from text_runtime_errors import INVALID_CHAT_IMAGE, OUT_OF_MEMORY, has_memory_failure
 
 if TYPE_CHECKING:
     import psutil
@@ -405,6 +405,9 @@ class TextGenerationProcess:
                     else:
                         raise RuntimeError("The text worker sent an invalid response.")
             except _GenerationStopped:
+                raise
+            except TextWorkerError as error:
+                reset_worker = error.code != INVALID_CHAT_IMAGE
                 raise
             except (OSError, json.JSONDecodeError, RuntimeError):
                 reset_worker = True

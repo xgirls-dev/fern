@@ -1,12 +1,19 @@
 """Run Fern's real OpenVINO Qwen4 worker against a small exported test model."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import sys
 import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path
+from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from PIL import Image
 
@@ -16,6 +23,83 @@ sys.path.insert(0, str(SCRIPTS))
 import qwen4_openvino
 from text_generation_process import TextGenerationProcess, build_text_worker_command
 from text_model_registry import inspect_model
+
+
+def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
+    os.environ.update({key: env[key] for key in ("FERN_ROOT", "FERN_TEXT_MODEL_ROOT")})
+    import api_server as api
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), api.Handler) as server:
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+
+        def request(route, data=None):
+            body = None if data is None else json.dumps(data).encode("utf-8")
+            req = Request(f"http://127.0.0.1:{server.server_port}/api/text/{route}", data=body,
+                          headers={"Content-Type": "application/json"})
+            with urlopen(req, timeout=30) as response:
+                return json.load(response)
+
+        def attach(color):
+            png = io.BytesIO()
+            Image.new("RGB", (128, 128), color).save(png, format="PNG")
+            uri = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode("ascii")
+            return request("images", {"image": uri})["image"]
+
+        def generate(messages):
+            job_id = str(uuid4())
+            accepted = request("generate", {
+                "jobOnly": True, "requestId": job_id, "threadId": "text-thread-qwen4-copy",
+                "modelId": model["id"], "device": "CPU", "contextSize": 4096,
+                "temperature": 0, "topP": 0.95, "maxNewTokens": 8, "messages": messages,
+            })
+            assert accepted["textJob"]["id"] == job_id, accepted
+            started = time.monotonic()
+            while time.monotonic() - started < 90:
+                job = request("job")
+                if job["id"] == job_id and job["status"] != "running":
+                    return job
+                time.sleep(0.15)
+            raise TimeoutError("Timed out waiting for a native OpenVINO chat reply.")
+
+        try:
+            model = request("models/import", {"path": str(model_dir)})["model"]
+            assert model["format"] == qwen4_openvino.FORMAT and model["supportsVision"], model
+            good = [attach(color) for color in ("blue", "green", "yellow", "purple")]
+            damaged = attach("orange")
+            missing = attach("white")
+            (profile / "data" / "references" / damaged).write_bytes(b"damaged chat image")
+            (profile / "data" / "references" / missing).unlink()
+            source_thread = "text-thread-qwen4-original"
+            selected = "selected.png"
+            api.OUTPUTS.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (128, 128), "red").save(api.OUTPUTS / selected)
+            api.gallery_store.save_image_metadata(selected, {"source": "chat", "threadId": source_thread})
+            messages = []
+            for image in [*good, damaged, missing]:
+                messages.extend([
+                    {"role": "user", "content": "Look at this image.", "image": image},
+                    {"role": "assistant", "content": "I reviewed it."},
+                ])
+            messages.append({"role": "user", "content": "Describe my selected image.",
+                             "includedImage": selected, "imageThreadId": source_thread})
+            mixed = generate(messages)
+            assert mixed["status"] == "complete" and mixed["result"]["outputTokens"] == 8, mixed
+            assert mixed["result"]["context"] == {
+                "images": 4, "imageNames": [*good[1:], selected],
+                "omittedImages": 1, "unavailableImages": 2, "reusedImageName": selected,
+            }, mixed
+            bad_current = generate([{"role": "user", "content": "Look at this image.", "image": damaged}])
+            assert bad_current["status"] == "failed" and bad_current["errorCode"] == "invalid-chat-image", bad_current
+            follow_up = generate([{"role": "user", "content": "Continue without attachments."}])
+            assert follow_up["status"] == "complete" and follow_up["result"]["context"] == {"images": 0, "imageNames": []}, follow_up
+            assert "modelReadyMs" not in follow_up["result"]["runtimeTiming"], follow_up
+            assert not request("models/unload", {"modelId": model["id"]})["residentModels"]
+            return {"reusedImage": mixed, "damagedCurrentImage": bad_current, "warmTextAfterError": follow_up}
+        finally:
+            server.shutdown()
+            serving.join()
+            api.MODEL_DECK.close_all()
 
 
 def main(model_dir: Path, output: Path) -> None:
@@ -73,6 +157,7 @@ def main(model_dir: Path, output: Path) -> None:
             assert second["outputTokens"] > 0 and second["context"]["imageNames"] == [image.name]
             worker.unload(model["id"])
             assert worker.resident_model() is None
+            report["desktopChat"] = check_desktop_chat(model_dir, profile, env)
             assert version("openvino") == report["baseOpenVINO"] == "2026.5.0"
             report["complete"] = True
             output.write_text(json.dumps(report, indent=2), encoding="utf-8")

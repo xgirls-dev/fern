@@ -13,7 +13,7 @@ from queue import SimpleQueue
 from typing import Any
 
 from chat_documents import add_document_context
-from text_runtime_errors import OUT_OF_MEMORY, has_memory_failure, text_runtime_error_code
+from text_runtime_errors import INVALID_CHAT_IMAGE, OUT_OF_MEMORY, has_memory_failure, text_runtime_error_code
 
 
 PREFIX = "FERN_TEXT_EVENT:"
@@ -326,31 +326,53 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
             server.close()
 
 
-def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list[Any], list[str]]:
+class ChatImageReadError(ValueError):
+    code = INVALID_CHAT_IMAGE
+
+
+def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list[Any], list[str], list[str]]:
     import numpy as np
     import openvino as ov
     from PIL import Image, ImageOps
 
-    # Bound the number of re-encoded images and keep the newest references,
-    # including an attachment in the current turn.
-    recent_images = [index for index, turn in enumerate(messages) if turn.get("imagePath")][-4:]
+    # Keep the newest readable references and give the current turn first choice.
+    recent_images = {}
+    unavailable = []
+    for index in reversed(range(len(messages))):
+        if not (image_path := messages[index].get("imagePath")):
+            continue
+        path = Path(image_path)
+        try:
+            with Image.open(path) as image:
+                if image.width * image.height > 32 * 1024**2:
+                    raise ValueError("Chat image exceeds the decoder's pixel limit.")
+                rgb = ImageOps.exif_transpose(image).convert("RGB")
+                rgb.thumbnail((1024, 1024))
+                pixels = np.array(rgb, dtype=np.uint8)
+        except (OSError, ValueError, Image.DecompressionBombError) as error:
+            if text_runtime_error_code(error) == OUT_OF_MEMORY:
+                raise
+            if index == len(messages) - 1:
+                raise ChatImageReadError("The image for this message could not be opened. Attach it again or remove it.") from error
+            unavailable.append(path.name)
+            continue
+        recent_images[index] = (path.name, pixels)
+        if len(recent_images) == 4:
+            break
     turns = []
     images = []
     names = []
     for index, turn in enumerate(messages):
         content = turn["content"]
         if index in recent_images:
-            path = Path(turn["imagePath"])
-            with Image.open(path) as image:
-                rgb = ImageOps.exif_transpose(image).convert("RGB")
-                rgb.thumbnail((1024, 1024))
-                images.append(ov.Tensor(np.array(rgb, dtype=np.uint8)))
-            content = f"<ov_genai_image_{len(images) - 1}>\n{content}"
-            names.append(path.name)
+            name, pixels = recent_images[index]
+            content = f"<ov_genai_image_{len(images)}>\n{content}"
+            images.append(ov.Tensor(pixels))
+            names.append(name)
         turns.append({"role": turn["role"], "content": content})
     history = genai.ChatHistory(turns)
     history.set_extra_context({"enable_thinking": False, "reasoning_effort": "off"})
-    return history, images, names
+    return history, images, names, unavailable
 
 
 def run(model_path: str, device: str, projector_path: str = "") -> int:
@@ -435,7 +457,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 budget = min(80_000, characters(messages) + min(request["contextSize"] * 2, 12_000))
                 messages, sources, _ = add_document_context(messages, passages, budget, characters, chars_per_unit=1)
             if vlm:
-                history, images, image_names = qwen4_chat_history(genai, messages)
+                history, images, image_names, unavailable_images = qwen4_chat_history(genai, messages)
             else:
                 prompt = tokenizer.apply_chat_template(messages, True)
 
@@ -502,7 +524,10 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 "device": device,
                 "text": output,
                 **({"documentSources": sources} if sources else {}),
-                **({"context": {"images": len(image_names), "imageNames": image_names}} if vlm else {}),
+                **({"context": {
+                    "images": len(image_names), "imageNames": image_names,
+                    **({"unavailableImageNames": unavailable_images} if unavailable_images else {}),
+                }} if vlm else {}),
                 "inputTokens": input_tokens,
                 "outputTokens": output_tokens,
                 "finishReason": finish_reason,

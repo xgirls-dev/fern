@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
 from http.server import ThreadingHTTPServer
 
+import numpy as np
 from PIL import Image
 import psutil
 
@@ -28,7 +29,7 @@ import chat_documents
 import text_model_download as download
 from text_model_registry import TextModelRegistry, REQUIRED_FILES
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
-from text_generation_worker import resolve_text_device, run as run_text_worker
+from text_generation_worker import qwen4_chat_history, resolve_text_device, run as run_text_worker
 from text_model_download import INSTALL_MARKER, MINIMUM_FREE_BYTES, model_spec
 from text_model_download import PREPARING_MODEL_FILES, check_download_pause
 
@@ -1224,6 +1225,40 @@ for line in sys.stdin:
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_qwen4_skips_a_damaged_earlier_image_and_keeps_the_selected_image(self):
+        valid = ["oldest.png", "older.png", "recent.png", "newer.png", "selected.png"]
+        damaged = "damaged.png"
+        for index, name in enumerate(valid, start=1):
+            Image.new("RGB", (8, 8), (index, 0, 0)).save(self.root / name)
+        (self.root / damaged).write_bytes(b"damaged image")
+        paths = [*valid[:3], damaged, *valid[3:]]
+        messages = [
+            {"role": "user", "content": name, "imagePath": str(self.root / name)} for name in paths
+        ]
+        genai = SimpleNamespace(ChatHistory=Mock())
+        with patch.dict(sys.modules, {"openvino": SimpleNamespace(Tensor=lambda data: data)}):
+            _, images, names, unavailable = qwen4_chat_history(genai, messages)
+            with self.assertRaisesRegex(ValueError, "image for this message"):
+                qwen4_chat_history(genai, [messages[3]])
+        self.assertEqual(names, valid[1:])
+        self.assertEqual(unavailable, [damaged])
+        np.testing.assert_array_equal([image[0, 0] for image in images], [[2, 0, 0], [3, 0, 0], [4, 0, 0], [5, 0, 0]])
+        turns = genai.ChatHistory.call_args.args[0]
+        self.assertEqual([turn["content"] for turn in turns], [
+            "oldest.png", "<ov_genai_image_0>\nolder.png", "<ov_genai_image_1>\nrecent.png",
+            "damaged.png", "<ov_genai_image_2>\nnewer.png", "<ov_genai_image_3>\nselected.png",
+        ])
+
+        result = {"context": {"images": len(names), "imageNames": names, "unavailableImageNames": unavailable}}
+        api.record_text_image_context(result, {
+            "messages": messages, "selectedImageName": "selected.png",
+            "unavailableImageNames": ["missing.png", damaged],
+        })
+        self.assertEqual(result["context"], {
+            "images": 4, "imageNames": valid[1:], "omittedImages": 1,
+            "unavailableImages": 2, "reusedImageName": "selected.png",
+        })
 
     def test_http_reincludes_only_a_saved_image_owned_by_the_chat(self):
         path = self.root / "selected.png"

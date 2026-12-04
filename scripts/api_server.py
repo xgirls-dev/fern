@@ -1206,8 +1206,9 @@ def record_text_image_context(result: dict[str, Any], request: dict[str, Any]) -
         return
     used = set(context["imageNames"])
     available = {Path(turn["imagePath"]).name for turn in request["messages"] if turn.get("imagePath")}
-    unavailable = set(request.get("unavailableImageNames", ())) - available - used
-    if omitted := available - used:
+    unavailable = (set(request.get("unavailableImageNames", ())) - available) | set(context.pop("unavailableImageNames", ()))
+    unavailable -= used
+    if omitted := available - used - unavailable:
         context["omittedImages"] = len(omitted)
     if unavailable:
         context["unavailableImages"] = len(unavailable)
@@ -3868,7 +3869,7 @@ class Handler(BaseHTTPRequestHandler):
                                     unavailable_images.add(filename)
                     if message.get("image") is not None:
                         if message["role"] != "user" or not model.get("supportsVision"):
-                            raise ValueError("Choose a vision-capable GGUF model to use chat images.")
+                            raise ValueError("Choose a vision-capable model to use chat images.")
                         try:
                             turn["imagePath"] = chat_image_path(message["image"])
                         except ValueError:
