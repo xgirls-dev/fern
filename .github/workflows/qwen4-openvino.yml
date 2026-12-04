@@ -22,13 +22,16 @@ jobs:
           python-version: "3.12"
       - name: Install the pinned OpenVINO export tools
         run: |
-          python -m pip install torch==2.14.1+cpu --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch==2.14.1+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu
           python -m pip install "git+https://github.com/huggingface/optimum-intel.git@6e6b63ead2f9987b589698c6a7a426f7fddf17e1" nncf==3.3.0
           python -m pip install "git+https://github.com/huggingface/transformers.git@dab8c6c8b156ba65ec42a8f31ec7e64ff31d9a39" "huggingface-hub>=2.4,<3" pillow packaging openvino-telemetry==2026.5.1
           python - <<'PY' >> "$GITHUB_ENV"
           from pathlib import Path
           import sys
           from scripts.qwen4_openvino import ensure_runtime
+          import torchvision
+
+          assert torchvision.extension._has_ops(), "The fixture exporter requires a matching CPU torchvision build."
           packages = ensure_runtime(Path("artifacts/qwen4-test/runtime"), lambda message: print(message, file=sys.stderr))
           print(f"QWEN4_TEST_RUNTIME={packages}")
           PY
