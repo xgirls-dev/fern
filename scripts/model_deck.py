@@ -80,7 +80,7 @@ def estimate_context_kv_bytes(
         except (OSError, ValueError):
             pass
         else:
-            cache_by_layer = gguf_metadata.sliding_window_kv_bytes_by_layer(
+            cache_by_layer = gguf_metadata.context_cache_bytes_by_layer(
                 meta, context_size, min(context_size, 512),
                 key_cache_type=key_cache_type, value_cache_type=value_cache_type,
             )
@@ -132,7 +132,7 @@ def estimate_load_allocation(
         files = gguf_metadata.model_files(path, meta)
         weights = sum(file.stat().st_size for file in files)
         micro_batch = min(context_size, options.get("promptBatch", 2048), options.get("microBatch", 512))
-        cache_by_layer = gguf_metadata.sliding_window_kv_bytes_by_layer(
+        cache_by_layer = gguf_metadata.context_cache_bytes_by_layer(
             meta, context_size, micro_batch, key_cache_type=key_cache_type, value_cache_type=value_cache_type,
         )
         if not cpu_only:

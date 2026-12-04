@@ -17,19 +17,23 @@ from text_model_registry import TextModelRegistry, inspect_model
 from text_generation_process import TextGenerationProcess
 
 
-def write_gguf(path: Path, *, tensors: tuple[tuple[str, int], ...] = (), **metadata: str | int | tuple[bool, ...]) -> None:
+def write_gguf(path: Path, *, tensors: tuple[tuple[str, int], ...] = (), **metadata: gguf_metadata.HeaderValue) -> None:
     def string(value: str) -> bytes:
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
 
-    def entry(value: str | int | tuple[bool, ...]) -> bytes:
+    def entry(key: str, value: gguf_metadata.HeaderValue) -> bytes:
         if isinstance(value, int):
             return struct.pack("<II", 4, value)
-        if isinstance(value, tuple):
+        if isinstance(value, tuple) and all(type(item) is bool for item in value):
             return struct.pack("<IIQ", 9, 7, len(value)) + bytes(value)
+        if isinstance(value, tuple):
+            if key.endswith(".ple.layers"):
+                return struct.pack(f"<IIQ{len(value)}i", 9, 5, len(value), *value)
+            return struct.pack(f"<IIQ{len(value)}I", 9, 4, len(value), *value)
         return struct.pack("<I", 8) + string(value)
 
-    entries = b"".join(string(key) + entry(value) for key, value in metadata.items())
+    entries = b"".join(string(key) + entry(key, value) for key, value in metadata.items())
     header = b"GGUF" + struct.pack("<IQQ", 3, len(tensors) or 1, len(metadata)) + entries
     data_bytes = 0
     for name, size in tensors:
@@ -327,6 +331,44 @@ class GGUFRegistryTests(unittest.TestCase):
                 self.assertEqual(estimate["ramBytes"] + expected[-1], host_cache["ramBytes"])
                 _, default_cache, _ = estimate_total_bytes(path.stat().st_size, 4097, model_path=str(path))
                 self.assertEqual(default_cache, sum(expected) + expected.count(sliding) * 256 * 2048)
+
+    def test_qwen4_estimates_dense_indexer_and_recurrent_context_memory(self) -> None:
+        path = self.root / "qwen4.gguf"
+        model = {"path": str(path), "format": "gguf"}
+        metadata = {
+            "general.architecture": "qwen4exp",
+            "qwen4exp.block_count": 40,
+            "qwen4exp.embedding_length": 2048,
+            "qwen4exp.attention.head_count_kv": 2,
+            "qwen4exp.attention.key_length": 256,
+            "qwen4exp.attention.value_length": 256,
+            "qwen4exp.attention.indexer.key_length": 128,
+            "qwen4exp.attention.recurrent_layers": (True, True, True, False) * 10,
+            "qwen4exp.attention.compress_ratios": (0, 0, 0, 4) * 10,
+            "qwen4exp.ssm.conv_kernel": 4,
+            "qwen4exp.ssm.inner_size": 4096,
+            "qwen4exp.ssm.state_size": 128,
+            "qwen4exp.ssm.group_count": 16,
+            "qwen4exp.ple.layers": (0,),
+            "qwen4exp.ple.conv_kernel": 4,
+            "qwen4exp.ple.ngram_size": 3,
+            "qwen4exp.hyper_connection.count": 4,
+        }
+        tensors = tuple((f"blk.{layer}.ffn_down.weight", 32) for layer in range(40)) + (("output.weight", 32),)
+        write_gguf(path, tensors=tensors, **metadata)
+
+        options = {"gpuLayers": 2}
+        estimate = estimate_load_allocation(model, 65_536, options, "GPU")
+        host_cache = estimate_load_allocation(model, 65_536, {**options, "offloadKvCache": False}, "GPU")
+        self.assertEqual(estimate["kvCacheBytes"], 1_743_880_192)
+        self.assertEqual(estimate["gpuBytes"] - host_cache["gpuBytes"], 167_772_160)
+        self.assertEqual(host_cache["ramBytes"] - estimate["ramBytes"], 167_772_160)
+
+        quantized = estimate_load_allocation(model, 4097, {**options, "keyCacheType": "q8_0"}, "GPU")
+        self.assertEqual(quantized["kvContextTokens"], 4352)
+        self.assertEqual(quantized["kvCacheBytes"], 146_235_392)
+        _, default_cache, _ = estimate_total_bytes(path.stat().st_size, 65_536, model_path=str(path))
+        self.assertEqual(default_cache, estimate["kvCacheBytes"])
 
     def test_quantized_value_cache_rejects_explicitly_disabled_flash_attention(self) -> None:
         for precision in QUANTIZED_KV_CACHE_TYPES:

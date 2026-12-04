@@ -15,6 +15,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Improved
 
+- Estimate Qwen4 context memory using its attention, indexer, and recurrent state. Long contexts and partial GPU offload show a more accurate memory estimate before loading.
 - Edit a model’s saved load defaults from Models. Saving there leaves the current chat’s settings and loaded model alone.
 - Automatically fit GGUF layers to the GPU by default. If GPU allocation fails in Auto compute mode, Fern can load on CPU and keep that model warm for the next reply.
 - Edit context length and advanced load settings in the same place for chat and Model Deck. Opening Split Chat from the deck keeps each slot's load settings.

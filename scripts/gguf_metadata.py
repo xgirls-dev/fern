@@ -16,6 +16,15 @@ _INTEGER_KEYS = {"general.file_type", "general.alignment", "split.count", "split
 _SPLIT_NAME = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 _BLOCK_NAME = re.compile(r"^blk\.(\d+)\.")
 _SWA_PATTERN = ".attention.sliding_window_pattern"
+_RECURRENT_LAYERS = "qwen4exp.attention.recurrent_layers"
+_COMPRESS_RATIOS = "qwen4exp.attention.compress_ratios"
+_PLE_LAYERS = "qwen4exp.ple.layers"
+_QWEN4_CACHE_INTS = {
+    _COMPRESS_RATIOS, "qwen4exp.attention.indexer.key_length", "qwen4exp.full_attention_interval",
+    "qwen4exp.ssm.conv_kernel", "qwen4exp.ssm.inner_size", "qwen4exp.ssm.state_size",
+    "qwen4exp.ssm.group_count", "qwen4exp.ple.conv_kernel", "qwen4exp.ple.ngram_size",
+    "qwen4exp.hyper_connection.count", "qwen4exp.nextn_predict_layers",
+}
 _UINT32_SUFFIXES = (
     ".context_length",
     ".block_count",
@@ -30,7 +39,7 @@ _UINT32_SUFFIXES = (
     ".attention.sliding_window",
     _SWA_PATTERN,
 )
-HeaderValue = str | int | tuple[bool, ...]
+HeaderValue = str | int | tuple[bool, ...] | tuple[int, ...]
 
 # llama.cpp llama_ftype labels for the pinned GGUF runtime.
 _FILE_TYPE_LABELS = {
@@ -169,12 +178,16 @@ def _read_header(
                 values[key] = string(True)
             elif kind in (2, 4) and key in _INTEGER_KEYS:
                 values[key] = integer("<H" if kind == 2 else "<I")
-            elif kind == 4 and key.endswith(_UINT32_SUFFIXES):
+            elif kind == 4 and (key.endswith(_UINT32_SUFFIXES) or key in _QWEN4_CACHE_INTS):
                 values[key] = integer("<I")
-            elif kind == 9 and key.endswith(_SWA_PATTERN):
+            elif kind == 9 and (key.endswith(_SWA_PATTERN) or key in (_RECURRENT_LAYERS, _COMPRESS_RATIOS, _PLE_LAYERS)):
                 element, count = integer("<I"), integer("<Q")
-                if element == 7 and count <= 999:
+                if element == 7 and count <= 999 and (key.endswith(_SWA_PATTERN) or key == _RECURRENT_LAYERS):
                     values[key] = struct.unpack_from(f"<{count}?", data, take(count))
+                elif element == 4 and count <= 999 and key in (_COMPRESS_RATIOS, _PLE_LAYERS):
+                    values[key] = struct.unpack_from(f"<{count}I", data, take(count * 4))
+                elif element == 5 and count <= 999 and key == _PLE_LAYERS:
+                    values[key] = struct.unpack_from(f"<{count}i", data, take(count * 4))
                 else:
                     skip_array(element, count)
             else:
@@ -336,6 +349,64 @@ def kv_bytes_per_token(
 def padded_cache_context(context_size: int) -> int:
     """llama.cpp aligns the allocated context to 256 tokens."""
     return (context_size + 255) // 256 * 256
+
+
+def context_cache_bytes_by_layer(
+    metadata: dict[str, HeaderValue], context_size: int, micro_batch_size: int,
+    *, key_cache_type: str, value_cache_type: str,
+) -> tuple[int, ...] | None:
+    if metadata.get("general.architecture") == "qwen4exp":
+        return _qwen4_cache_bytes_by_layer(metadata, context_size, key_cache_type, value_cache_type)
+    return sliding_window_kv_bytes_by_layer(
+        metadata, context_size, micro_batch_size, key_cache_type=key_cache_type, value_cache_type=value_cache_type,
+    )
+
+
+def _qwen4_cache_bytes_by_layer(
+    metadata: dict[str, HeaderValue], context_size: int, key_cache_type: str, value_cache_type: str,
+) -> tuple[int, ...] | None:
+    blocks = metadata.get("qwen4exp.block_count")
+    draft_blocks = metadata.get("qwen4exp.nextn_predict_layers", 0)
+    interval = metadata.get("qwen4exp.full_attention_interval", 4)
+    if (type(blocks) is not int or not 1 <= blocks <= 999 or type(draft_blocks) is not int
+            or not 0 <= draft_blocks < blocks or type(interval) is not int or interval < 1):
+        return None
+    active_blocks = blocks - draft_blocks
+    recurrent = metadata.get(_RECURRENT_LAYERS)
+    if recurrent is None:
+        recurrent = tuple((layer + 1) % interval != 0 for layer in range(blocks))
+    if not isinstance(recurrent, tuple) or len(recurrent) != blocks:
+        return None
+    dimensions = [metadata.get(f"qwen4exp.{name}") for name in (
+        "attention.head_count_kv", "attention.key_length", "attention.value_length", "attention.indexer.key_length",
+        "ssm.conv_kernel", "ssm.inner_size", "ssm.state_size", "ssm.group_count",
+    )]
+    if not all(type(value) is int and value > 0 for value in dimensions):
+        return None
+    heads, key, value, indexer, kernel, inner, state, groups = dimensions
+    ratios = metadata.get(_COMPRESS_RATIOS, 0)
+    pooled = any(ratios) if isinstance(ratios, tuple) else bool(ratios)
+    k_bytes = _KV_TYPE_BYTES.get(key_cache_type.lower(), 2.0)
+    v_bytes = _KV_TYPE_BYTES.get(value_cache_type.lower(), 2.0)
+    # Dense layers cache attention K/V and the indexer's raw key, plus its pooled key when enabled.
+    dense_bytes = round(padded_cache_context(context_size) * (
+        heads * (key * k_bytes + value * v_bytes) + indexer * k_bytes * (2 if pooled else 1)
+    ))
+    # Recurrent layers have fixed FP32 convolution history and recurrent state at parallel=1.
+    recurrent_bytes = 4 * ((kernel - 1) * (inner + 2 * groups * state) + inner * state)
+    sizes = [recurrent_bytes if uses_state else dense_bytes for uses_state in recurrent[:active_blocks]]
+    ple_layers = metadata.get(_PLE_LAYERS, ())
+    if ple_layers:
+        ple = [metadata.get(f"qwen4exp.{name}") for name in (
+            "ple.conv_kernel", "ple.ngram_size", "hyper_connection.count", "embedding_length",
+        )]
+        if (not all(type(value) is int and value > 0 for value in ple)
+                or not isinstance(ple_layers, tuple) or any(not 0 <= layer < active_blocks for layer in ple_layers)):
+            return None
+        conv, grams, channels, embedding = ple
+        for layer in ple_layers:
+            sizes[layer] += 4 * (conv - 1) * grams * channels * embedding
+    return tuple(sizes) + (0,) * (draft_blocks + 1)
 
 
 def sliding_window_kv_bytes_by_layer(
