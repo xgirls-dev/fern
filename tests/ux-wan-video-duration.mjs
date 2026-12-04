@@ -27,13 +27,13 @@ try {
   await page.route("**/api/video/status*", (route) => route.fulfill({ json: { job, model, models: [model, ltx], clips: [] } }));
   await page.route("**/api/video/generate", (route) => {
     const request = route.request().postDataJSON();
-    const { frames, threadId } = request;
+    const { frames, threadId, requestId } = request;
     if (request.model === ltx.id) ltxSteps.push(request.steps);
     else {
       requested.push(frames);
       wanSizes.push([request.width, request.height]);
     }
-    job = { ...idle, id: "clip", threadId, status: "running", phase: "Generating frames on Intel GPU…" };
+    job = { ...idle, id: requestId, threadId, status: "running", phase: "Generating frames on Intel GPU…" };
     return route.fulfill({ status: 202, json: { job } });
   });
   await page.route("**/api/video/stop", (route) => {

@@ -81,7 +81,12 @@ await page.route("**/fixture/backend-retry", (route) => {
 });
 await page.route("**/api/video/generate", (route) => {
   generated = route.request().postDataJSON();
-  const id = ["1760000000000-aabb1232", "1760000000000-aabb1233", clip.id][generationCount++];
+  const id = generated.requestId;
+  generationCount += 1;
+  if (generationCount === 3) {
+    clip.id = id;
+    clip.name = `wan-${id}.webm`;
+  }
   job = { ...idle, id, threadId: generated.threadId, startedAt: Date.now() / 1000 - 76, status: "running", phase: "Generating frames on Intel GPU…",
     logs: ["Preparing video…", "Loading Wan 2.2 on Intel GPU…", "Generating frames on Intel GPU…"] };
   return route.fulfill({ status: 202, json: { job } });

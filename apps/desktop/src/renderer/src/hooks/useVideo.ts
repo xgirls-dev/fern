@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fetchVideoStatus, mutateVideo, type VideoSnapshot } from "../lib/api";
+import { ApiResponseError, fetchVideoStatus, mutateVideo, VIDEO_REQUEST_TIMEOUT_MS, type VideoSnapshot } from "../lib/api";
 import { validateReference, type ReferenceAttachment } from "../lib/reference";
 import { notify } from "../lib/notifications";
 import { readThreadReferences, writeThreadReference } from "../lib/threads";
 import {
-  createVideoThread, loadVideoThreads, PREVIOUS_VIDEO_THREAD, saveVideoThreads, videoThreadTitle, type VideoThread,
+  createVideoThread, loadPendingVideoRequest, loadVideoThreads, PREVIOUS_VIDEO_THREAD,
+  savePendingVideoRequest, saveVideoThreads, videoThreadTitle, type PendingVideoRequest, type VideoThread,
 } from "../lib/videoThreads";
 
 export const MIN_VIDEO_STEPS = 1;
@@ -49,7 +50,14 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const error = threadError?.id === activeId ? threadError.message : "";
   const setError = (message: string) => setThreadError({ id: activeId, message });
   const [connectionError, setConnectionError] = useState("");
-  const [pending, setPending] = useState(false);
+  const [mutating, setMutating] = useState(false);
+  const [rememberedRequest, setRememberedRequest] = useState(loadPendingVideoRequest);
+  const pendingRequest = useRef(rememberedRequest);
+  const rememberRequest = useCallback((request: PendingVideoRequest | null) => {
+    pendingRequest.current = request;
+    setRememberedRequest(request);
+    try { savePendingVideoRequest(request); } catch { /* The current window can still track the request. */ }
+  }, []);
   const [statusConfirmed, setStatusConfirmed] = useState(false);
   const [interruptedThreadId, setInterruptedThreadId] = useState<string | null>(null);
   const operation = useRef<number | null>(null);
@@ -60,6 +68,8 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const job = snapshot?.job;
   const jobId = job?.id;
   const jobThreadId = jobId ? job?.threadId ?? PREVIOUS_VIDEO_THREAD : null;
+  const checkingReceipt = !!rememberedRequest && rememberedRequest.id !== jobId;
+  const pending = mutating || checkingReceipt;
   const activeJob = jobThreadId === activeId ? job : undefined;
   const activeClips = snapshot?.clips.filter((clip) => (clip.threadId ?? PREVIOUS_VIDEO_THREAD) === activeId);
   const hasPreviousClips = snapshot?.clips.some((clip) => !clip.threadId || clip.threadId === PREVIOUS_VIDEO_THREAD);
@@ -175,24 +185,24 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     revision.current += 1;
     operation.current = null;
     needsHistory.current = true;
-    setPending(false);
+    setMutating(false);
     setStatusConfirmed(false);
     setConnectionError("");
     setThreadError(undefined);
   }, [ready]);
 
   useEffect(() => {
-    if (!ready || (!visible && !running)) return;
+    if (!ready || (!visible && !running && !rememberedRequest)) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
       if (!active) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { void poll(); }, running ? 900 : 4000);
+      timer = setTimeout(() => { void poll(); }, running || checkingReceipt ? 900 : 4000);
     };
     async function poll() {
       if (!active) return;
-      if (typeof document !== "undefined" && document.hidden && !running) {
+      if (typeof document !== "undefined" && document.hidden && !running && !rememberedRequest) {
         return;
       }
       if (operation.current !== null) {
@@ -201,14 +211,28 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       }
       const current = revision.current;
       try {
-        const data = await fetchVideoStatus(running && !needsHistory.current);
-        if (!active || current !== revision.current || operation.current !== null) return;
-        if (needsHistory.current) {
+        const waiting = pendingRequest.current;
+        const startedPollAt = Date.now();
+        const data = await fetchVideoStatus(running && !needsHistory.current && !checkingReceipt);
+        if (!active || current !== revision.current || operation.current !== null || waiting !== pendingRequest.current) return;
+        if (waiting && data.job.id === waiting.id && data.job.threadId === waiting.threadId) {
+          if (data.job.status === "running" || data.job.status === "stopping") {
+            if (!waiting.admitted) rememberRequest({ ...waiting, admitted: true });
+          } else {
+            rememberRequest(null);
+          }
+        } else if (waiting && data.clips) {
+          const saved = data.clips.some((clip) => clip.id === waiting.id && clip.threadId === waiting.threadId);
+          if (saved || waiting.admitted || startedPollAt >= waiting.admitBefore) {
+            setInterruptedThreadId(saved ? null : waiting.threadId);
+            rememberRequest(null);
+          }
+        } else if (!waiting && needsHistory.current) {
           // A clip may have reached disk before the service could report completion.
           setInterruptedThreadId(running && jobId && data.job.id !== jobId && !data.clips?.some((clip) => clip.id === jobId)
             ? jobThreadId : null);
-          needsHistory.current = false;
         }
+        needsHistory.current = false;
         setSnapshot((prev) => {
           const next = { ...data, clips: data.clips ?? prev?.clips ?? [] };
           if (prev && JSON.stringify(prev) === JSON.stringify(next)) return prev;
@@ -219,7 +243,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       } catch {
         if (active && current === revision.current) setConnectionError("Video status is unavailable. Reconnecting…");
       } finally {
-        if (active && (running || typeof document === "undefined" || !document.hidden)) {
+        if (active && (running || rememberedRequest || typeof document === "undefined" || !document.hidden)) {
           schedule();
         }
       }
@@ -229,7 +253,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       if (!document.hidden) {
         clearTimeout(timer);
         void poll();
-      } else if (!running) {
+      } else if (!running && !rememberedRequest) {
         clearTimeout(timer);
       }
     };
@@ -240,34 +264,52 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [ready, visible, running, jobId, jobThreadId]);
+  }, [ready, visible, running, checkingReceipt, rememberedRequest, jobId, jobThreadId, rememberRequest]);
 
   const update = useCallback(async (action: "generate" | "stop" | "remove", payload?: object): Promise<boolean> => {
     if (!available || operation.current !== null) return false;
     if (action === "stop" && (!running || !jobId)) return false;
+    if (action === "generate" && pendingRequest.current) return false;
     const request = ++revision.current;
     operation.current = request;
-    setPending(true);
+    setMutating(true);
     setThreadError(undefined);
-    if (action === "generate") setInterruptedThreadId(null);
+    let receipt: PendingVideoRequest | undefined;
+    if (action === "generate") {
+      const now = Date.now();
+      receipt = { id: `${now}-${crypto.randomUUID().slice(0, 8)}`, threadId: activeId,
+        admitBefore: now + VIDEO_REQUEST_TIMEOUT_MS, admitted: false };
+      rememberRequest(receipt);
+      setInterruptedThreadId(null);
+    }
     try {
-      const data = await mutateVideo(action, action === "stop" ? { jobId } : payload);
+      const data = await mutateVideo(action, action === "stop" ? { jobId }
+        : receipt ? { ...payload, requestId: receipt.id, admitBefore: receipt.admitBefore } : payload);
       if (operation.current === request) {
+        const waiting = pendingRequest.current;
+        if (waiting && data.job.id === waiting.id && data.job.threadId === waiting.threadId) {
+          const stillRunning = data.job.status === "running" || data.job.status === "stopping";
+          if (!stillRunning) rememberRequest(null);
+          else if (!waiting.admitted) rememberRequest({ ...waiting, admitted: true });
+        }
         setSnapshot((old) => (old ? { ...old, ...data } : old));
       }
       return true;
     } catch (cause) {
       if (operation.current === request) {
-        setThreadError({ id: activeId, message: cause instanceof Error ? cause.message : "The video operation failed." });
+        if (!receipt || (cause instanceof ApiResponseError && cause.status >= 400 && cause.status < 500)) {
+          if (receipt) rememberRequest(null);
+          setThreadError({ id: activeId, message: cause instanceof Error ? cause.message : "The video operation failed." });
+        }
       }
       return false;
     } finally {
       if (operation.current === request) {
         operation.current = null;
-        setPending(false);
+        setMutating(false);
       }
     }
-  }, [activeId, available, jobId, running]);
+  }, [activeId, available, jobId, running, rememberRequest]);
 
   const generate = () => {
     const requiresReference = format?.requiresReferenceImage !== false;
@@ -294,7 +336,8 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const reset = useCallback(() => {
     revision.current += 1;
     operation.current = null;
-    setPending(false);
+    setMutating(false);
+    rememberRequest(null);
     setStatusConfirmed(false);
     setInterruptedThreadId(null);
     setSnapshot(undefined);
@@ -305,13 +348,15 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     setReferences({ [thread.id]: null });
     setWorkspace({ activeId: thread.id, threads: [thread] });
     setThreadError(undefined);
-  }, [threads]);
+  }, [rememberRequest, threads]);
 
   return {
     workspace, activeThread, threads: namedThreads,
     newThread, selectThread, renameThread, deleteThread, hasPreviousClips,
     clips: snapshot?.clips, activeClips, model: activeModel, models, modelId, job, running, available,
-    activeJob, jobThreadId, activeRunning: running && jobThreadId === activeId, recovering: ready && !available && !!snapshot,
+    activeJob, jobThreadId, activeRunning: running && jobThreadId === activeId,
+    starting: mutating && checkingReceipt,
+    recovering: ready && ((!mutating && checkingReceipt) || (!available && !!snapshot)),
     pending, interrupted: interruptedThreadId === activeId, error,
     connectionError, setError, prompt, seed, frames,
     setPrompt: (value: string) => updateThread(activeId, (thread) => ({

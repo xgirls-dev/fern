@@ -15,6 +15,7 @@ VIDEO_JOB_ID = re.compile(r"[0-9]{13}-[a-f0-9]{8}")
 VIDEO_THREAD_ID = re.compile(r"video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
 MAX_ACTIVITY_LINES = 120
 MAX_RUNTIME_LOG_BYTES = 128 * 1024
+MISSING_VIDEO = "The saved video file is unavailable."
 
 
 def align_video_dimension(value, step):
@@ -58,17 +59,52 @@ class VideoJobs:
             identifier = path.stem
             if not VIDEO_JOB_ID.fullmatch(identifier):
                 continue
-            try:
-                record = json.loads(path.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                continue
-            name = record.get("name")
-            if not isinstance(name, str) or name not in (f"wan-{identifier}.mp4", f"wan-{identifier}.webm"):
-                continue
-            if not (self.outputs / name).is_file():
-                continue
-            records.append(record)
+            record = self._read_record(identifier)
+            if record and (self.outputs / record["name"]).is_file():
+                records.append(record)
         return records
+
+    def _read_record(self, identifier):
+        try:
+            record = json.loads((self.metadata / f"{identifier}.json").read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return None
+        if isinstance(record, dict) and record.get("name") in (f"wan-{identifier}.mp4", f"wan-{identifier}.webm"):
+            return record
+        return None
+
+    @staticmethod
+    def _validate_request_id(identifier):
+        if identifier is not None and (not isinstance(identifier, str) or not VIDEO_JOB_ID.fullmatch(identifier)):
+            raise ValueError("Choose a valid video request ID.")
+
+    def replay(self, identifier, thread_id):
+        self._validate_request_id(identifier)
+        with self.lock:
+            return self._replay_locked(identifier, thread_id)
+
+    def _replay_locked(self, identifier, thread_id):
+        if identifier is None:
+            return None
+        if self.job["id"] == identifier:
+            if self.job["threadId"] != thread_id:
+                raise ValueError("This video request belongs to another thread.")
+            output = self.job["output"]
+            if output and not (self.outputs / output["name"]).is_file():
+                return {**self.job, "status": "failed", "output": None, "error": MISSING_VIDEO}
+            return dict(self.job)
+        if record := self._read_record(identifier):
+            if record.get("threadId") != thread_id:
+                raise ValueError("This video request belongs to another thread.")
+            exists = (self.outputs / record["name"]).is_file()
+            return {
+                "id": identifier, "threadId": thread_id, "status": "complete" if exists else "failed",
+                "startedAt": None, "phase": None, "logs": [], "output": record if exists else None,
+                "error": None if exists else MISSING_VIDEO,
+            }
+        if (self.metadata / f"{identifier}.json").exists() or (self.cache / f"video-{identifier}").exists():
+            raise ValueError("This video request was already used. Check Video history before trying again.")
+        return None
 
     def start(self, request, release_models):
         from intel_media import VIDEO_ID, VIDEO_IDS
@@ -77,6 +113,8 @@ class VideoJobs:
         thread_id = request.get("threadId")
         if thread_id is not None and (not isinstance(thread_id, str) or not VIDEO_THREAD_ID.fullmatch(thread_id)):
             raise ValueError("Choose a valid video thread.")
+        identifier = request.get("requestId")
+        self._validate_request_id(identifier)
         if model_id not in VIDEO_IDS:
             raise ValueError("Choose a supported video model.")
         spec = INTEL_MEDIA_CATALOG[model_id]
@@ -105,10 +143,15 @@ class VideoJobs:
             "enableAudio": enable_audio,
         }
         with self.lock:
+            if existing := self._replay_locked(identifier, thread_id):
+                return existing
             if self.job["status"] in ("running", "stopping"):
                 raise ValueError("A video job is already running.")
             started_at = time.time()
-            identifier = f"{int(started_at * 1000)}-{uuid.uuid4().hex[:8]}"
+            deadline = request.get("admitBefore")
+            if deadline is not None and (type(deadline) is not int or deadline <= started_at * 1000):
+                raise ValueError("The request timed out before the video could start. Try again.")
+            identifier = identifier or f"{int(started_at * 1000)}-{uuid.uuid4().hex[:8]}"
             event = threading.Event()
             self.cancel = event
             self.job.update(id=identifier, threadId=thread_id, startedAt=started_at, status="running",

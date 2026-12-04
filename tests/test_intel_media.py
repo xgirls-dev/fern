@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -265,6 +266,58 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(record["device"], "INTEL_GPU")
             restored.remove(record["id"])
             self.assertEqual(restored.history(), [])
+
+    def test_video_request_replay_returns_the_original_clip_across_restarts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = (root / "cache", root / "data", root / "outputs")
+            started = threading.Event()
+            release = threading.Event()
+            runtime = Mock()
+
+            def render(_request, stage, _event, _progress):
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("The replay test did not release the render.")
+                source = stage / "video.webm"
+                source.write_bytes(b"rendered once")
+                return source, 1
+
+            runtime.generate_video.side_effect = render
+            jobs = VideoJobs(runtime, *paths)
+            request = {
+                "requestId": "1760000000000-1234abcd",
+                "admitBefore": int(time.time() * 1000) + 30_000,
+                "threadId": "video-12345678-1234-1234-1234-123456789abc",
+                "prompt": "A fox turns.", "seed": 42, "reference": Image.new("RGB", (8, 8)),
+            }
+            admitted = jobs.start(request, Mock())
+            self.assertEqual(admitted["id"], request["requestId"])
+            worker = jobs.worker
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertEqual(jobs.start({**request, "admitBefore": 1}, Mock())["id"], admitted["id"])
+                with self.assertRaisesRegex(ValueError, "belongs to another thread"):
+                    jobs.replay(admitted["id"], "video-previous")
+            finally:
+                release.set()
+                worker.join(timeout=5)
+            restored = VideoJobs(runtime, *paths)
+            replayed = restored.start({**request, "admitBefore": 1}, Mock())
+            self.assertEqual(replayed["status"], "complete")
+            self.assertEqual(replayed["output"]["id"], admitted["id"])
+            self.assertEqual(len(restored.history()), 1)
+            (root / "outputs" / replayed["output"]["name"]).unlink()
+            missing = restored.start(request, Mock())
+            self.assertEqual(missing["status"], "failed")
+            self.assertEqual(jobs.replay(admitted["id"], request["threadId"]), {
+                **jobs.snapshot(), "status": "failed", "output": None, "error": "The saved video file is unavailable.",
+            })
+            self.assertIsNone(missing["output"])
+            self.assertIn("unavailable", missing["error"])
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                restored.start({**request, "requestId": "1760000000001-1234abcd", "admitBefore": 1}, Mock())
+            runtime.generate_video.assert_called_once()
 
     def test_video_cleanup_failure_keeps_the_actual_error_and_runtime_log(self):
         cleanup = "[E] backend cleanup failed: resource deadlock would occur --- ggml_extend_backend.cpp:925"

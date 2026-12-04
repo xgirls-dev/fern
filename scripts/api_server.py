@@ -3521,13 +3521,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(202, receipt)
 
     def start_video(self, payload: dict[str, Any]) -> None:
-        if (
-            VIDEO_JOBS.running() or flux_job_snapshot()["status"] == "running" or text_job_running()
-            or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading()
-            or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running()
-        ):
-            self.send_json(409, {"error": "Finish or stop the current job before generating video."})
-            return
+        request_id = payload.get("requestId")
+        thread_id = payload.get("threadId")
+        with JOB_ADMISSION_LOCK:
+            if existing := VIDEO_JOBS.replay(request_id, thread_id):
+                self.send_json(202, {"job": existing})
+                return
+            if (
+                VIDEO_JOBS.running() or flux_job_snapshot()["status"] == "running" or text_job_running()
+                or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading()
+                or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running()
+            ):
+                self.send_json(409, {"error": "Finish or stop the current job before generating video."})
+                return
         raw_device = str(payload.get("device", "AUTO")).upper()
         if raw_device not in ("AUTO", "GPU", "INTEL_GPU", "CPU", "NVIDIA_GPU"):
             raise ValueError("Choose Auto or Intel GPU to generate video.")
@@ -3589,6 +3595,9 @@ class Handler(BaseHTTPRequestHandler):
             MODEL_DECK.close_all()
             flux2.release_pipeline()
         with JOB_ADMISSION_LOCK:
+            if existing := VIDEO_JOBS.replay(request_id, thread_id):
+                self.send_json(202, {"job": existing})
+                return
             if (
                 VIDEO_JOBS.running() or flux_job_snapshot()["status"] == "running" or text_job_running()
                 or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading()
@@ -3598,7 +3607,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             job_snapshot = VIDEO_JOBS.start({
                 "model": model_id,
-                "threadId": payload.get("threadId"),
+                "threadId": thread_id, "requestId": request_id, "admitBefore": payload.get("admitBefore"),
                 "prompt": prompt.strip(), "seed": seed, "reference": frame,
                 "frames": payload.get("frames", spec["frames"]),
                 "width": target_w, "height": target_h,

@@ -119,7 +119,8 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
     && !pending && !video.loadingReference && !video.referenceUnavailable && video.stepsValid;
   const stepSummary = video.stepsValid && video.steps !== undefined ? ` · ${video.steps} steps` : "";
-  const serviceStatus = backendConnecting ? "Connecting to the local service…" : recovering ? "Checking for your last clip…" : null;
+  const serviceStatus = backendConnecting ? "Connecting to the local service…"
+    : video.starting ? "Starting video…" : recovering ? "Checking for your last clip…" : null;
   useEffect(() => heading.current?.focus(), []);
 
   async function attach(file: File | undefined) {

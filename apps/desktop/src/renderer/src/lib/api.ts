@@ -120,6 +120,12 @@ export async function stopGeneration(): Promise<void> {
   }
 }
 
+export class ApiResponseError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!apiBaseUrl && typeof window !== "undefined" && typeof window.studio?.getApiBaseUrl === "function") {
     try {
@@ -134,7 +140,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     await response.json().catch(() => ({ error: "Request failed" })),
   );
   if (!response.ok) {
-    throw new Error(data.error || "Request failed.");
+    throw new ApiResponseError(data.error || "Request failed.", response.status);
   }
   return data as T;
 }
@@ -542,10 +548,12 @@ export function fetchVideoStatus(jobOnly: boolean): Promise<Omit<VideoSnapshot, 
   return requestJson(jobOnly ? "/api/video/status?job=1" : "/api/video/status", { signal: AbortSignal.timeout(5000) });
 }
 
+export const VIDEO_REQUEST_TIMEOUT_MS = 30_000;
+
 export function mutateVideo(action: "generate" | "stop" | "remove", payload?: object): Promise<Pick<VideoSnapshot, "job"> & Partial<Pick<VideoSnapshot, "clips">>> {
   return requestJson(`/api/video/${action}`, {
     method: "POST",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(VIDEO_REQUEST_TIMEOUT_MS),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });

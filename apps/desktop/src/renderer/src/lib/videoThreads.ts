@@ -1,6 +1,8 @@
 export const PREVIOUS_VIDEO_THREAD = "video-previous";
 const KEY = "fern-video-threads:v1";
+const PENDING_KEY = "fern-video-pending:v1";
 const VIDEO_THREAD_ID = /^video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+const VIDEO_REQUEST_ID = /^[0-9]{13}-[a-f0-9]{8}$/;
 
 const draftDefaults = {
   prompt: "",
@@ -25,6 +27,30 @@ export interface VideoThread extends Readonly<typeof draftDefaults> {
 export interface VideoThreadWorkspace {
   activeId: string;
   threads: VideoThread[];
+}
+
+export interface PendingVideoRequest {
+  id: string;
+  threadId: string;
+  admitBefore: number;
+  admitted: boolean;
+}
+
+export function loadPendingVideoRequest(): PendingVideoRequest | null {
+  try {
+    const request = JSON.parse(localStorage.getItem(PENDING_KEY) ?? "null");
+    if (request && typeof request.id === "string" && VIDEO_REQUEST_ID.test(request.id) &&
+        typeof request.threadId === "string" && VIDEO_THREAD_ID.test(request.threadId) &&
+        Number.isSafeInteger(request.admitBefore) && typeof request.admitted === "boolean") return request;
+  } catch {
+    // A damaged receipt must not prevent reopening the video workspace.
+  }
+  return null;
+}
+
+export function savePendingVideoRequest(request: PendingVideoRequest | null) {
+  if (request) localStorage.setItem(PENDING_KEY, JSON.stringify(request));
+  else localStorage.removeItem(PENDING_KEY);
 }
 
 export function createVideoThread(id = `video-${crypto.randomUUID()}`): VideoThread {
