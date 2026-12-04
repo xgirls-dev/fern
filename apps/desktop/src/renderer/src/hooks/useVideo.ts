@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchVideoStatus, mutateVideo, type VideoSnapshot } from "../lib/api";
-import type { ReferenceAttachment } from "../lib/reference";
+import { validateReference, type ReferenceAttachment } from "../lib/reference";
 import { notify } from "../lib/notifications";
 import { readThreadReferences, writeThreadReference } from "../lib/threads";
 import {
@@ -9,6 +9,8 @@ import {
 
 export const MIN_VIDEO_STEPS = 1;
 export const MAX_VIDEO_STEPS = 20;
+
+type VideoReference = ReferenceAttachment | "unavailable" | null;
 
 export function alignVideoDimension(value: number, step: number): number {
   return Math.max(256, Math.min(1280, Math.ceil(value / step) * step));
@@ -38,8 +40,10 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const { activeId, threads } = workspace;
   const draft = threads.find((thread) => thread.id === activeId) ?? threads[0];
   const { prompt, seed, selectedModelId, selectedFrames, stepOverride, qualityPreset, enableAudio, aspectPreset, width, height } = draft;
-  const [references, setReferences] = useState<Record<string, ReferenceAttachment | null>>({});
-  const reference = references[activeId] ?? undefined;
+  const [references, setReferences] = useState<Record<string, VideoReference>>({});
+  const savedReference = references[activeId];
+  const reference = savedReference === "unavailable" ? undefined : savedReference ?? undefined;
+  const referenceUnavailable = savedReference === "unavailable";
   const loadingReference = !Object.hasOwn(references, activeId);
   const [threadError, setThreadError] = useState<{ id: string; message: string }>();
   const error = threadError?.id === activeId ? threadError.message : "";
@@ -105,24 +109,22 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     if (!loadingReference) return;
     const version = referenceRevision.current;
     let current = true;
-    const finish = (attachment: ReferenceAttachment | null) => {
+    const finish = (attachment: VideoReference) => {
       if (!current || version !== referenceRevision.current) return;
       setReferences((old) => Object.hasOwn(old, activeId) ? old : { ...old, [activeId]: attachment });
     };
-    void readThreadReferences(activeId).then(([saved]) => {
-      finish(saved ?? null);
-    }).catch(() => {
-      if (current) notify("Could not read the video’s first frame.", "error");
-      finish(null);
-    });
+    void readThreadReferences(activeId).then(async ([saved]) => {
+      if (!saved) {
+        finish(draft.referenceLabel ? "unavailable" : null);
+      } else if (/^data:image\/(?:png|jpeg|webp);base64,/i.test(saved.dataUrl)) {
+        await validateReference(saved.dataUrl);
+        finish(saved);
+      } else {
+        finish("unavailable");
+      }
+    }).catch(() => finish("unavailable"));
     return () => { current = false; };
-  }, [activeId, loadingReference]);
-
-  const setReference = (value?: ReferenceAttachment, id = activeId, version = referenceRevision.current) => {
-    if (version !== referenceRevision.current || removedThreadIds.current.has(id)) return;
-    setReferences((old) => ({ ...old, [id]: value ?? null }));
-    void writeThreadReference(id, value ? [value] : []).catch(() => notify("Could not save the video’s first frame.", "error"));
-  };
+  }, [activeId, draft.referenceLabel, loadingReference]);
 
   const newThread = useCallback(() => {
     const thread = createVideoThread();
@@ -140,6 +142,13 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     setWorkspace((old) => ({
       ...old, threads: old.threads.map((thread) => thread.id === id ? { ...thread, ...changes(thread) } : thread),
     }));
+  };
+
+  const setReference = (value?: ReferenceAttachment, id = activeId, version = referenceRevision.current) => {
+    if (version !== referenceRevision.current || removedThreadIds.current.has(id)) return;
+    setReferences((old) => ({ ...old, [id]: value ?? null }));
+    updateThread(id, () => ({ referenceLabel: value?.label }));
+    void writeThreadReference(id, value ? [value] : []).catch(() => notify("Could not save the video’s first frame.", "error"));
   };
 
   const setField = <K extends keyof VideoThread>(key: K, value: VideoThread[K]) => {
@@ -262,7 +271,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
 
   const generate = () => {
     const requiresReference = format?.requiresReferenceImage !== false;
-    if (running || loadingReference || !stepsValid || (requiresReference && !reference) || !prompt.trim()) return;
+    if (running || loadingReference || referenceUnavailable || !stepsValid || (requiresReference && !reference) || !prompt.trim()) return;
     const value = Number(seed);
     if (!seed.trim() || !Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) {
       setError("Use a whole-number seed from 0 to 2,147,483,647.");
@@ -322,6 +331,6 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     aspectPreset, setAspectPreset: (value: string) => setField("aspectPreset", value),
     width, setWidth: (value: number) => setField("width", value),
     height, setHeight: (value: number) => setField("height", value),
-    reference, loadingReference, setReference, referenceVersion: referenceRevision.current, generate, update, reset,
+    reference, loadingReference, referenceUnavailable, setReference, referenceVersion: referenceRevision.current, generate, update, reset,
   };
 }

@@ -19,6 +19,7 @@ export interface VideoThread extends Readonly<typeof draftDefaults> {
   renamed?: boolean;
   selectedFrames?: number;
   stepOverride?: string;
+  referenceLabel?: string;
 }
 
 export interface VideoThreadWorkspace {
@@ -45,7 +46,12 @@ export function restoreVideoThreads(value: unknown): VideoThreadWorkspace | unde
   ))) return;
   const ids = new Set(threads.map(({ id }) => id));
   if (typeof activeId === "string" && ids.has(activeId) && ids.size === threads.length) {
-    return { activeId, threads };
+    return {
+      activeId,
+      threads: threads.map((thread) =>
+        thread.referenceLabel === undefined || typeof thread.referenceLabel === "string"
+          ? thread : { ...thread, referenceLabel: undefined }),
+    };
   }
 }
 

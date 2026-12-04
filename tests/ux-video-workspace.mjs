@@ -26,6 +26,7 @@ let job = idle;
 let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip." }];
 let installed = true;
 let driverUnavailable = true;
+let firstFrameOptional = false;
 const driverReason = "No Intel Vulkan GPU was found. Update the Intel graphics driver, restart Fern, and retry.";
 let generated;
 let generationCount = 0;
@@ -57,7 +58,9 @@ await page.route("**/api/video/status*", (route) => {
     json: { job, clips: jobOnly ? null : clips,
       model: { installed, runtimeReady: installed && !driverUnavailable, platformSupported: true,
         runtimeNote: driverUnavailable ? driverReason : "Install Wan 2.2 Turbo in Models before generating.",
-        setupUnavailableReason: driverUnavailable ? driverReason : null } },
+        setupUnavailableReason: driverUnavailable ? driverReason : null,
+        ...(firstFrameOptional ? { videoFormat: { width: 544, height: 704, fps: 16, frameOptions: [21],
+          defaultFrames: 21, requiresReferenceImage: false } } : {}) } },
   });
 });
 await page.route("**/fixture/backend-retry", (route) => {
@@ -271,6 +274,57 @@ try {
   await expect(scrollback.locator(".activity-terminal-job")).toHaveCount(3);
   await expect(resizeActivity).toHaveAttribute("aria-valuenow", "192");
   await page.screenshot({ path: `${dir}/video-activity-narrow.png` });
+
+  const saveFrame = async (damaged) => {
+    await page.evaluate(({ id, damaged }) => new Promise((resolve, reject) => {
+      const request = indexedDB.open("fern-thread-references", 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        const transaction = db.transaction("images", "readwrite");
+        const images = transaction.objectStore("images");
+        if (damaged) images.put([{ label: "reference.png", dataUrl: "data:image/png;base64,YmFk" }], id);
+        else images.delete(id);
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+      };
+    }), { id: clip.threadId, damaged });
+  };
+  const missingFrame = page.getByRole("alert").filter({ hasText: "The saved first frame is unavailable." });
+  firstFrameOptional = true;
+  await saveFrame(true);
+  await page.evaluate((id) => {
+    const key = "fern-video-threads:v1";
+    const workspace = JSON.parse(localStorage.getItem(key));
+    delete workspace.threads.find((thread) => thread.id === id).referenceLabel;
+    localStorage.setItem(key, JSON.stringify(workspace));
+  }, clip.threadId);
+  await page.reload();
+  await expect(missingFrame).toBeVisible();
+  await expect(motion).toHaveValue(clip.prompt);
+  await expect(begin).toBeDisabled();
+  await motion.press("Control+Enter");
+  await expect(page.getByRole("img", { name: "First frame cropped to the output dimensions" })).toHaveCount(0);
+  await page.locator('input[type="file"][aria-label="Choose first frame"]').setInputFiles({
+    name: "replacement.png", mimeType: "image/png", buffer: frame,
+  });
+  await expect(page.getByText("replacement.png", { exact: true })).toBeVisible();
+  await expect(missingFrame).toHaveCount(0);
+  await expect(begin).toBeEnabled();
+  await saveFrame(false);
+  await page.reload();
+  await expect(missingFrame).toBeVisible();
+  await expect(begin).toBeDisabled();
+  await page.screenshot({ path: `${dir}/video-first-frame-recovery.png` });
+  await page.getByRole("button", { name: "Remove", exact: true }).press("Enter");
+  await expect(page.getByRole("button", { name: "Choose first frame", exact: true })).toBeFocused();
+  await expect(begin).toBeEnabled();
+  await page.reload();
+  await expect(missingFrame).toHaveCount(0);
+  await expect(begin).toBeEnabled();
+  await expect(motion).toHaveValue(clip.prompt);
+  assert.equal(generationCount, 3);
+
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Delete clip" }).click();
   await page.getByText("Generated clips appear here.").waitFor();
@@ -292,7 +346,7 @@ try {
   await toggleActivity.click();
   await expect(scrollback).toContainText("No generation activity yet.");
   assert.deepEqual(errors, []);
-  console.log("Video setup, generation, Stop, service recovery, persistent activity, export, narrow layout, deletion and local reset passed.");
+  console.log("Video setup, generation, Stop, service and first frame recovery, persistent activity, export, narrow layout, deletion and local reset passed.");
 } finally {
   await close();
 }

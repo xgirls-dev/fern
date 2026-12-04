@@ -65,11 +65,13 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
     setSelectedModelId, available, recovering, pending, interrupted, error, connectionError, reference, frames, jobThreadId } = video;
   const format = model?.videoFormat;
   const requiresReference = format?.requiresReferenceImage !== false;
+  const referenceLabel = reference?.label ?? activeThread.referenceLabel;
   const modelLabel = model?.label ?? (modelId === "ltx23-distilled" ? "LTX-2.3 Distilled · Light" : "Wan 2.2 Turbo");
   const [selected, setSelected] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const firstFrameButton = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
@@ -109,7 +111,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
     ? [job.output, ...(clips ?? [])] : clips ?? [];
   const clip = allClips.find((item) => item.id === selected) ?? allClips[0];
   const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
-    && !pending && !video.loadingReference && video.stepsValid;
+    && !pending && !video.loadingReference && !video.referenceUnavailable && video.stepsValid;
   const stepSummary = video.stepsValid && video.steps !== undefined ? ` · ${video.steps} steps` : "";
   const serviceStatus = backendConnecting ? "Connecting to the local service…" : recovering ? "Checking for your last clip…" : null;
   useEffect(() => heading.current?.focus(), []);
@@ -215,15 +217,22 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
               <span className="video-field-label" id="video-reference-label">
                 {requiresReference ? "First frame" : "First frame (optional · leave blank for text-to-video)"}
               </span>
-              <button type="button" className={`video-reference${reference ? " has-reference" : ""}`}
-                aria-label={reference ? "Replace first frame" : "Choose first frame"}
+              <button ref={firstFrameButton} type="button" className={`video-reference${reference ? " has-reference" : ""}`}
+                aria-label={reference || video.referenceUnavailable ? "Replace first frame" : "Choose first frame"}
                 onClick={() => input.current?.click()} onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => { event.preventDefault(); void attach(event.dataTransfer.files[0]); }}>
                 {reference ? <img alt="First frame cropped to the output dimensions" src={reference.dataUrl} /> :
-                  <><ImagePlus size={20} aria-hidden="true" /><span>Choose or drop an image</span><small>PNG, JPEG, or WebP · up to 10 MB</small></>}
+                  <><ImagePlus size={20} aria-hidden="true" /><span>{video.referenceUnavailable ? "Replace or drop an image" : "Choose or drop an image"}</span>
+                    <small>PNG, JPEG, or WebP · up to 10 MB</small></>}
               </button>
-              {reference ? <div className="video-reference-caption"><span title={reference.label}>{reference.label}</span>
-                <Button variant="ghost" className="ui-button--sm" onClick={() => video.setReference(undefined)}>Remove</Button></div> : null}
+              {video.loadingReference ? <p className="video-status" role="status">Restoring first frame…</p> : null}
+              {video.referenceUnavailable ? <ErrorMessage>The saved first frame is unavailable. Replace it or remove it.</ErrorMessage> : null}
+              {reference || video.referenceUnavailable ? <div className="video-reference-caption">
+                {referenceLabel ? <span title={referenceLabel}>{referenceLabel}</span> : null}
+                <Button variant="ghost" className="ui-button--sm" onClick={() => {
+                  video.setReference(undefined);
+                  firstFrameButton.current?.focus({ preventScroll: true });
+                }}>Remove</Button></div> : null}
             </div>
             <div className="video-field">
               <label htmlFor="video-prompt">Motion prompt</label>
