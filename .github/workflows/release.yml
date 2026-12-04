@@ -128,6 +128,7 @@ jobs:
         if: needs.prepare.outputs.mode == 'verify'
         shell: pwsh
         env:
+          FERN_E2E_SOURCE_REVISION: ${{ needs.prepare.outputs.source }}
           FERN_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $setup = Join-Path $PWD "apps\desktop\release\Fern-Setup-$env:FERN_VERSION.exe"
@@ -173,11 +174,12 @@ jobs:
           persist-credentials: false
       - name: Build and verify the Omarchy package on Arch Linux
         env:
+          FERN_E2E_SOURCE_REVISION: ${{ needs.prepare.outputs.source }}
           FERN_VERIFY_MODEL_RECOVERY: ${{ needs.prepare.outputs.mode == 'verify' }}
         run: |
           mkdir -p "$RUNNER_TEMP/fern-omarchy"
           docker run --rm \
-            -e FERN_VERIFY_MODEL_RECOVERY \
+            -e FERN_VERIFY_MODEL_RECOVERY -e FERN_E2E_SOURCE_REVISION \
             -v "$PWD:/source:ro" \
             -v "$RUNNER_TEMP/fern-omarchy:/output" \
             archlinux:base-devel bash -euo pipefail -c '
@@ -200,7 +202,7 @@ jobs:
               if [[ "$FERN_VERIFY_MODEL_RECOVERY" == "true" ]]; then
                 result=0
                 runuser -u builder -- env FERN_E2E_EXECUTABLE=/usr/bin/fern FERN_E2E_PACKAGE_FILE="$PWD/${package[0]}" \
-                  FERN_E2E_ARTIFACTS=/home/builder/model-recovery \
+                  FERN_E2E_ARTIFACTS=/home/builder/model-recovery FERN_E2E_SOURCE_REVISION="$FERN_E2E_SOURCE_REVISION" \
                   dbus-run-session -- xvfb-run -a node apps/desktop/e2e/model-recovery.mjs || result=$?
                 if [[ -s /home/builder/model-recovery/model-recovery.json ]]; then
                   install -Dm644 /home/builder/model-recovery/model-recovery.json /output/model-recovery/model-recovery.json
@@ -250,6 +252,7 @@ jobs:
       - run: npm run package:linux
       - name: Verify packaged Linux AppImage
         env:
+          FERN_E2E_SOURCE_REVISION: ${{ needs.prepare.outputs.source }}
           FERN_VERIFY_MODEL_RECOVERY: ${{ needs.prepare.outputs.mode == 'verify' }}
         run: |
           appimage=(apps/desktop/release-linux/Fern-*-x86_64.AppImage)
@@ -314,11 +317,16 @@ jobs:
           FERN_E2E_EXECUTABLE="$PWD/$app_path/Contents/MacOS/Fern" node apps/desktop/e2e/macos-preview.mjs
       - name: Verify model recovery in the Apple Silicon preview
         if: needs.prepare.outputs.mode == 'verify'
+        env:
+          FERN_E2E_SOURCE_REVISION: ${{ needs.prepare.outputs.source }}
         run: |
           preview=(apps/desktop/release-macos/Fern-*-macOS-arm64-preview.zip)
           test "${#preview[@]}" -eq 1
           test -s "${preview[0]}"
-          FERN_E2E_EXECUTABLE="$PWD/apps/desktop/release-macos/mac-arm64/Fern.app/Contents/MacOS/Fern" \
+          extract_dir=$(mktemp -d)
+          trap 'rm -rf "$extract_dir"' EXIT
+          ditto -x -k "${preview[0]}" "$extract_dir"
+          FERN_E2E_EXECUTABLE="$extract_dir/Fern.app/Contents/MacOS/Fern" \
             FERN_E2E_PACKAGE_FILE="$PWD/${preview[0]}" node apps/desktop/e2e/model-recovery.mjs
       - uses: actions/upload-artifact@v4
         if: always() && needs.prepare.outputs.mode == 'verify'

@@ -32,7 +32,8 @@ const env = {
 };
 delete env.ELECTRON_RUN_AS_NODE;
 const report = { platform: process.platform, architecture: process.arch, packaged: Boolean(packaged),
-  sourceRevision: process.env.GITHUB_SHA ?? null, starterSource: seed ? "staged weights" : "catalog download", steps: {} };
+  sourceRevision: process.env.FERN_E2E_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? null,
+  starterSource: seed ? "staged weights" : "catalog download", steps: {} };
 
 const copyWeights = (source, target) => copyFile(source, target, constants.COPYFILE_FICLONE);
 const firstDraft = "Name only the capital of France.";
@@ -192,12 +193,10 @@ try {
   const starter = page.getByRole("region", { name: "Starter chat model" });
   await expect(starter.getByText(spec.name, { exact: true })).toBeVisible();
   await expect(starter.getByText(/491 MB.*Matched to your CPU/)).toBeVisible();
-  await starter.getByRole("button", { name: "Browse models", exact: true }).click();
-  report.setupOrigin = await page.evaluate(() => JSON.parse(localStorage.getItem("fern-model-setup:v1")));
-  await recommendedCard.getByRole("button", { name: /^(Download|Resume download)$/ }).click();
+  await starter.getByRole("button", { name: /^(Download & start chatting|Resume download)$/ }).press("Enter");
+  await expect(composer).toBeFocused();
   const managed = await waitForInstall("install");
   assert.equal((await status()).job.status, "idle");
-  await button("Use model in draft").click();
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue(firstDraft);
   const first = await reply(/\bParis\b/i, managed.id);

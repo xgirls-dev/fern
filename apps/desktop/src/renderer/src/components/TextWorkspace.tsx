@@ -1477,7 +1477,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                         variant="primary"
                         loading={Boolean(studio.modelAction)}
                         disabled={busy || Boolean(studio.modelAction)}
-                        onClick={() => void studio.installRecommendedModel(starterModel.id, false)}
+                        onClick={() => {
+                          inputRef.current?.focus({ preventScroll: true });
+                          void studio.installRecommendedModel(starterModel.id, false);
+                        }}
                       >
                         {!studio.modelAction ? <Download size={15} aria-hidden="true" /> : null}
                         <span>

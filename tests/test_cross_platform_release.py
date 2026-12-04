@@ -179,6 +179,13 @@ class CrossPlatformReleaseAuditTests(unittest.TestCase):
                 self.assertIn("needs.prepare.outputs.mode == 'verify'", proof["if"])
                 recovery = next(step for step in job["steps"] if "apps/desktop/e2e/model-recovery.mjs" in step.get("run", ""))
                 self.assertIn("FERN_E2E_PACKAGE_FILE", recovery["run"])
+                self.assertEqual(recovery["env"]["FERN_E2E_SOURCE_REVISION"], checkout["with"]["ref"])
+                if job_name == "omarchy-package":
+                    self.assertIn('-e FERN_E2E_SOURCE_REVISION', recovery["run"])
+                    self.assertIn('FERN_E2E_SOURCE_REVISION="$FERN_E2E_SOURCE_REVISION"', recovery["run"])
+                if job_name == "macos-arm64-package":
+                    self.assertIn('ditto -x -k "${preview[0]}" "$extract_dir"', recovery["run"])
+                    self.assertIn('FERN_E2E_EXECUTABLE="$extract_dir/Fern.app/Contents/MacOS/Fern"', recovery["run"])
         publisher = jobs["publish-packages"]
         self.assertEqual(set(publisher["needs"]), {"prepare", *packages})
         self.assertIn("needs.prepare.outputs.mode != 'verify'", publisher["if"])
