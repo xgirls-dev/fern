@@ -98,6 +98,7 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
   }));
   await page.addInitScript(
     ({ firstRun, threads, platform, legacyTextWorkspace, holdApiOnReload, backendStartupFailure }) => {
+      if (window !== window.top) return;
       let maximized = false;
       const maximizedListeners = new Set();
       const holdApi = holdApiOnReload && sessionStorage.getItem("fern-fixture-hold-api") === "1";

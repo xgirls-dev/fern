@@ -7,6 +7,14 @@
   "workspaces": [
     "apps/*"
   ],
+  "overrides": {
+    "micromark-extension-math": {
+      "katex": "0.19.1"
+    },
+    "rehype-katex": {
+      "katex": "0.19.1"
+    }
+  },
   "scripts": {
     "dev": "npm run dev --workspace @fern/desktop",
     "start": "npm run start --workspace @fern/desktop",
