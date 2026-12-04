@@ -52,6 +52,25 @@ def _prefers_vulkan_for_non_intel_gpu() -> bool:
     return False
 
 
+def _effective_gguf_load_options(options: dict[str, Any]) -> dict[str, Any]:
+    # Pinned llama-server defaults. Explicit GPU layer counts retain their
+    # placement guarantees even when automatic fit would choose the same count.
+    layers = options.get("gpuLayers")
+    prompt_batch = options.get("promptBatch", 2048)
+    effective = {
+        "gpuLayers": "auto" if layers is None else layers,
+        "flashAttention": options.get("flashAttention", "auto"),
+        "promptBatch": prompt_batch,
+        "microBatch": min(prompt_batch, options.get("microBatch", 512)),
+        "keyCacheType": options.get("keyCacheType", "f16"),
+        "valueCacheType": options.get("valueCacheType", "f16"),
+        "offloadKvCache": options.get("offloadKvCache") is not False,
+    }
+    if path := options.get("draftModelPath"):
+        effective.update(draftModelPath=path, draftMax=options.get("draftMax"))
+    return effective
+
+
 def run_gguf(file: Path, device: str, projector: Path | None) -> int:
     from chat_context import DEFAULT_CONTEXT_SIZE
     from gguf_runtime import CompletionCancellation, GGUFComputeError, GGUFServer, ensure_runtime, windows_arc_b390
@@ -84,6 +103,7 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
 
     threading.Thread(target=read_requests, daemon=True).start()
     server = None
+    loaded_request_profile = None
     loaded_projector = None
     arc_b390 = None
 
@@ -116,19 +136,34 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 load_options = request.get("loadOptions") or {}
                 if has_images and not projector:
                     raise ValueError("Add the model's vision projector before sending an image.")
-                if device not in ("AUTO", "GPU", "CPU"):
+                requested_device = request.get("device", device)
+                if requested_device not in ("AUTO", "GPU", "CPU"):
                     raise ValueError("Choose Auto, Intel GPU, or CPU.")
                 emit({"type": "phase", "stage": "selecting-device"})
                 # The GGUF engine enumerates its own devices before loading the model.
                 # Importing Python OpenVINO here duplicates that check and can stall
                 # the worker during NumPy initialization on Windows.
-                target = "CPU" if device == "CPU" else "GPU"
+                gpu_layers = load_options.get("gpuLayers")
+                gpu_vision_required = vision and bool(request.get("requireGpuVision"))
+                target = "CPU" if requested_device == "CPU" or gpu_layers == 0 else "GPU"
+                if target == "CPU" and gpu_vision_required:
+                    raise ValueError("This image conversation requires GPU vision. Choose GPU layers in the chat model loader.")
+                allow_cpu_fallback = requested_device == "AUTO" and gpu_layers in (None, "auto") and not gpu_vision_required
+                request_profile = _effective_gguf_load_options(load_options)
                 same_configuration = (
                     server is not None and server.process is not None and server.process.poll() is None
-                    and server.context_size == context_size and server.load_options == load_options
+                    and server.context_size == context_size
+                    # A failed speculative draft can leave a healthy target running.
+                    and (request_profile == loaded_request_profile or request_profile == _effective_gguf_load_options(server.load_options))
                 )
                 preferred_vulkan = False
+                requires_vulkan = False
+                architecture = request.get("ggufArchitecture")
                 if target == "CPU":
+                    backend = "cpu"
+                elif same_configuration and server.backend == "cpu" and allow_cpu_fallback and not load_only:
+                    # Keep a working CPU fallback warm for follow-up replies.
+                    target = "CPU"
                     backend = "cpu"
                 elif sys.platform == "darwin":
                     backend = "metal"
@@ -138,10 +173,13 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 elif same_configuration and server.backend == "vulkan":
                     # The vision runtime also handles plain text. Keep its model loaded.
                     backend = "vulkan"
-                elif sys.platform == "win32" and request.get("ggufArchitecture") == "gemma4":
+                elif sys.platform == "win32" and architecture in ("gemma4", "gpt-oss", "qwen2"):
                     if arc_b390 is None:
                         arc_b390 = windows_arc_b390()
                     preferred_vulkan = arc_b390
+                    # On the B390, the pinned OpenVINO engine crashed warming up GPT-OSS
+                    # and corrupted Qwen2.5 replies with partial offload.
+                    requires_vulkan = preferred_vulkan and architecture in ("gpt-oss", "qwen2")
                     backend = "vulkan" if preferred_vulkan else ("vulkan" if _prefers_vulkan_for_non_intel_gpu() else "openvino")
                 elif _prefers_vulkan_for_non_intel_gpu():
                     preferred_vulkan = True
@@ -151,7 +189,7 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 requested_projector = projector if vision else None
 
                 def complete(engine: str, reuse: bool) -> dict[str, Any]:
-                    nonlocal server, loaded_projector, log_offset
+                    nonlocal server, loaded_request_profile, loaded_projector, log_offset
                     log_offset = None
                     emit({"type": "runtime", "backend": engine, "device": target})
                     gpu_projector = vision and (engine == "metal" or bool(request.get("requireGpuVision")))
@@ -180,10 +218,15 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                             gpu_projector=gpu_projector, load_options=load_options, on_phase=startup_phase,
                         )
                         load_timing.update(server.startup_timing)
+                        loaded_request_profile = request_profile
                         loaded_projector = requested_projector
+                        runtime_context = server.runtime_context
                         emit({"type": "residency", "model": {
                             "backend": engine, "device": target, "enginePid": server.process.pid,
                             "gguf": {"contextSize": server.context_size, "loadOptions": server.load_options},
+                            **({"modelPlacement": server.model_placement} if server.model_placement else {}),
+                            **({"runtimeContext": runtime_context} if isinstance(runtime_context, dict) and runtime_context else {}),
+                            **({"projectorDevice": "GPU" if gpu_projector else "CPU"} if loaded_projector else {}),
                         }})
                         load_timing["modelReadyMs"] = (time.perf_counter() - load_started) * 1000
                     if load_only:
@@ -204,26 +247,39 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 except InterruptedError:
                     raise
                 except (OSError, RuntimeError) as error:
-                    if preferred_vulkan and server is None and text_runtime_error_code(error) != OUT_OF_MEMORY:
+                    out_of_memory = text_runtime_error_code(error) == OUT_OF_MEMORY
+                    if out_of_memory and target == "GPU" and server is None and allow_cpu_fallback:
                         cancellation.check()
-                        arc_b390 = False
-                        startup_phase("setting-up-runtime", "Vulkan setup failed. Trying OpenVINO…")
-                        try:
-                            result = complete("openvino", False)
-                        except (OSError, RuntimeError):
-                            if device == "AUTO" and target == "GPU":
-                                target = "CPU"
-                                startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
-                                result = complete("cpu", False)
-                            else:
+                        target = "CPU"
+                        startup_phase("setting-up-runtime", "GPU memory could not be allocated. Loading on CPU…")
+                        result = complete("cpu", False)
+                    elif preferred_vulkan and server is None and not out_of_memory:
+                        cancellation.check()
+                        if requires_vulkan:
+                            if not allow_cpu_fallback:
                                 raise
-                    elif backend == "openvino" and target == "GPU" and server is None and text_runtime_error_code(error) != OUT_OF_MEMORY:
+                            target = "CPU"
+                            startup_phase("setting-up-runtime", "Vulkan GPU unavailable. Falling back to CPU…")
+                            result = complete("cpu", False)
+                        else:
+                            arc_b390 = False
+                            startup_phase("setting-up-runtime", "Vulkan setup failed. Trying OpenVINO…")
+                            try:
+                                result = complete("openvino", False)
+                            except (OSError, RuntimeError):
+                                if allow_cpu_fallback:
+                                    target = "CPU"
+                                    startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
+                                    result = complete("cpu", False)
+                                else:
+                                    raise
+                    elif backend == "openvino" and target == "GPU" and server is None and not out_of_memory:
                         cancellation.check()
                         startup_phase("setting-up-runtime", "OpenVINO GPU unavailable. Trying Vulkan…")
                         try:
                             result = complete("vulkan", False)
                         except (OSError, RuntimeError):
-                            if device == "AUTO":
+                            if allow_cpu_fallback:
                                 target = "CPU"
                                 startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
                                 result = complete("cpu", False)

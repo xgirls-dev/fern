@@ -1,3 +1,4 @@
+import { chooseChatModel } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
@@ -26,7 +27,7 @@ const send = page.getByRole("button", { name: "Send message", exact: true });
 const sendRevision = page.getByRole("button", { name: "Send revision", exact: true });
 async function selectModel(name) {
   await page.getByRole("button", { name: /^Text model:/ }).click();
-  await page.getByRole("menuitemradio", { name, exact: true }).click();
+  await chooseChatModel(page, name);
 }
 
 try {

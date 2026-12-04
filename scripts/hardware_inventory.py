@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import platform
 import re
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import lru_cache
 from typing import Any
 
 _CACHE_LOCK = threading.Lock()
@@ -176,6 +178,7 @@ def _probe_nvidia_gpus() -> list[dict[str, Any]]:
             "sharedBytes": None,
             "totalMemoryBytes": total_bytes,
             "availableMemoryBytes": free_bytes,
+            "freeMemoryBytes": free_bytes,
             "usedMemoryBytes": used_bytes,
             "utilizationPct": _maybe_int(parts[4]) if len(parts) > 4 else None,
             "temperatureC": _maybe_int(parts[5]) if len(parts) > 5 else None,
@@ -547,6 +550,33 @@ def _probe_apple_gpu(total_ram: int | None, avail_ram: int | None) -> list[dict[
         "backends": ["metal", "mlx"],
         "integrated": True,
     }]
+
+
+def experimental_intel_metal_budget() -> int | None:
+    if (sys.platform != "darwin" or platform.machine().lower() != "x86_64"
+            or not os.environ.get("FERN_EXPERIMENTAL_INTEL_MAC_GGUF_SERVER")):
+        return None
+    return _intel_metal_shared_memory()
+
+
+@lru_cache(maxsize=1)
+def _intel_metal_shared_memory() -> int | None:
+    """Read the legacy Intel driver's reported shared graphics capacity."""
+    try:
+        report = subprocess.run(
+            ["system_profiler", "-json", "SPDisplaysDataType"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+        displays = json.loads(report.stdout).get("SPDisplaysDataType", [])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    for display in displays:
+        if "intel" not in str(display.get("spdisplays_vendor", "")).lower():
+            continue
+        memory = re.fullmatch(r"(\d+(?:\.\d+)?)\s+(MB|GB)", str(display.get("spdisplays_vram_shared", "")))
+        if memory:
+            return int(float(memory[1]) * (1024**3 if memory[2] == "GB" else 1024**2))
+    return None
 
 
 def _probe_linux_vulkan_gpus() -> list[dict[str, Any]]:

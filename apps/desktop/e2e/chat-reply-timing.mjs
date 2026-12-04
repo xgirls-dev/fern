@@ -173,7 +173,10 @@ export async function chatApi(page, base, route, body) {
 
 export async function measureCachedConversation(page, readJob, { modelId, backend, device, supportsReasoning, onTurn }) {
   await page.getByRole("button", { name: "Chat settings", exact: true }).click();
-  await page.getByRole("spinbutton", { name: /^Context length/ }).fill("1536");
+  await page.getByRole("button", { name: "Configure chat model", exact: true }).click();
+  const loader = page.getByRole("dialog", { name: "Chat model loader", exact: true });
+  await loader.getByRole("spinbutton", { name: "Context length (tokens)" }).fill("1536");
+  await loader.getByRole("button", { name: /^Use (in chat|on next reply)$/ }).click();
   await page.getByRole("spinbutton", { name: /^Maximum output/ }).fill("24");
   await page.getByLabel("Temperature value", { exact: true }).fill("0");
   await page.getByRole("button", { name: "Close chat settings", exact: true }).click();

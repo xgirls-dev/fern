@@ -24,10 +24,12 @@ from pathlib import Path
 from PIL import Image
 
 from custom_image_registry import FAMILIES, MODEL_REGISTRY, is_gguf_id
+from memory_budget import available_system_ram_bytes
 from model_catalog import INTEL_MEDIA_CATALOG, installed
 from sana_sprint_worker import EVENT as SANA_EVENT, PROGRESS as SANA_PROGRESS
 from storage_manager import active_cache_workspace
 from text_model_download import download_file
+from text_runtime_errors import has_memory_failure
 from tts_generation_worker import TtsGenerationWorker
 
 
@@ -47,10 +49,16 @@ FLAGS = {
     "audio_vae": "--audio-vae", "embeddings_connectors": "--embeddings-connectors",
 }
 VIDEO_ID = "wan22-turbo"
-VIDEO_IDS = ("wan22-turbo", "ltx23-distilled")
+LTX_VIDEO_ID = "ltx23-distilled"
+VIDEO_IDS = (VIDEO_ID, LTX_VIDEO_ID)
 Z_IMAGE_ID = "z-image-turbo"
 SANA_RUNTIME_RESERVE_BYTES = 4 * 1024**3
+# The verified B390 LTX runs reached 22.4 GiB of private process memory at HD.
+LTX_VULKAN_ENCODER_FREE_RAM = 32 * 1024**3
+LTX_VULKAN_ENCODER_FAILURE = re.compile(r"\b(?:VK_ERROR_DEVICE_LOST|ErrorDeviceLost|failed to allocate)\b", re.IGNORECASE)
 SAMPLING_STEP = re.compile(r"(?:\|\s*|\bstep\s+)(\d+)\s*/\s*(\d+)(?=\s)", re.IGNORECASE)
+DECODE_TILE_COUNT = re.compile(r"\bprocessing (\d+) tiles?\b")
+DECODE_TILE_STEP = re.compile(r"\|[ =>]+\|\s*(\d+)\s*/\s*(\d+)(?=\s)")
 BACKEND_DEADLOCK = re.compile(r"^\[E\].*backend cleanup failed:.*resource deadlock would occur", re.IGNORECASE)
 
 
@@ -78,18 +86,21 @@ def stop_process(process):
 
 
 class IntelRuntimeExit(RuntimeError):
-    def __init__(self, code, output):
+    def __init__(self, code, output, *, cleanup_timed_out=False):
         self.output = output
+        self.cleanup_timed_out = cleanup_timed_out
         lines = output.strip().splitlines()
         errors = [line for line in lines if line.startswith(("[E]", SANA_EVENT, "ERROR:"))]
         self.cleanup_only = bool(errors) and all(BACKEND_DEADLOCK.match(line) for line in errors)
-        actionable = [line for line in errors if not BACKEND_DEADLOCK.match(line)]
-        detail = (actionable or errors or lines or [""])[-1][-480:]
+        self.actionable = [line for line in errors if not BACKEND_DEADLOCK.match(line)]
+        detail = (self.actionable or errors or lines or [""])[-1][-480:]
         super().__init__(f"Intel GPU runtime exited with code {code}. {detail}".strip())
 
 
-def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=None):
+def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=None, cleanup_grace=None):
     check_cancel(event)
+    cleanup_timed_out = False
+    cleanup_deadline = None
     with log_path.open("wb") as output:
         process = subprocess.Popen(
             command, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
@@ -100,18 +111,23 @@ def run_process(command, event, log_path, *, cwd, env=None, timeout=600, update=
             while process.poll() is None:
                 if event.wait(0.2):
                     check_cancel(event)
-                if deadline is not None and time.monotonic() > deadline:
+                now = time.monotonic()
+                if deadline is not None and now > deadline:
                     raise RuntimeError("The Intel GPU runtime timed out. Retry the operation.")
-                if update:
-                    update(log_path)
+                finalized = update(log_path) if update else False
+                if cleanup_deadline is not None and now >= cleanup_deadline:
+                    cleanup_timed_out = process.poll() is None
+                    break
+                if finalized and cleanup_grace is not None and cleanup_deadline is None:
+                    cleanup_deadline = now + cleanup_grace
         finally:
             stop_process(process)
     check_cancel(event)
     if update:
         update(log_path)
     result = log_path.read_text(encoding="utf-8", errors="replace")
-    if process.returncode:
-        raise IntelRuntimeExit(process.returncode, result)
+    if process.returncode or cleanup_timed_out:
+        raise IntelRuntimeExit(process.returncode, result, cleanup_timed_out=cleanup_timed_out)
     return result
 
 
@@ -277,32 +293,39 @@ class IntelMedia:
                           "runtimeReady": ready, "note": note, "supportsReferenceImage": True}],
         }
 
-    def runtime_ready(self):
+    def runtime_for(self, model):
+        if model == VIDEO_ID:
+            return self.runtime.with_name(f"sd-vulkan-{RUNTIME['wan']['sha256'][:12]}")
+        return self.runtime
+
+    def runtime_ready(self, runtime):
         try:
-            records = json.loads((self.runtime / "files.json").read_text())
+            records = json.loads((runtime / "files.json").read_text())
             return {"sd-cli.exe", "sd-server.exe", "ggml-vulkan.dll", "webm.dll"} <= records.keys() and all(
-                (self.runtime / name).stat().st_size == size for name, size in records.items()
+                (runtime / name).stat().st_size == size for name, size in records.items()
             )
         except (OSError, ValueError, AttributeError):
             return False
 
-    def ensure_runtime(self, event, log):
+    def ensure_runtime(self, event, log, model=None):
+        runtime = self.runtime_for(model)
+        package_spec = RUNTIME["wan"] if model == VIDEO_ID else RUNTIME
         with self.lock:
-            if self.runtime_ready():
+            if self.runtime_ready(runtime):
                 return
-            log("Downloading the Intel Vulkan media runtime…")
-            self.runtime.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=self.runtime.parent, prefix="sd-vulkan-") as scratch:
+            log("Downloading Wan’s Intel Vulkan runtime…" if model == VIDEO_ID else "Downloading the Intel Vulkan media runtime…")
+            runtime.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=runtime.parent, prefix="sd-vulkan-") as scratch:
                 stage = Path(scratch)
-                archive = stage / RUNTIME["file"]
+                archive = stage / package_spec["file"]
 
                 def progress(message):
                     check_cancel(event)
                     log(message)
 
-                download_file(RUNTIME["url"], archive, {
-                    "path": RUNTIME["file"], "size": RUNTIME["size"],
-                    "algorithm": "sha256", "digest": RUNTIME["sha256"],
+                download_file(package_spec["url"], archive, {
+                    "path": package_spec["file"], "size": package_spec["size"],
+                    "algorithm": "sha256", "digest": package_spec["sha256"],
                 }, progress)
                 check_cancel(event)
                 extract_root = (stage / "package").resolve()
@@ -321,9 +344,9 @@ class IntelMedia:
                 if not {"sd-cli.exe", "sd-server.exe", "ggml-vulkan.dll", "webm.dll"} <= records.keys():
                     raise RuntimeError("The verified Vulkan package is incomplete.")
                 (extracted / "files.json").write_text(json.dumps(records), encoding="utf-8")
-                if self.runtime.exists():
-                    shutil.rmtree(self.runtime)
-                extracted.rename(self.runtime)
+                if runtime.exists():
+                    shutil.rmtree(runtime)
+                extracted.rename(runtime)
 
     def preflight_install(self, model, stage, event, log):
         if model not in INTEL_MEDIA_CATALOG:
@@ -331,9 +354,9 @@ class IntelMedia:
         if not supported():
             raise RuntimeError(PLATFORM_NOTE)
         if model != "sana-sprint":
-            self.ensure_runtime(event, log)
+            self.ensure_runtime(event, log, model)
             log("Checking for an Intel Vulkan GPU…")
-            intel_vulkan_device(self.runtime / "sd-cli.exe")
+            intel_vulkan_device(self.runtime_for(model) / "sd-cli.exe")
 
     def prepare_install(self, model, stage, event, log):
         if model != "sana-sprint":
@@ -403,13 +426,17 @@ class IntelMedia:
             }
         return status
 
-    def arguments(self, model, event, log, *, enable_audio=True):
-        self.ensure_runtime(event, log)
+    def arguments(self, model, event, log, *, enable_audio=True, allow_gpu_text_encoder=False):
+        self.ensure_runtime(event, log, model)
         spec = self.image_spec(model)
         preset = spec["preset"]
-        device, gpu = intel_vulkan_device(self.runtime / "sd-cli.exe")
+        device, gpu = intel_vulkan_device(self.runtime_for(model) / "sd-cli.exe")
         log(f"Vulkan device · {gpu}")
         te_dev = preset.get("te_backend", device)
+        if (model == LTX_VIDEO_ID and allow_gpu_text_encoder
+                and re.search(r"\bArc\b.*\bB390\b", gpu, re.IGNORECASE)
+                and available_system_ram_bytes() >= LTX_VULKAN_ENCODER_FREE_RAM):
+            te_dev = device
         backend = f"te={te_dev},vae={device},diffusion={device}"
         if preset.get("offload_to_cpu"):
             args = ["--backend", backend, "--offload-to-cpu", "-v"]
@@ -705,85 +732,149 @@ class IntelMedia:
         model_id = request.get("model") or VIDEO_ID
         spec = INTEL_MEDIA_CATALOG[model_id]
         enable_audio = bool(request.get("enableAudio", spec.get("supportsAudio", False)))
-        args = self.arguments(model_id, event, log, enable_audio=enable_audio)
         label = spec.get("label") or model_id
         frames = request["frames"]
+        width = int(request.get("width") or spec["defaultWidth"])
+        height = int(request.get("height") or spec["defaultHeight"])
+        # Stay within the measured render sizes while rolling out the encoder.
+        allow_gpu_encoder = frames <= 49 and max(width, height) <= 768 and min(width, height) <= 512
+        args = self.arguments(model_id, event, log, enable_audio=enable_audio, allow_gpu_text_encoder=allow_gpu_encoder)
+        backend_arg = args.index("--backend") + 1 if "--backend" in args else None
+        gpu_encoder = model_id == LTX_VIDEO_ID and backend_arg is not None and args[backend_arg].startswith("te=vulkan")
         reference = None
         if request.get("reference") is not None:
             reference = stage / "reference.png"
             request["reference"].save(reference, format="PNG")
-        width = int(request.get("width") or spec["defaultWidth"])
-        height = int(request.get("height") or spec["defaultHeight"])
         output = stage / "video.webm"
+        completed_message = f"[I] save result video to '{output}'"
+
+        def reported_saved(runtime_log):
+            return any(line.rsplit(" --- ", 1)[0] == completed_message for line in runtime_log.splitlines())
+
+        def has_webm():
+            try:
+                with output.open("rb") as stream:
+                    return stream.read(4) == b"\x1a\x45\xdf\xa3"
+            except OSError:
+                return False
+
         log(f"Loading {label} on Intel GPU…")
+        if gpu_encoder:
+            log("Encoding prompt on Intel GPU…")
         started = time.perf_counter()
-        phases = (f"Loading {label} on Intel GPU…", "Generating frames on Intel GPU…", "Decoding the clip…", "Writing WebM…")
-        phase = 0
-        step = 0
+        phases = (
+            f"Loading {label} on Intel GPU…", "Generating frames on Intel GPU…",
+            "Decoding the clip…", "Decoding audio…", "Writing WebM…", "WebM written. Finishing GPU cleanup…",
+        )
         steps = int(request.get("steps") or spec["defaultSteps"])
         guidance = str(spec.get("defaultGuidance", 1))
 
-        last_offset = 0
-        tail_carry = ""
-        seen_sampling_start = False
-        seen_sampling_done = False
+        def make_progress():
+            phase = 0
+            step = 0
 
-        def progress(path):
-            nonlocal phase, step, last_offset, tail_carry, seen_sampling_start, seen_sampling_done
-            try:
-                size = path.stat().st_size
-            except OSError:
-                return
-            if size <= last_offset:
-                return
-            try:
-                with path.open("rb") as stream:
-                    stream.seek(last_offset)
-                    chunk = stream.read(size - last_offset).decode("utf-8", errors="replace")
-            except OSError:
-                return
-            last_offset = size
-            window = tail_carry + chunk
-            tail_carry = window[-256:]
+            last_offset = 0
+            tail_carry = ""
+            seen_sampling_start = False
+            seen_sampling_done = False
+            decode_tiles_started = False
+            decode_tile_count = 0
+            decoded_tiles = 0
+            saved = False
+            finalized = False
 
-            next_phase = phase
-            if "generate_video completed" in window:
-                next_phase = max(next_phase, 3)
-            if "decode_video_outputs latent" in window or "vae decode graph" in window or "sampling completed" in window:
-                next_phase = max(next_phase, 2)
-                if "sampling completed" in window:
-                    seen_sampling_done = True
-            if "total params memory size" in window or "sampling started" in window:
-                next_phase = max(next_phase, 1)
-            if "] sample " in window or "sampling started" in window:
-                seen_sampling_start = True
+            def progress(path):
+                nonlocal phase, step, last_offset, tail_carry, seen_sampling_start, seen_sampling_done
+                nonlocal decode_tiles_started, decode_tile_count, decoded_tiles, saved, finalized
+                if saved:
+                    finalized = finalized or has_webm()
+                    return finalized
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    return
+                if size <= last_offset:
+                    return
+                try:
+                    with path.open("rb") as stream:
+                        stream.seek(last_offset)
+                        chunk = stream.read(size - last_offset).decode("utf-8", errors="replace")
+                except OSError:
+                    return
+                last_offset = size
+                window = tail_carry + chunk
+                tail_carry = window[-(len(completed_message) + 256):]
 
-            if phase == 0 and next_phase >= 1:
-                phase = 1
-                log(phases[1])
-            if phase >= 1 and step < steps and seen_sampling_start:
-                sample = window
-                if "] sample " in window:
-                    sample = window.rpartition("] sample ")[2]
-                elif "sampling started" in window:
-                    sample = window.rpartition("sampling started")[2]
-                completed = max(
-                    (int(value) for value, total in SAMPLING_STEP.findall(sample) if int(total) == steps),
-                    default=0,
-                )
-                if next_phase >= 2 and completed < steps and seen_sampling_done:
-                    completed = steps
-                if step < completed <= steps:
-                    for next_step in range(step + 1, completed + 1):
-                        log(f"Generating frames on Intel GPU… Step {next_step} of {steps} complete")
-                    step = completed
-            if next_phase > phase:
-                phase = next_phase
-                log(phases[phase])
+                next_phase = phase
+                if reported_saved(window):
+                    saved = True
+                    next_phase = max(next_phase, 5)
+                elif "generate_video completed" in window or "decode_video_outputs decoded" in window:
+                    next_phase = max(next_phase, 4)
+                elif model_id == LTX_VIDEO_ID and "ltx_audio_vae build cached graph cut plan" in window:
+                    next_phase = max(next_phase, 3)
+                if any(marker in window for marker in (
+                    "decode_video_outputs latent", "VAE decode tile size:", "vae decode graph", "sampling completed",
+                )):
+                    next_phase = max(next_phase, 2)
+                    if "sampling completed" in window:
+                        seen_sampling_done = True
+                if "total params memory size" in window or "sampling started" in window:
+                    next_phase = max(next_phase, 1)
+                if "] sample " in window or "sampling started" in window:
+                    seen_sampling_start = True
+
+                if phase == 0 and next_phase >= 1:
+                    phase = 1
+                    log(phases[1])
+                if phase >= 1 and step < steps and seen_sampling_start:
+                    sample = window
+                    if "] sample " in window:
+                        sample = window.rpartition("] sample ")[2]
+                    elif "sampling started" in window:
+                        sample = window.rpartition("sampling started")[2]
+                    completed = max(
+                        (int(value) for value, total in SAMPLING_STEP.findall(sample) if int(total) == steps),
+                        default=0,
+                    )
+                    if next_phase >= 2 and completed < steps and seen_sampling_done:
+                        completed = steps
+                    if step < completed <= steps:
+                        for next_step in range(step + 1, completed + 1):
+                            log(f"Generating frames on Intel GPU… Step {next_step} of {steps} complete")
+                        step = completed
+                if phase < 3 and next_phase >= 2:
+                    if phase < 2:
+                        phase = 2
+                        log(phases[phase])
+                _, decode_marker, decode_log = window.rpartition("VAE decode tile size:")
+                decode_tiles_started = decode_tiles_started or bool(decode_marker)
+                if phase == 2 and decode_tiles_started:
+                    counts = DECODE_TILE_COUNT.findall(decode_log)
+                    if counts and int(counts[-1]) != decode_tile_count:
+                        decode_tile_count = int(counts[-1])
+                        decoded_tiles = 0
+                        log(f"Decoding the clip… Tile 1 of {decode_tile_count}")
+                    completed = max(
+                        (int(value) for value, total in DECODE_TILE_STEP.findall(decode_log)
+                         if int(total) == decode_tile_count),
+                        default=0,
+                    )
+                    if decoded_tiles < completed <= decode_tile_count:
+                        decoded_tiles = completed
+                        log(f"Decoding the clip… {decoded_tiles} of {decode_tile_count} tiles complete")
+                if next_phase > phase:
+                    phase = next_phase
+                    log(phases[phase])
+                finalized = saved and has_webm()
+                return finalized
+
+            return progress
 
         cache_mode = spec.get("preset", {}).get("cache_mode")
+        runtime = self.runtime_for(model_id)
         cmd = [
-            str(self.runtime / "sd-cli.exe"), "-M", "vid_gen", *args,
+            str(runtime / "sd-cli.exe"), "-M", "vid_gen", *args,
             *(["--init-img", str(reference)] if reference is not None else []),
             *(["--cache-mode", str(cache_mode)] if cache_mode and steps >= 6 else []),
             "--seed", str(request["seed"]), "--steps", str(steps), "--cfg-scale", guidance,
@@ -791,23 +882,50 @@ class IntelMedia:
             "-W", str(width), "-H", str(height), "--video-frames", str(frames),
             "--fps", str(spec["fps"]), "-p", request["prompt"], "-o", str(output),
         ]
+        runtime_log = stage / "runtime.log"
+
+        def render(command):
+            try:
+                return run_process(
+                    command, event, runtime_log, cwd=runtime, timeout=None, update=make_progress(), cleanup_grace=20,
+                )
+            except IntelRuntimeExit as error:
+                # The CLI emits this only after its WebM writer reports success.
+                cleanup_failed = error.cleanup_only or (error.cleanup_timed_out and not error.actionable)
+                if not cleanup_failed or not reported_saved(error.output) or not has_webm():
+                    audio_decode = error.output.rfind("ltx_audio_vae build cached graph cut plan")
+                    if (model_id == LTX_VIDEO_ID and enable_audio and audio_decode >= 0
+                            and "maxComputeWorkGroupCount" in error.output[audio_decode:]):
+                        raise RuntimeError(
+                            "The Intel Vulkan runtime could not decode the audio for this LTX clip. "
+                            "Try a shorter clip or turn off audio and render again."
+                        ) from error
+                    raise
+                log("Recovered the saved video after Intel GPU cleanup stalled." if error.cleanup_timed_out
+                    else "Video saved before Intel GPU cleanup failed.")
+                return error.output
+
         try:
-            details = run_process(cmd, event, stage / "runtime.log", cwd=self.runtime, timeout=None, update=progress)
+            details = render(cmd)
         except IntelRuntimeExit as error:
-            # The CLI emits this only after its WebM writer reports success.
-            completed_message = f"[I] save result video to '{output}'"
-            saved = any(line.rsplit(" --- ", 1)[0] == completed_message for line in error.output.splitlines())
-            if not error.cleanup_only or not saved or not output.is_file():
+            error_detail = "\n".join(error.actionable) or str(error)
+            encoded = "[V] computing LTXAV condition graph completed" in error.output or "[I] sampling started:" in error.output
+            if (not gpu_encoder or encoded or output.exists()
+                    or not (has_memory_failure(error_detail) or LTX_VULKAN_ENCODER_FAILURE.search(error_detail))):
                 raise
-            details = error.output
-            log("Video saved before Intel GPU cleanup failed.")
+            check_cancel(event)
+            if runtime_log.is_file():
+                runtime_log.replace(stage / "text-encoder-vulkan.log")
+            _, _, other_backends = args[backend_arg].partition(",")
+            cmd[cmd.index("--backend") + 1] = f"te=cpu,{other_backends}"
+            log("Intel GPU prompt encoding failed. Retrying with the CPU encoder…")
+            details = render(cmd)
         if not spec.get("preset", {}).get("offload_to_cpu"):
             verify_vulkan_residency(details)
         if not output.is_file():
             raise RuntimeError(f"{label} did not create a video.")
-        with output.open("rb") as stream:
-            if stream.read(4) != b"\x1a\x45\xdf\xa3":
-                raise RuntimeError(f"{label} did not return a playable WebM file.")
+        if not has_webm():
+            raise RuntimeError(f"{label} did not return a playable WebM file.")
         mp4_output = stage / "video.mp4"
         if _ffmpeg_executable():
             log("Encoding MP4…")

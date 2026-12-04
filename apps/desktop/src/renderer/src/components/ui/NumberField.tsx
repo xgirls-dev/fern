@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type ComponentProps, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentProps, type Ref } from "react";
 import { Input } from "./controls";
 
 interface NumberFieldProps {
@@ -14,6 +14,7 @@ interface NumberFieldProps {
   help?: string;
   invalidHelp?: string;
   inputRef?: Ref<HTMLInputElement>;
+  onValidityChange?: (id: string, valid: boolean) => void;
   onChange: (value: number | undefined) => void;
 }
 
@@ -21,10 +22,11 @@ function displayDraft(value: number | undefined) {
   return { text: value?.toString() ?? "", badInput: false };
 }
 
-function useNumberDraft({ value, emptyValue, accepts, onChange }: {
+function useNumberDraft({ value, emptyValue, accepts, retainInvalidDraft = false, onChange }: {
   value: number | undefined;
   emptyValue?: number;
   accepts?: (value: number | undefined) => boolean;
+  retainInvalidDraft?: boolean;
   onChange: (value: number | undefined) => void;
 }) {
   const [draft, setDraft] = useState(() => displayDraft(value));
@@ -38,11 +40,13 @@ function useNumberDraft({ value, emptyValue, accepts, onChange }: {
   const isValid = (number: number | undefined, badInput: boolean) =>
     !badInput && (number === undefined || Number.isFinite(number)) && (accepts?.(number) ?? true);
   const number = draft.text === "" ? emptyValue : Number(draft.text);
+  const valid = isValid(number, draft.badInput);
   return {
-    valid: isValid(number, draft.badInput),
+    valid,
     inputProps: {
       value: draft.text,
       onBlur: () => {
+        if (retainInvalidDraft && !valid) return;
         lastReported.current = value;
         setDraft(displayDraft(value));
       },
@@ -77,13 +81,16 @@ export function NumberInput({ value, onChange, error, ...props }:
 }
 
 export function NumberField({ label, value, min, max, integer = false, optional = false, hideLabel = false,
-  disabled, placeholder, help, invalidHelp, inputRef, onChange }: NumberFieldProps) {
+  disabled, placeholder, help, invalidHelp, inputRef, onValidityChange, onChange }: NumberFieldProps) {
   const id = useId();
   const { valid, inputProps } = useNumberDraft({
     value,
     onChange,
+    retainInvalidDraft: !!onValidityChange,
     accepts: (number) => number === undefined ? optional : number >= min && number <= max && (!integer || Number.isInteger(number)),
   });
+  useLayoutEffect(() => { onValidityChange?.(id, valid); }, [id, onValidityChange, valid]);
+  useLayoutEffect(() => () => { onValidityChange?.(id, true); }, [id, onValidityChange]);
   const hint = valid ? help : invalidHelp;
 
   return <label htmlFor={id}>

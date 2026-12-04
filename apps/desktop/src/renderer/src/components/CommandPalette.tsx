@@ -23,7 +23,7 @@ import { StopIcon as Square } from "@phosphor-icons/react/dist/csr/Stop";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogTitle } from "./ui/Dialog";
 import { SearchDialogField } from "./ui/SearchDialogField";
-import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
+import { chatModelShortcut, shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
 import { commandSearchRank, indexPaletteThreads, normalizeCommandSearch, searchPaletteThreads, type PaletteThread } from "../lib/commandSearch";
 import { isComposingKey } from "../lib/keyboard";
 import type { TranscriptDestination } from "../lib/textTranscript";
@@ -48,6 +48,7 @@ interface CommandPaletteProps {
   onOpenText: () => void;
   onExportChat?: (destination: TranscriptDestination) => void;
   onOpenLibrary: () => void;
+  onOpenChatModels: () => void;
   onOpenDeck?: () => void;
   onOpenDeveloper?: () => void;
   onOpenData: () => void;
@@ -95,6 +96,7 @@ export function CommandPalette({
   onOpenText,
   onExportChat,
   onOpenLibrary,
+  onOpenChatModels,
   onOpenDeck,
   onOpenDeveloper,
   onOpenData,
@@ -150,6 +152,14 @@ export function CommandPalette({
       },
       { id: "video", label: "Open Video", description: "Animate an image or browse saved clips", icon: <Clapperboard size={16} aria-hidden="true" />, onSelect: onOpenVideo },
       { id: "models", label: "Manage models", description: "Install image, text, audio, and video models", icon: <Box size={16} aria-hidden="true" />, onSelect: () => window.dispatchEvent(new CustomEvent("fern-models")) },
+      {
+        id: "chat-model-loader",
+        label: "Open chat model loader",
+        description: "Find, load, or configure an installed chat model",
+        shortcut: shortcutLabel(chatModelShortcut),
+        icon: <Box size={16} aria-hidden="true" />,
+        onSelect: onOpenChatModels,
+      },
       ...(onOpenDeck ? [{ id: "deck", label: "Open Model Deck", description: "Load two local models, inspect GPU VRAM budget, and eject slots", icon: <Gauge size={16} aria-hidden="true" />, onSelect: onOpenDeck }] : []),
       ...(onOpenDeveloper ? [{ id: "developer", label: "Developer & Local AI Server", description: "OpenAI & Anthropic API server, GPU/NPU telemetry, and MCP tools", icon: <Terminal size={16} aria-hidden="true" />, onSelect: onOpenDeveloper }] : []),
       ...(residentModelName && onUnloadTextModel && !textRunning ? [{
@@ -236,6 +246,7 @@ export function CommandPalette({
       onNewAudio,
       onOpenAudio,
       onOpenLibrary,
+      onOpenChatModels,
       onOpenDeck,
       onOpenDeveloper,
       onToggleSidebar,
@@ -330,8 +341,8 @@ export function CommandPalette({
 
   const selectAction = (action: PaletteAction | undefined) => {
     if (!action) return;
-    if (action.id === "open-text") {
-      // The chat focuses its draft after the palette unmounts in this commit.
+    if (action.id === "open-text" || action.id === "chat-model-loader") {
+      // The destination has its own focus target after the palette unmounts.
       restoringFocus.current = false;
       onClose();
       action.onSelect();

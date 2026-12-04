@@ -14,7 +14,7 @@ import {
   assertStorageStatus,
   assertSttRuntimeStatus,
 } from "./apiGuards";
-import type { GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextSamplingOverrides } from "./textThreads";
+import type { ChatModelLoadSettings, GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextSamplingOverrides } from "./textThreads";
 import type { ChatImageOverrides } from "./chatImageSettings";
 import type { ChatDocument, ChatDocumentPreview, ChatDocumentReference } from "./chatDocuments";
 
@@ -359,7 +359,9 @@ export function removeTextModel(modelId: string, action: TextModelRemoval):
   });
 }
 
-export function unloadTextModel(modelId: string): Promise<Required<Pick<TextRuntimeStatus, "residentModel">>> {
+export function unloadTextModel(modelId: string): Promise<
+  Required<Pick<TextRuntimeStatus, "residentModel">> & Pick<TextRuntimeStatus, "residentModels">
+> {
   return requestJson("/api/text/models/unload", {
     method: "POST",
     signal: AbortSignal.timeout(20_000),
@@ -375,6 +377,7 @@ export function loadTextModel(payload: {
   device: "AUTO" | "CPU";
   contextSize: number;
   loadOptions?: GgufLoadOptions;
+  loadSlotId?: "slot-b";
 }): Promise<TextJobAcceptance> {
   return submitTextJob("/api/text/models/load", payload);
 }
@@ -480,6 +483,7 @@ export interface VideoClip {
 export interface VideoJob {
   id: string | null;
   threadId?: string | null;
+  startedAt?: number | null;
   status: "idle" | "running" | "stopping" | "complete" | "cancelled" | "failed";
   phase: string | null;
   logs?: string[];
@@ -904,9 +908,12 @@ export interface DeckSlotState {
   device: string | null;
   backend: string | null;
   contextSize: number;
+  loadOptions?: GgufLoadOptions;
   weightsBytes: number;
   kvCacheBytes: number;
   estimatedTotalBytes: number;
+  estimatedGpuBytes?: number | null;
+  estimatedRamBytes?: number | null;
   phase: string | null;
   error: string | null;
   loadedAt: number | null;
@@ -994,11 +1001,42 @@ export async function fetchModelDeck(refresh = false): Promise<ModelDeckSnapshot
   );
 }
 
+export interface ModelLoadEstimate {
+  totalBytes: number;
+  gpuBytes: number | null;
+  ramBytes: number | null;
+  kvCacheBytes: number;
+  kvContextTokens?: number;
+  gpuBudgetBytes: number | null;
+  gpuHeadroomBytes?: number | null;
+  gpuFit?: { layers: number; totalLayers: number };
+  retainedGpuBytes?: number;
+  textSlotImpact?: { slotId: DeckSlotId; replaces?: string; keeps?: string };
+  ramAvailableBytes: number | null;
+  sharedMemory: boolean;
+  mode: "cpu" | "gpu" | "automatic";
+  visionProjector?: { bytes: number; device: "CPU" | "GPU" };
+}
+
+export async function estimateModelLoad(
+  settings: ChatModelLoadSettings, device: "AUTO" | "CPU", signal: AbortSignal, slotId?: DeckSlotId,
+): Promise<ModelLoadEstimate> {
+  const estimate = await requestJson<ModelLoadEstimate>("/api/deck/estimate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...settings, device, slotId }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
+  });
+  if (!Number.isFinite(estimate?.totalBytes)) throw new Error("Model Deck returned an incomplete memory estimate.");
+  return estimate;
+}
+
 export function loadDeckSlot(payload: {
   slotId: DeckSlotId;
   modelId: string;
   device?: "AUTO" | "GPU" | "CPU";
   contextSize?: number;
+  loadOptions?: GgufLoadOptions;
 }): Promise<ModelDeckSnapshot> {
   return requestJson("/api/deck/load", {
     method: "POST",

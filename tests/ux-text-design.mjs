@@ -57,14 +57,10 @@ try {
   await page.getByRole('complementary',{name:'Chat settings panel'}).focus();
   await page.keyboard.press('Escape');
   await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Chat settings');
-  await page.getByRole('button',{name: /^Text model:/}).focus();
-  await page.keyboard.press('ArrowDown');
-  await page.getByRole('menu').waitFor();
+  await page.getByRole('button',{name: /^Chat models:/}).press('Enter');
+  await page.getByRole('dialog', { name: 'Chat model loader' }).waitFor();
   await page.screenshot({path:`${dir}/text-design-menu.png`});
-  assert.equal(await page.getByRole('menuitem',{name:'Manage models',exact:true}).count(), 1);
-  await page.keyboard.press('Escape');
-  await page.getByRole('button',{name:'Chat settings',exact:true}).click();
-  await page.getByRole('complementary',{name:'Chat settings panel'}).getByRole('button',{name:'Manage models',exact:true}).click();
+  await page.getByRole('button',{name:'Browse models',exact:true}).click();
   await page.screenshot({path:`${dir}/text-design-library.png`});
   await page.keyboard.press('Escape');
   const storedChats = await savedTextWorkspace(page);

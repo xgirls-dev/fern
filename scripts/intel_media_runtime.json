@@ -2,5 +2,11 @@
   "file": "sd-master-0915ceb-bin-win-vulkan-x64.zip",
   "size": 31201602,
   "sha256": "d80bee487de133f62f8fff672030791cca8b8c8a8cc9e2dfc18c956a5e0f0512",
-  "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1163-0915ceb/sd-master-0915ceb-bin-win-vulkan-x64.zip"
+  "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1163-0915ceb/sd-master-0915ceb-bin-win-vulkan-x64.zip",
+  "wan": {
+    "file": "sd-master-532d2c1-bin-win-vulkan-x64.zip",
+    "size": 30312081,
+    "sha256": "3e66222c87ca27074e1fd8ce79706eef17a8aaf39949906aa1bee7e060f22ecc",
+    "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1106-532d2c1/sd-master-532d2c1-bin-win-vulkan-x64.zip"
+  }
 }

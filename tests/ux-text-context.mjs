@@ -1,3 +1,4 @@
+import { useChatModelOnNextReply } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { chooseMessageAction, fixture, savedTextWorkspace } from "./ui-fixture.mjs";
@@ -114,7 +115,9 @@ try {
   await button("Chat settings").click();
   const settings = page.getByRole("complementary", { name: "Chat settings panel" });
   await expect(settings.getByRole("spinbutton", { name: "Maximum output (tokens)" })).toHaveValue("4096");
-  await settings.getByRole("spinbutton", { name: "Context length (tokens)" }).fill("16384");
+  await button("Configure chat model").click();
+  await page.getByRole("spinbutton", { name: "Context length (tokens)" }).fill("16384");
+  await useChatModelOnNextReply(page);
   await expect(settings.getByRole("spinbutton", { name: "Maximum output (tokens)" })).toHaveValue("8192");
   await settings.getByRole("button", { name: "Close chat settings" }).click();
   await composer.fill("What should I remember next?");

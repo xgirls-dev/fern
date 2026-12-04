@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree
-from gguf_metadata import is_projector, read_metadata
+from gguf_metadata import is_projector, model_files, quantization_label, read_metadata
 
 
 REQUIRED_FILES = (
@@ -38,12 +38,18 @@ def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any
             raise ValueError("The second GGUF file must be a vision projector for this model.")
     architecture = metadata["general.architecture"]
     context = metadata.get(f"{architecture}.context_length")
+    block_count = metadata.get(f"{architecture}.block_count")
+    file_type = metadata.get("general.file_type")
+    quantization = quantization_label(file_type if isinstance(file_type, int) else None, file.name)
+    files = model_files(file, metadata)
     name = re.sub(r"[\r\n\t]+", " ", metadata.get("general.name", file.stem)).strip()[:100]
     return {
         "id": hashlib.sha256(os.path.normcase(str(file)).encode("utf-8")).hexdigest()[:16],
         "name": name or file.stem,
         "path": str(file),
         "format": "gguf",
+        "quantization": quantization if quantization != "GGUF" else None,
+        "bytes": sum(path.stat().st_size for path in files),
         "architecture": architecture,
         "modelType": architecture,
         "projectorPath": str(projector) if projector else None,
@@ -51,6 +57,7 @@ def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any
         "supportsReasoning": "enable_thinking" in template,
         "supportsTools": bool(re.search(r"\btools\b", template) and "tool_calls" in template),
         "maxContextSize": context if isinstance(context, int) and context > 0 else None,
+        **({"blockCount": block_count} if type(block_count) is int and block_count > 0 else {}),
     }
 
 

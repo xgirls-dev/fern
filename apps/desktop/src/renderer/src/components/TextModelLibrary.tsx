@@ -11,7 +11,10 @@ function gigabytes(bytes: number) {
   return `${(bytes / 1e9).toFixed(2)} GB`;
 }
 
-export function TextModelLibrary({ studio, recommendedId, onOpenDiscover }: { studio: ReturnType<typeof useTextChat>; recommendedId?: string; onOpenDiscover?: () => void }) {
+export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEditLoadDefaults }: {
+  studio: ReturnType<typeof useTextChat>; recommendedId?: string; onOpenDiscover?: () => void;
+  onEditLoadDefaults: (modelId: string, returnFocus: HTMLElement) => void;
+}) {
   const [removing, setRemoving] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const toggleDetails = (id: string) => setExpandedIds((prev) => {
@@ -31,7 +34,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover }: { st
   const requirementsPrefix = useId();
   const { status, busy, refreshModels } = studio;
   useEffect(() => { void refreshModels(); }, [refreshModels]);
-  const runtime = { ...status, residentModel: studio.statusError ? undefined : status.residentModel,
+  const runtime = { ...status, ...(studio.statusError && { residentModel: null, residentModels: undefined }),
     runningModelId: status.job.status === "running" ? status.job.modelId : null };
   const unloading = studio.unloadingModel;
   const recommendations = status.recommendedModels ?? [];
@@ -171,6 +174,8 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover }: { st
           }}>
           {managed ? "Delete this download from disk? Your chats and drafts stay." : "Unlink this model? Its files stay on disk."}
         </InlineConfirmation> : <div className="models-installed-actions">
+          {model.installed && model.format === "gguf" && <Button variant="ghost" aria-label={`Edit load defaults for ${model.name}`}
+            onClick={(event) => onEditLoadDefaults(model.id, event.currentTarget)}>Load defaults</Button>}
           {status.supportsModelUnload && runtime.residentModel?.modelId === model.id &&
             <Button ref={bindUnloadControl} variant="ghost" disabled={busy && !unloading} aria-disabled={unloading || undefined}
               aria-label={unloading ? `Unloading ${model.name}` : `Unload ${model.name}`}

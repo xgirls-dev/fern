@@ -27,7 +27,7 @@ const imageId = "thread-portable-image";
 const audioId = "audio-thread-portable";
 const videoId = "video-12345678-1234-1234-1234-123456789abc";
 const videoDraft = { id: videoId, title: "Video workshop", prompt: "Unsent video draft", seed: "12",
-  selectedModelId: "wan22-turbo", selectedFrames: 65, qualityPreset: "balanced", enableAudio: true,
+  selectedModelId: "wan22-turbo", selectedFrames: 65, stepOverride: "7", qualityPreset: "balanced", enableAudio: true,
   aspectPreset: "custom", width: 720, height: 480 };
 const attachment = "chat-image-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVlgAAAAASUVORK5CYII=", "base64");
@@ -318,6 +318,7 @@ try {
     const thread = page.getByRole("button", { name: "Video thread: Video workshop", exact: true });
     await thread.click();
     await expect(page.getByRole("textbox", { name: "Motion prompt" })).toHaveValue(videoDraft.prompt);
+    await expect(page.getByRole("spinbutton", { name: "Steps", exact: true })).toHaveValue(videoDraft.stepOverride);
     await expect(page.getByRole("button", { name: "Replace first frame" })).toBeVisible();
     await page.getByRole("button", { name: "Chat: Portable workshop", exact: true }).click();
   }

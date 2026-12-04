@@ -7,6 +7,13 @@ import {
   createVideoThread, loadVideoThreads, PREVIOUS_VIDEO_THREAD, saveVideoThreads, videoThreadTitle, type VideoThread,
 } from "../lib/videoThreads";
 
+export const MIN_VIDEO_STEPS = 1;
+export const MAX_VIDEO_STEPS = 20;
+
+export function alignVideoDimension(value: number, step: number): number {
+  return Math.max(256, Math.min(1280, Math.ceil(value / step) * step));
+}
+
 export const VIDEO_ASPECT_RATIOS = [
   { value: "auto", label: "Auto (match image)", ratioW: 0, ratioH: 0 },
   { value: "1:1", label: "1:1 Square", ratioW: 1, ratioH: 1 },
@@ -30,7 +37,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const [workspace, setWorkspace] = useState(loadVideoThreads);
   const { activeId, threads } = workspace;
   const draft = threads.find((thread) => thread.id === activeId) ?? threads[0];
-  const { prompt, seed, selectedModelId, selectedFrames, qualityPreset, enableAudio, aspectPreset, width, height } = draft;
+  const { prompt, seed, selectedModelId, selectedFrames, stepOverride, qualityPreset, enableAudio, aspectPreset, width, height } = draft;
   const [references, setReferences] = useState<Record<string, ReferenceAttachment | null>>({});
   const reference = references[activeId] ?? undefined;
   const loadingReference = !Object.hasOwn(references, activeId);
@@ -68,16 +75,19 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   const frames = selectedFrames !== undefined && format?.frameOptions.includes(selectedFrames)
     ? selectedFrames : format?.defaultFrames;
   const qualityPresets = format?.qualityPresets ?? [];
+  const hasResolutionPresets = qualityPresets.some((preset) => preset.targetPixels !== undefined);
   const activeQuality = qualityPresets.find((preset) => preset.id === qualityPreset)
     ?? qualityPresets.find((preset) => preset.id === "balanced")
     ?? qualityPresets[0];
-  const steps = activeQuality?.steps ?? format?.defaultSteps;
+  const suggestedSteps = activeQuality?.steps ?? format?.defaultSteps;
+  const steps = stepOverride ? Number(stepOverride) : suggestedSteps;
+  const stepsValid = steps === undefined || (Number.isInteger(steps) && steps >= MIN_VIDEO_STEPS && steps <= MAX_VIDEO_STEPS);
   const dimensionStep = format?.dimensionStep ?? 16;
   const targetPixels = activeQuality?.targetPixels
     ?? (format ? format.width * format.height : 512 * 320);
   const selectedRatio = VIDEO_ASPECT_RATIOS.find((item) => item.value === aspectPreset);
   const resolvedDims = aspectPreset === "custom"
-    ? { width, height }
+    ? { width: alignVideoDimension(width, dimensionStep), height: alignVideoDimension(height, dimensionStep) }
     : selectedRatio && selectedRatio.ratioW > 0 && selectedRatio.ratioH > 0
       ? dimensionsForAspect(selectedRatio.ratioW, selectedRatio.ratioH, targetPixels, dimensionStep)
       : !reference && format
@@ -225,13 +235,14 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
 
   const update = useCallback(async (action: "generate" | "stop" | "remove", payload?: object): Promise<boolean> => {
     if (!available || operation.current !== null) return false;
+    if (action === "stop" && (!running || !jobId)) return false;
     const request = ++revision.current;
     operation.current = request;
     setPending(true);
     setThreadError(undefined);
     if (action === "generate") setInterruptedThreadId(null);
     try {
-      const data = await mutateVideo(action, payload);
+      const data = await mutateVideo(action, action === "stop" ? { jobId } : payload);
       if (operation.current === request) {
         setSnapshot((old) => (old ? { ...old, ...data } : old));
       }
@@ -247,11 +258,11 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
         setPending(false);
       }
     }
-  }, [activeId, available]);
+  }, [activeId, available, jobId, running]);
 
   const generate = () => {
     const requiresReference = format?.requiresReferenceImage !== false;
-    if (running || loadingReference || (requiresReference && !reference) || !prompt.trim()) return;
+    if (running || loadingReference || !stepsValid || (requiresReference && !reference) || !prompt.trim()) return;
     const value = Number(seed);
     if (!seed.trim() || !Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) {
       setError("Use a whole-number seed from 0 to 2,147,483,647.");
@@ -300,8 +311,12 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     setSeed: (value: string) => setField("seed", value),
     setSelectedModelId: (value: string) => setField("selectedModelId", value),
     setFrames: (value?: number) => setField("selectedFrames", value),
-    qualityPreset: activeQuality?.id ?? qualityPreset, setQualityPreset: (value: string) => setField("qualityPreset", value),
-    activeQuality, steps,
+    qualityPresets, hasResolutionPresets, qualityPreset: activeQuality?.id ?? qualityPreset,
+    setQualityPreset: (value: string) => updateThread(activeId, () => ({
+      qualityPreset: value, ...(hasResolutionPresets ? {} : { stepOverride: undefined }),
+    })),
+    steps, stepsValid, suggestedSteps, stepInput: stepOverride ?? suggestedSteps?.toString() ?? "",
+    setStepOverride: (value?: string) => setField("stepOverride", value),
     targetPixels, dimensionStep, resolvedDims,
     enableAudio, setEnableAudio: (value: boolean) => setField("enableAudio", value),
     aspectPreset, setAspectPreset: (value: string) => setField("aspectPreset", value),

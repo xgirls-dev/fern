@@ -6,6 +6,58 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Open the chat model loader from the title bar to search installed models, configure a load, and manage GPU offload. GGUF models support a layer slider, exact layer counts, automatic fitting, full offload, and CPU-only loading.
+- Preview estimated GPU and system RAM use in the chat model loader before loading a GGUF. The preview updates with context length, GPU layers, and KV cache precision.
+- Keep a GGUF model’s KV cache in system RAM to free GPU memory for model weights. The load preview shows the effect before you reload.
+- Choose an exact denoising step count from 1 to 20 for Wan and LTX. Video threads remember custom counts, and LTX keeps its resolution presets alongside the Steps control.
+
+### Improved
+
+- Edit a model’s saved load defaults from Models. Saving there leaves the current chat’s settings and loaded model alone.
+- Automatically fit GGUF layers to the GPU by default. If GPU allocation fails in Auto compute mode, Fern can load on CPU and keep that model warm for the next reply.
+- Edit context length and advanced load settings in the same place for chat and Model Deck. Opening Split Chat from the deck keeps each slot's load settings.
+- Open the chat model loader from Commands. Click a model or press Enter to use its current settings. The settings button beside each model and Shift+Enter open the load configuration. Fern reuses an already-loaded model when it matches the chat's load settings or saved defaults.
+- See the loaded model’s context settings, runtime allocation, and GPU placement while editing load settings. Use the model already in memory directly when the chat’s profile differs.
+- Search installed models by quantization or filename. Same-named entries show which file they use in the picker and load settings.
+- See which text model a load will replace and which model will stay in memory.
+- Reopen a failed model load with its attempted context and GPU settings. Retry on CPU after a GPU memory error.
+- Open and filter large model libraries with a picker that renders the visible rows and keeps every model reachable by search or keyboard.
+- Open the picker beneath the title-bar model control. During a chat model load, the control shows the model being loaded and reopens its progress from any workspace.
+- Unload a model from its row in the chat picker and see which slot still holds a model.
+- Reopen a failed or interrupted load from the title bar with the context and offload settings attempted in that chat. If the text service restarts, the picker refreshes which models are still loaded.
+- Keep the primary chat model loaded by sending a new load to the empty second slot from the model picker.
+- Preview KV cache size with the runtime’s allocation padding and GPT-OSS sliding-window attention accounted for.
+
+### Fixed
+
+- Load GPT-OSS directly on Vulkan on Windows with an Intel Arc B390, avoiding a failed OpenVINO warm-up.
+- Keep the loaded model’s context and GPU settings when it receives a request through the local API.
+- Keep models warm when load settings match the runtime defaults or a rejected speculative draft leaves the target ready.
+- Reuse warm GGUF models across compatible compute requests. Prompt enhancement keeps the loaded model’s context and GPU placement.
+- Restore the previous model’s load profile if a replacement started from Chat fails.
+- Check GGUF tensor headers and shard sizes before unloading an active text model.
+- Load split GGUF models that keep metadata in their first shard.
+- Keep invalid numeric edits visible in the model loader and block applying them until corrected or reset.
+- Catch incompatible Flash Attention and KV value precision settings before loading a model. The loader shows how to repair saved profiles with this combination.
+- Refresh both model slots together after chat loads, replies, or cancellations so failed loads clear stale “Loaded” labels.
+- Keep the chat model and its load settings when a replacement fails to load or is cancelled.
+- Count only the GPU portion of partially offloaded GGUF models against Model Deck’s GPU budget.
+- Show the extra memory a vision projector needs when you send an image. Model Deck counts it once it loads.
+- Show how much GPU memory is available for a specific model load, accounting for models that will stay loaded.
+- Use Vulkan for Qwen2 GGUF on Intel Arc B390. The pinned OpenVINO runtime could return corrupt text with partial offload on that GPU.
+- Run Wan 2.2 Turbo’s full VAE with the Vulkan build previously used to validate full-VAE generation on Intel GPUs.
+- Show Wan’s aligned canvas size before rendering and use the same dimensions in the saved clip metadata.
+- Show completed VAE tiles during video decoding. Recover a finished WebM if the runtime stalls during GPU cleanup after writing it.
+- Show the first decoded frame of saved videos in the preview, clip history, and Library.
+- Speed up LTX prompt encoding on Intel Arc B390 with sufficient free RAM for tested clip sizes. Retry prompt encoding on CPU if the Vulkan attempt fails with an allocation or device error.
+- Keep the latest stopped video render’s runtime log so a stalled render can be diagnosed after Stop.
+- Show elapsed time next to the current stage during video generation.
+- Show LTX audio decoding as a separate stage after the video frames are decoded.
+- Explain when Intel Vulkan cannot decode LTX audio for a long clip and keep the runtime details in the render log.
+- Scope Stop to the selected video job so a later render keeps running if an earlier Stop request arrives late.
+
 ## [0.1.53] - 2026-12-03
 
 ### Added

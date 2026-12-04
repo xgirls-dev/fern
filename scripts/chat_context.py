@@ -11,7 +11,8 @@ DEFAULT_CONTEXT_SIZE = 8192
 MIN_CONTEXT_SIZE = 1024
 # llama-server parses --ctx-size as a signed integer.
 MAX_CONTEXT_SIZE = 2_147_483_647
-KV_CACHE_TYPES = ("f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+QUANTIZED_KV_CACHE_TYPES = ("q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+KV_CACHE_TYPES = ("f32", "f16", "bf16", "f8_e4m3", *QUANTIZED_KV_CACHE_TYPES)
 MAX_IMAGE_TOKENS = 280
 RECENT_IMAGE_LIMIT = 2
 SUMMARY_RESERVE = 384
@@ -47,6 +48,7 @@ def validate_gguf_load_options(
         "microBatch",
         "keyCacheType",
         "valueCacheType",
+        "offloadKvCache",
         "gpuLayers",
         "draftModelPath",
         "draftMax",
@@ -67,10 +69,14 @@ def validate_gguf_load_options(
     for key in ("keyCacheType", "valueCacheType"):
         if key in options and options[key] not in KV_CACHE_TYPES:
             raise ValueError("Choose a supported KV cache type.")
+    if options.get("flashAttention") == "off" and options.get("valueCacheType") in QUANTIZED_KV_CACHE_TYPES:
+        raise ValueError("Quantized KV values require Flash Attention. Choose Auto or On, or change KV value precision.")
+    if "offloadKvCache" in options and type(options["offloadKvCache"]) is not bool:
+        raise ValueError("Choose GPU or system RAM for the KV cache.")
     if "gpuLayers" in options and options["gpuLayers"] is not None:
         gpu_layers = options["gpuLayers"]
-        if type(gpu_layers) is not int or not 0 <= gpu_layers <= 999:
-            raise ValueError("GPU offload layers must be a whole number between 0 and 999.")
+        if gpu_layers != "auto" and (type(gpu_layers) is not int or not 0 <= gpu_layers <= 999):
+            raise ValueError("GPU offload layers must be Auto or a whole number between 0 and 999.")
     if "draftModelPath" in options and options["draftModelPath"] is not None:
         draft_path = options["draftModelPath"]
         if not isinstance(draft_path, str) or not draft_path.strip() or not draft_path.lower().endswith(".gguf"):
@@ -81,7 +87,7 @@ def validate_gguf_load_options(
         draft_max = options["draftMax"]
         if type(draft_max) is not int or not 1 <= draft_max <= 32:
             raise ValueError("Speculative draft tokens must be a whole number between 1 and 32.")
-    return options
+    return {key: value for key, value in options.items() if key != "offloadKvCache" or value is False}
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -35,17 +36,56 @@ class _FakeWorker:
         self.closed += 1
         self._resident = None
 
+    def unload(self, model_id: str) -> None:
+        if self._resident and self._resident["modelId"] == model_id:
+            self.close()
+
     def generate(self, *, model_path: str, device: str, request: dict, on_phase, **_kwargs) -> dict:
         on_phase("Loading model weights…")
         self._resident = {
             "modelId": request["modelId"],
             "backend": "vulkan",
             "device": "GPU" if device != "CPU" else "CPU",
+            "gguf": {"contextSize": request["contextSize"], "loadOptions": request.get("loadOptions", {})},
         }
         return {"backend": "vulkan", "device": self._resident["device"]}
 
 
 class ModelDeckTests(unittest.TestCase):
+    def test_chat_secondary_load_preserves_both_occupied_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            deck, primary, secondary = self._make_deck(Path(directory))
+            primary._resident = {"modelId": "qwen3-8b", "device": "GPU"}
+            self.assertIs(deck.worker_for_secondary_load("gemma-4b"), secondary)
+            with self.assertRaisesRegex(ValueError, "already loaded in Slot A"):
+                deck.worker_for_secondary_load("qwen3-8b")
+            secondary._resident = {"modelId": "gemma-4b", "device": "GPU"}
+            self.assertIs(deck.worker_for_secondary_load("gemma-4b"), secondary)
+            with self.assertRaisesRegex(ValueError, "Slot B already has a model loaded"):
+                deck.worker_for_secondary_load("llama-70b")
+            self.assertEqual([entry["modelId"] for entry in deck.resident_models()], ["qwen3-8b", "gemma-4b"])
+
+    def test_chat_recovery_restores_only_an_empty_worker_with_its_previous_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            deck, primary, secondary = self._make_deck(Path(directory))
+            profile = {"contextSize": 6145, "loadOptions": {"gpuLayers": 9, "microBatch": 256}}
+            previous = {"modelId": "qwen3-8b", "device": "GPU", "backend": "vulkan", "gguf": profile}
+            standby = {"modelId": "gemma-4b", "device": "GPU", "backend": "vulkan"}
+            secondary._resident = standby
+            cancel = threading.Event()
+            notify = mock.Mock()
+            cancel.set()
+            self.assertIsNone(deck.restore_resident_model(primary, previous, notify=notify, cancel_event=cancel))
+            self.assertIsNone(primary.resident_model())
+            cancel.clear()
+            self.assertIsNone(deck.restore_resident_model(secondary, previous, notify=notify, cancel_event=cancel))
+            self.assertEqual(secondary.resident_model(), standby)
+            restored = deck.restore_resident_model(primary, previous, notify=notify, cancel_event=cancel)
+            self.assertEqual(restored, previous["modelId"])
+            self.assertEqual(primary.resident_model(), previous)
+            notify.assert_called_once_with("Restoring Qwen3 8B…")
+            self.assertEqual(secondary.resident_model(), standby)
+
     def _make_deck(self, tmp: Path) -> tuple[model_deck.ModelDeck, _FakeWorker, _FakeWorker]:
         m1 = tmp / "qwen3-8b.gguf"
         m2 = tmp / "gemma-4b.gguf"
@@ -69,6 +109,24 @@ class ModelDeckTests(unittest.TestCase):
             worker_env=lambda: {},
         )
         return deck, w_a, w_b
+
+    def test_unload_leaves_another_slots_load_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            deck, primary, secondary = self._make_deck(Path(td))
+            primary._resident = {"modelId": "qwen3-8b"}
+            secondary._resident = {"modelId": "gemma-4b"}
+            deck._slots["slot-a"].update(status="loading", modelId="llama-70b")
+
+            for model_id in ("qwen3-8b", "llama-70b"):
+                with self.subTest(model_id=model_id), self.assertRaisesRegex(RuntimeError, "model load in this slot"):
+                    deck.unload_model(model_id)
+            deck.unload_model("gemma-4b")
+            deck.unload_model("gemma-4b")
+
+            self.assertEqual(deck.resident_models(), [{"slotId": "slot-a", "modelId": "qwen3-8b"}])
+            self.assertEqual(deck._slots["slot-a"]["status"], "loading")
+            self.assertEqual(deck._slots["slot-b"]["status"], "empty")
+            self.assertEqual((primary.closed, secondary.closed), (0, 1))
 
     def test_dual_slot_load_budget_swap_and_eject(self) -> None:
         fake_hw = {
@@ -121,13 +179,15 @@ class ModelDeckTests(unittest.TestCase):
                     deck.load_slot("slot-b", "qwen3-8b")
 
                 # Load Slot B simultaneously!
-                deck.load_slot("slot-b", "gemma-4b", device="GPU", context_size=4096)
+                deck.load_slot("slot-b", "gemma-4b", device="GPU", context_size=4096, load_options={"gpuLayers": 12})
                 for _ in range(50):
                     snap = deck.snapshot()
                     if snap["slots"][1]["status"] == "loaded":
                         break
                     time.sleep(0.01)
                 self.assertEqual(snap["budget"]["loadedCount"], 2)
+                self.assertEqual(snap["slots"][1]["contextSize"], 4096)
+                self.assertEqual(snap["slots"][1]["loadOptions"], {"gpuLayers": 12})
                 self.assertIs(deck.worker_for_model("gemma-4b"), w_b)
                 self.assertIs(deck.worker_for_model("qwen3-8b"), w_a)
 
@@ -152,6 +212,84 @@ class ModelDeckTests(unittest.TestCase):
                 deck.set_idle_ttl(300)
                 self.assertEqual(w_a.idle_ttl_seconds(), 300.0)
                 self.assertEqual(w_b.idle_ttl_seconds(), 300.0)
+
+    def test_gpu_budget_uses_observed_automatic_placement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            deck, worker, cpu_worker = self._make_deck(Path(td))
+            options = {"gpuLayers": "auto", "offloadKvCache": False}
+            worker._resident = {
+                "modelId": "qwen3-8b", "device": "GPU",
+                "gguf": {"contextSize": 4096, "loadOptions": options},
+                "modelPlacement": {"gpuLayers": 12, "totalLayers": 33},
+            }
+            cpu_worker._resident = {
+                "modelId": "gemma-4b", "device": "CPU", "gguf": {"contextSize": 2048},
+            }
+            gib = 1024**3
+            hardware = {"primaryGpu": {"availableMemoryBytes": 8 * gib}}
+            with mock.patch.object(model_deck.hardware_inventory, "probe_hardware", return_value=hardware), \
+                 mock.patch.object(model_deck, "estimate_load_allocation", side_effect=[
+                     {"weightsBytes": 5 * gib, "kvCacheBytes": gib, "totalBytes": 6 * gib,
+                      "gpuBytes": 2 * gib, "ramBytes": 4 * gib},
+                     ValueError("Missing GGUF header"),
+                 ]) as estimate:
+                snap = deck.snapshot()
+
+            self.assertEqual(estimate.call_args_list[0].args[1:], (4096, {**options, "gpuLayers": 12}, "GPU"))
+            self.assertEqual(snap["slots"][0]["loadOptions"], options)
+            self.assertEqual(snap["slots"][0]["estimatedRamBytes"], 4 * gib)
+            self.assertEqual(snap["slots"][1]["estimatedGpuBytes"], 0)
+            self.assertEqual(snap["budget"]["slotABytes"], 2 * gib)
+            self.assertEqual(snap["budget"]["slotBBytes"], 0)
+            self.assertEqual(snap["budget"]["remainingGpuBytes"], 6 * gib)
+
+    def test_load_headroom_counts_only_models_that_stay_in_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            deck, primary, secondary = self._make_deck(Path(td))
+            primary._resident = {"modelId": "qwen3-8b", "device": "GPU"}
+            secondary._resident = {"modelId": "gemma-4b", "device": "GPU"}
+            gib = 1024**3
+            deck._get_resident_image_model = lambda: {"device": "GPU", "estimatedTotalBytes": 2 * gib}
+            device = {"availableMemoryBytes": 16 * gib}
+
+            def estimate_allocation(model, _context, _options, _device, **_memory):
+                model_gib = {"qwen3-8b": 5, "gemma-4b": 4, "llama-70b": 13}[model["id"]]
+                used = model_gib * gib
+                return {"mode": "gpu", "gpuBytes": used, "ramBytes": 0,
+                        "totalBytes": used, "kvCacheBytes": 0, "weightsBytes": used}
+
+            with mock.patch.object(model_deck.hardware_inventory, "probe_hardware", return_value={"primaryGpu": device}), \
+                 mock.patch.object(model_deck, "estimate_load_allocation", side_effect=estimate_allocation):
+                def estimate(model_id, slot_id=None):
+                    return deck.estimate_load(model_id, device="GPU", context_size=8192, load_options={}, slot_id=slot_id)
+
+                primary_replaced = {"slotId": "slot-a", "replaces": "Qwen3 8B", "keeps": "Gemma 4B"}
+                for model_id, slot_id, retained, impact in (
+                    ("llama-70b", None, 4, primary_replaced),
+                    ("gemma-4b", None, 5, {"slotId": "slot-b", "keeps": "Qwen3 8B"}),
+                    ("llama-70b", "slot-a", 6, primary_replaced),
+                    ("llama-70b", "slot-b", 7, {"slotId": "slot-b", "replaces": "Gemma 4B", "keeps": "Qwen3 8B"}),
+                ):
+                    with self.subTest(model_id=model_id, slot_id=slot_id):
+                        result = estimate(model_id, slot_id)
+                        self.assertEqual(result["gpuBudgetBytes"], 16 * gib)
+                        self.assertEqual(result["retainedGpuBytes"], retained * gib)
+                        self.assertEqual(result["gpuHeadroomBytes"], (16 - retained) * gib)
+                        self.assertEqual(result["textSlotImpact"], impact)
+                with self.assertRaisesRegex(ValueError, "Choose slot-a or slot-b"):
+                    estimate("llama-70b", "image")
+
+                device.update(totalMemoryBytes=16 * gib, availableMemoryBytes=2 * gib, freeMemoryBytes=2 * gib)
+                self.assertEqual(estimate("llama-70b")["gpuHeadroomBytes"], 9 * gib)
+                self.assertEqual(estimate("gemma-4b")["gpuHeadroomBytes"], 8 * gib)
+                self.assertEqual(estimate("llama-70b", "slot-b")["gpuHeadroomBytes"], 6 * gib)
+                device.update(availableMemoryBytes=0, freeMemoryBytes=0)
+                self.assertEqual(estimate("llama-70b", "slot-b")["gpuHeadroomBytes"], 4 * gib)
+
+            with mock.patch.object(model_deck.hardware_inventory, "probe_hardware", return_value={}), \
+                 mock.patch.object(model_deck, "estimate_load_allocation", side_effect=estimate_allocation):
+                cpu = deck.estimate_load("llama-70b", device="CPU", context_size=8192, load_options={})
+                self.assertEqual(cpu["textSlotImpact"], primary_replaced)
 
 
 if __name__ == "__main__":

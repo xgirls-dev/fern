@@ -8,6 +8,7 @@ import hmac
 import io
 import importlib.util
 import json
+import logging
 import math
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
@@ -86,7 +87,7 @@ import lora_download
 from generation_worker import GenerationWorker, GenerationCancelled, tame_pony_inference_loop, custom_image_inference_loop
 from tts_generation_worker import TtsGenerationWorker
 from tts_outputs import read_take as read_tts_take, take_name as tts_take_name, valid_job_id as valid_tts_job_id
-from text_generation_process import TextGenerationProcess, TextWorkerError
+from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
@@ -94,6 +95,7 @@ from text_model_download import model_download_details as text_model_download_de
 from text_model_download import PREPARING_MODEL_FILES, TextModelDownloadPaused, check_download_pause, has_partial_download
 from text_model_download import managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
+from gguf_metadata import validate_model_files as validate_gguf_model_files
 from gguf_runtime import RUNTIME_PLATFORM_ERROR, apple_silicon, runtime_supported as gguf_runtime_supported
 from chat_image_tools import (
     CHAT_IMAGE_SIZE,
@@ -119,7 +121,7 @@ from model_manager import ModelManager, remove_tree
 from model_catalog import APPLE_IMAGE_ID, APPLE_IMAGE_SPEC, INTEL_MEDIA_CATALOG, model_spec
 import apple_image
 from intel_media import IntelMedia, PLATFORM_NOTE as INTEL_MEDIA_PLATFORM_NOTE, SANA_RUNTIME_RESERVE_BYTES, VIDEO_ID, Z_IMAGE_ID, supported as intel_media_supported, uses_intel_media
-from video_jobs import VideoJobs
+from video_jobs import VideoJobs, align_video_dimension
 from PIL import ImageOps
 import gallery_store
 from media_http import byte_range
@@ -272,10 +274,7 @@ MODEL_DECK = model_deck.ModelDeck(
     primary_worker=TEXT_GENERATION_WORKER,
     secondary_worker=TEXT_GENERATION_WORKER_B,
     get_installed_models=TEXT_MODEL_REGISTRY.snapshot,
-    build_load_command=lambda model, device: [
-        str(Path(sys.executable)), "-u", str(SCRIPTS / "text_generation_worker.py"), model["path"], device,
-        *([model["projectorPath"]] if model.get("projectorPath") else []),
-    ],
+    build_load_command=lambda model, device: build_text_worker_command(SCRIPTS, model, device),
     worker_cwd=ROOT,
     worker_env=lambda: {
         **os.environ,
@@ -335,11 +334,7 @@ def _run_developer_completion(
                 raise RuntimeError(busy)
         model = spec["model"]
         worker = MODEL_DECK.worker_for_model(model["id"])
-        resident = worker.resident_model()
-        if resident and resident.get("modelId") == model["id"] and resident.get("device"):
-            device = str(resident["device"])
-        else:
-            device = "AUTO"
+        device = "AUTO"
         max_ctx = int(model.get("maxContextSize") or DEFAULT_CONTEXT_SIZE)
         load_options: dict[str, Any] = {}
         if str(model.get("format") or "gguf").lower() == "gguf":
@@ -374,10 +369,7 @@ def _run_developer_completion(
         return worker.generate(
             model_path=model["path"],
             device=device,
-            command=[
-                str(Path(sys.executable)), "-u", str(SCRIPTS / "text_generation_worker.py"), model["path"], device,
-                *([model["projectorPath"]] if model.get("projectorPath") else []),
-            ],
+            command=build_text_worker_command(SCRIPTS, model, device),
             request=request,
             cwd=ROOT,
             env={
@@ -391,6 +383,7 @@ def _run_developer_completion(
             on_phase=lambda _phase: None,
             on_reasoning=on_reasoning,
             cancel_event=cancel,
+            reuse_resident_profile=True,
         )
 
 
@@ -458,7 +451,7 @@ TEXT_JOB: dict[str, Any] = {
     "id": None, "threadId": None, "modelId": None, "status": "idle",
     "phase": None, "partialText": "", "partialReasoning": "", "startedAt": None, "finishedAt": None,
     "result": None, "image": None, "toolEvents": [], "error": None, "errorCode": None, "failureDiagnostics": None, "residentModel": None,
-    "modelLoad": False, "unavailableDocumentIds": None,
+    "residentModels": None, "modelLoad": False, "loadSlotId": None, "restoredModelId": None, "unavailableDocumentIds": None,
 }
 
 
@@ -964,10 +957,16 @@ def _close_all_text_workers() -> None:
     MODEL_DECK.close_all()
 
 
-def finish_text_job(**fields: Any) -> None:
+def primary_text_resident(resident_models: list[dict[str, Any]]) -> dict[str, Any] | None:
+    primary = next((resident for resident in resident_models if resident["slotId"] == "slot-a"), None)
+    return {key: value for key, value in primary.items() if key != "slotId"} if primary else None
+
+
+def finish_text_job(resident_models: list[dict[str, Any]], **fields: Any) -> None:
     model_id = TEXT_JOB.get("modelId")
-    resident = MODEL_DECK.worker_for_model(model_id).resident_model() if model_id else MODEL_DECK.primary_resident_model()
-    TEXT_JOB.update(residentModel=resident, **fields)
+    target = next((resident for resident in resident_models if resident["modelId"] == model_id), None)
+    resident = {key: value for key, value in target.items() if key != "slotId"} if target else primary_text_resident(resident_models)
+    TEXT_JOB.update(residentModel=resident, residentModels=resident_models, **fields)
     text_job_changed()
 
 
@@ -1028,20 +1027,22 @@ def text_runtime_snapshot() -> dict[str, Any]:
             "format": spec["format"],
         })
     gguf_available = gguf_runtime_supported()
+    resident_models = MODEL_DECK.resident_models()
     return {
         "job": job,
         "supportsJobPolling": True,
         "supportsJobEvents": True,
         "supportsPendingStop": True,
         "supportsModelLoad": True,
+        "supportsModelLoadSlot": True,
         "supportsModelUnload": True,
         "models": models,
         "recommendedModels": recommended,
         "imageToolModels": chat_image_catalog(),
         "defaultModelId": "gemma-4-e4b-gguf" if apple_silicon() else DEFAULT_TEXT_MODEL_ID,
         "modelInstall": model_install,
-        "residentModel": MODEL_DECK.primary_resident_model(),
-        "residentModels": MODEL_DECK.resident_models(),
+        "residentModel": primary_text_resident(resident_models),
+        "residentModels": resident_models,
         "registryError": registry_error,
         "runtimeAvailable": runtime_available,
         "runtimeError": runtime_error,
@@ -1109,34 +1110,41 @@ def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any =
     job_id = request_id or str(uuid.uuid4())
     if not isinstance(job_id, str) or len(job_id) > 100:
         raise ValueError("Invalid text request ID.")
-    with TEXT_ADMISSION_LOCK, TEXT_JOB_LOCK:
-        if TEXT_PENDING_STOPS.get((job_id, payload["threadId"]), 0) > time.monotonic():
-            return {
-                "id": job_id, "threadId": payload["threadId"], "modelId": payload["modelId"],
-                "status": "stopped", "phase": "Model load cancelled." if model_load else "Generation stopped.",
-                "partialText": "", "startedAt": None,
-                "finishedAt": time.time(), "result": None, "error": None,
-                **({"modelLoad": True} if model_load else {}),
-            }
-        if TEXT_JOB.get("id") == job_id and TEXT_JOB.get("threadId") == payload["threadId"]:
-            return None
-        # The renderer already stopped waiting. Do not start a response from a delayed POST.
-        if admit_before is not None and (type(admit_before) is not int or admit_before <= time.time() * 1000):
-            raise ValueError("The request timed out before the model could start. Try again.")
-        if TEXT_JOB.get("status") == "running":
-            raise ValueError("A text response is already running.")
-        cancel_event = threading.Event()
-        TEXT_CANCEL_EVENT = cancel_event
-        TEXT_JOB.update(
-            id=job_id, threadId=payload["threadId"], modelId=payload["modelId"],
-            status="running", phase="Preparing model…" if model_load else "Queued…", partialText="", partialReasoning="",
-            startedAt=time.time(), finishedAt=None, result=None, image=payload.get("inspectionImage"),
-            images=[], toolEvents=[],
-            inspection=payload.get("inspectionImage") is not None,
-            modelLoad=model_load,
-            error=None, errorCode=None, failureDiagnostics=None, residentModel=None, unavailableDocumentIds=None,
-        )
-        text_job_changed()
+    with JOB_ADMISSION_LOCK, TEXT_ADMISSION_LOCK:
+        deck_loading = MODEL_DECK.is_loading()
+        with TEXT_JOB_LOCK:
+            if TEXT_PENDING_STOPS.get((job_id, payload["threadId"]), 0) > time.monotonic():
+                return {
+                    "id": job_id, "threadId": payload["threadId"], "modelId": payload["modelId"],
+                    "status": "stopped", "phase": "Model load cancelled." if model_load else "Generation stopped.",
+                    "partialText": "", "startedAt": None,
+                    "finishedAt": time.time(), "result": None, "error": None,
+                    **({"modelLoad": True} if model_load else {}),
+                }
+            if TEXT_JOB.get("id") == job_id and TEXT_JOB.get("threadId") == payload["threadId"]:
+                return None
+            # The renderer already stopped waiting. Do not start a response from a delayed POST.
+            if admit_before is not None and (type(admit_before) is not int or admit_before <= time.time() * 1000):
+                raise ValueError("The request timed out before the model could start. Try again.")
+            if TEXT_JOB.get("status") == "running":
+                raise ValueError("A text response is already running.")
+            if deck_loading:
+                raise ValueError("Wait for the active Model Deck load to finish before starting a chat job.")
+            cancel_event = threading.Event()
+            TEXT_CANCEL_EVENT = cancel_event
+            TEXT_JOB.update(
+                id=job_id, threadId=payload["threadId"], modelId=payload["modelId"],
+                status="running", phase="Preparing model…" if model_load else "Queued…", partialText="", partialReasoning="",
+                startedAt=time.time(), finishedAt=None, result=None, image=payload.get("inspectionImage"),
+                images=[], toolEvents=[],
+                inspection=payload.get("inspectionImage") is not None,
+                modelLoad=model_load,
+                loadSlotId=payload.get("loadSlotId") if model_load else None,
+                restoredModelId=None,
+                error=None, errorCode=None, failureDiagnostics=None, residentModel=None, residentModels=None,
+                unavailableDocumentIds=None,
+            )
+            text_job_changed()
     threading.Thread(target=run_text_generation, args=(payload, job_id, cancel_event), daemon=True).start()
     return None
 
@@ -1180,6 +1188,9 @@ def record_text_image_context(result: dict[str, Any], request: dict[str, Any]) -
 
 def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: threading.Event) -> None:
     model_load = bool(payload.get("modelLoad"))
+    loading_worker = None
+    before_load = None
+    previous_resident = None
     start_stage = "loading-model" if model_load else "request-admission"
     diagnostics = {"stage": start_stage, "requestedDevice": payload.get("device")}
 
@@ -1191,9 +1202,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
         GENERATION_WORKER.close(cancel_event=cancel_event)
         diagnostics["stage"] = start_stage
 
-    try:
-        image_model = payload.get("imageModel")
-        inspection_image = payload.get("inspectionImage")
+    def release_media_workers() -> None:
         if not uses_intel_media(image_model) and not inspection_image:
             INTEL_MEDIA.close()
         if apple_silicon():
@@ -1208,6 +1217,16 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
         flux2.release_pipeline()
         if cancel_event.is_set():
             raise InterruptedError()
+
+    try:
+        image_model = payload.get("imageModel")
+        inspection_image = payload.get("inspectionImage")
+        if not model_load:
+            release_media_workers()
+        elif cancel_event.is_set():
+            raise InterruptedError()
+        use_secondary = model_load and payload.get("loadSlotId") == "slot-b"
+        secondary_worker = MODEL_DECK.worker_for_secondary_load(payload["modelId"]) if use_secondary else None
         model = next(
             (item for item in TEXT_MODEL_REGISTRY.snapshot() if item["id"] == payload["modelId"]),
             None,
@@ -1216,6 +1235,10 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             raise ValueError("Add this text model again; its files are no longer available.")
         device = payload["device"]
         diagnostics["runtime"] = "gguf" if model.get("format") == "gguf" else "openvino"
+        if model_load and model.get("format") == "gguf":
+            validate_gguf_model_files(Path(model["path"]))
+        if model_load:
+            release_media_workers()
         documents = None
         if attachments := payload.get("documentIds"):
             diagnostics["stage"] = "finding-documents"
@@ -1228,6 +1251,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             raise InterruptedError()
 
         def generate(request: dict[str, Any]) -> dict[str, Any]:
+            nonlocal loading_worker, before_load, previous_resident
             diagnostics["stage"] = start_stage
 
             def append_output(token: str, *, reasoning: bool = False) -> None:
@@ -1238,14 +1262,17 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                 else:
                     append_text_event(job_id, token=token)
 
-            active_worker = _worker_for_model(model["id"])
+            active_worker = secondary_worker if secondary_worker is not None else _worker_for_model(model["id"])
+            if model_load:
+                if cancel_event.is_set():
+                    raise InterruptedError()
+                loading_worker = active_worker
+                before_load = active_worker.residency_revision()
+                previous_resident = active_worker.resident_model()
             return active_worker.generate(
                 model_path=model["path"],
                 device=device,
-                command=[
-                    str(Path(sys.executable)), "-u", str(SCRIPTS / "text_generation_worker.py"), model["path"], device,
-                    *([model["projectorPath"]] if model.get("projectorPath") else []),
-                ],
+                command=build_text_worker_command(SCRIPTS, model, device),
                 request={**request, "op": "load" if model_load else "generate", "ggufArchitecture": model.get("architecture")},
                 cwd=ROOT,
                 env={
@@ -1291,13 +1318,16 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             request["documentPassages"] = documents.passages
         result = generate(request)
         if model_load:
+            resident_models = MODEL_DECK.resident_models()
             with TEXT_JOB_LOCK:
                 if cancel_event.is_set():
                     raise InterruptedError()
-                resident = _worker_for_model(payload["modelId"]).resident_model()
-                if not resident or resident.get("modelId") != payload["modelId"]:
+                if not any(
+                    resident["modelId"] == payload["modelId"] and (not use_secondary or resident.get("slotId") == "slot-b")
+                    for resident in resident_models
+                ):
                     raise RuntimeError("The model engine exited before it was ready.")
-                finish_text_job(status="complete", phase="Model ready.", finishedAt=time.time())
+                finish_text_job(resident_models, status="complete", phase="Model ready.", finishedAt=time.time())
             return
         diagnostics["stage"] = "checking-reply"
         calls = result.pop("toolCalls", [])
@@ -1434,6 +1464,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                 result["omittedDocumentNames"] = omitted
         if cancel_event.is_set():
             raise InterruptedError()
+        resident_models = MODEL_DECK.resident_models()
         with TEXT_JOB_LOCK:
             if cancel_event.is_set():
                 raise InterruptedError()
@@ -1443,28 +1474,43 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                               topP=payload["topP"], maxNewTokens=result.get("maxNewTokens", payload["maxNewTokens"]),
                               sampling=payload.get("sampling"))
                 finish_text_job(
-                    status="complete", finishedAt=time.time(), phase="Response complete.",
+                    resident_models, status="complete", finishedAt=time.time(), phase="Response complete.",
                     partialText=result.get("text", ""), partialReasoning=result.get("reasoning", ""),
                     result=result, error=None,
                 )
     except Exception as error:
         stopped = isinstance(error, InterruptedError) or cancel_event.is_set()
-        if stopped and model_load:
+        if stopped and loading_worker is not None and loading_worker.residency_revision() != before_load:
             try:
-                _worker_for_model(payload["modelId"]).unload(payload["modelId"])
+                loading_worker.unload(payload["modelId"])
             except (OSError, subprocess.SubprocessError) as cleanup_error:
                 error = cleanup_error
                 stopped = False
+        restored_model_id = None
+        if not stopped and loading_worker is not None and previous_resident:
+            try:
+                restored_model_id = MODEL_DECK.restore_resident_model(
+                    loading_worker, previous_resident,
+                    notify=lambda phase: append_text_event(job_id, phase=phase),
+                    cancel_event=cancel_event,
+                )
+            except InterruptedError:
+                stopped = True
+            except Exception:
+                logging.getLogger(__name__).warning("Could not restore the previous text model.", exc_info=True)
+            stopped = stopped or cancel_event.is_set()
         stopped_phase = "Model load cancelled." if model_load else "Generation stopped."
         failed_phase = "Model load failed." if model_load else "Generation failed."
+        resident_models = MODEL_DECK.resident_models()
         with TEXT_JOB_LOCK:
             if TEXT_JOB.get("id") == job_id:
                 if not model_load:
                     stopped = stopped or cancel_event.is_set()
-                finish_text_job(status="stopped" if stopped else "failed", finishedAt=time.time(),
+                finish_text_job(resident_models, status="stopped" if stopped else "failed", finishedAt=time.time(),
                                 phase=stopped_phase if stopped else failed_phase,
                                 error=None if stopped else (str(error) or type(error).__name__)[-1000:],
                                 errorCode=error.code if not stopped and isinstance(error, TextWorkerError) else None,
+                                restoredModelId=restored_model_id,
                                 unavailableDocumentIds=error.document_ids if not stopped and isinstance(error, ChatDocumentsUnavailable) else None,
                                 failureDiagnostics=None if stopped else diagnostics)
 
@@ -3181,7 +3227,14 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, name="fern-http-shutdown", daemon=True).start()
             return
         if path == "/api/video/stop":
-            self.send_json(202, {"job": VIDEO_JOBS.stop()})
+            try:
+                payload = self.read_json_body()
+                identifier = payload.get("jobId")
+                if "jobId" in payload and not isinstance(identifier, str):
+                    raise ValueError("Choose a valid video job to stop.")
+                self.send_json(202, {"job": VIDEO_JOBS.stop(identifier)})
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
             return
         if path == "/api/flux2/stop":
             self._handle_flux_stop()
@@ -3473,8 +3526,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Video width and height must be whole numbers.")
             if not (256 <= req_width <= 1280 and 256 <= req_height <= 1280):
                 raise ValueError("Video width and height must be between 256 and 1280 pixels.")
-            target_w = max(256, min(1280, (req_width // dim_step) * dim_step))
-            target_h = max(256, min(1280, (req_height // dim_step) * dim_step))
+            target_w = align_video_dimension(req_width, dim_step)
+            target_h = align_video_dimension(req_height, dim_step)
         elif reference is not None:
             # Auto-preserve the reference image's aspect ratio within the chosen quality tier's pixel budget.
             src_w, src_h = reference.size
@@ -3532,11 +3585,9 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, name="fern-http-shutdown", daemon=True).start()
             return
 
-        if parsed.path in ("/api/video/generate", "/api/video/stop", "/api/video/remove"):
+        if parsed.path in ("/api/video/generate", "/api/video/remove"):
             try:
-                if parsed.path.endswith("/stop"):
-                    self.send_json(202, {"job": VIDEO_JOBS.stop()})
-                elif parsed.path.endswith("/remove"):
+                if parsed.path.endswith("/remove"):
                     VIDEO_JOBS.remove(self.read_json_body().get("id"))
                     self.send_json(200, {"job": VIDEO_JOBS.snapshot(), "clips": VIDEO_JOBS.history()})
                 else:
@@ -3595,15 +3646,19 @@ class Handler(BaseHTTPRequestHandler):
                 model_id = self.read_json_body().get("modelId")
                 if not isinstance(model_id, str) or not 1 <= len(model_id) <= 64:
                     raise ValueError("Choose a text model to unload.")
-                if text_job_running() or ARENA_MANAGER.is_running():
-                    self.send_json(409, {"error": "Finish or stop the current chat response before unloading the model."})
-                    return
-                MODEL_DECK.unload_model(model_id)
+                with JOB_ADMISSION_LOCK:
+                    if text_job_running() or ARENA_MANAGER.is_running():
+                        raise RuntimeError("Finish or stop the current chat response before unloading the model.")
+                    MODEL_DECK.unload_model(model_id)
+                    residents = MODEL_DECK.resident_models()
                 self.send_json(200, {
-                    "residentModel": MODEL_DECK.primary_resident_model(),
+                    "residentModel": primary_text_resident(residents),
+                    "residentModels": residents,
                 })
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
+            except RuntimeError as error:
+                self.send_json(409, {"error": str(error)})
             except (OSError, subprocess.SubprocessError) as error:
                 self.send_json(500, {"error": f"Could not unload the text model. {error}"})
             return
@@ -3709,9 +3764,12 @@ class Handler(BaseHTTPRequestHandler):
                     device = payload.get("device", "AUTO")
                     if device not in ("AUTO", "GPU", "CPU"):
                         raise ValueError("Choose Auto, Intel GPU, or CPU.")
+                    load_slot_id = payload.get("loadSlotId")
+                    if load_slot_id not in (None, "slot-b"):
+                        raise ValueError("Choose Slot B or use the default load destination.")
                     job = start_text_job({
                         "modelLoad": True, "threadId": thread_id, "modelId": model_id, "device": device,
-                        "contextSize": context_size, "loadOptions": load_options,
+                        "contextSize": context_size, "loadOptions": load_options, "loadSlotId": load_slot_id,
                     }, payload.get("requestId"), payload.get("admitBefore"))
                     self.send_json(202, text_job_receipt(payload, job))
                     return
@@ -3895,19 +3953,11 @@ class Handler(BaseHTTPRequestHandler):
                         if model_entry and model_entry.get("path"):
                             worker = MODEL_DECK.worker_for_model(model_entry["id"])
                             device = str(resident.get("device") or "AUTO")
-                            command = [
-                                str(Path(sys.executable)),
-                                "-u",
-                                str(SCRIPTS / "text_generation_worker.py"),
-                                model_entry["path"],
-                                device,
-                                *([model_entry["projectorPath"]] if model_entry.get("projectorPath") else []),
-                            ]
                             chunks: list[str] = []
                             resp = worker.generate(
                                 model_path=model_entry["path"],
                                 device=device,
-                                command=command,
+                                command=build_text_worker_command(SCRIPTS, model_entry, device),
                                 request={
                                     "op": "generate",
                                     "modelId": model_entry["id"],
@@ -3925,6 +3975,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "mode": "instant",
                                     "seed": int(time.time()) % 2_147_483_647,
                                     "contextSize": int((resident.get("gguf") or {}).get("contextSize") or DEFAULT_CONTEXT_SIZE),
+                                    "loadOptions": (resident.get("gguf") or {}).get("loadOptions", {}),
                                 },
                                 cwd=ROOT,
                                 env={
@@ -3937,6 +3988,7 @@ class Handler(BaseHTTPRequestHandler):
                                 on_token=chunks.append,
                                 on_phase=lambda _p: None,
                                 cancel_event=threading.Event(),
+                                reuse_resident_profile=True,
                             )
                             candidate = ("".join(chunks) or str(resp.get("text") or "")).strip().strip('"').strip("'")
                             if candidate:
@@ -4099,7 +4151,7 @@ class Handler(BaseHTTPRequestHandler):
                     mcp_agent_loop.APPROVAL_BROKER.clear_always_allowed()
                 with TEXT_JOB_LOCK:
                     TEXT_JOB.update(id=None, threadId=None, status="idle", partialText="", partialReasoning="", result=None, image=None, error=None,
-                                    errorCode=None, failureDiagnostics=None, residentModel=None, modelLoad=False, unavailableDocumentIds=None)
+                                    errorCode=None, failureDiagnostics=None, residentModel=None, modelLoad=False, loadSlotId=None, restoredModelId=None, unavailableDocumentIds=None)
                     text_job_changed()
                 INTEL_MEDIA.close()
                 stt_runtime.unload_stt_model()

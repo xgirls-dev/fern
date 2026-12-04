@@ -1,3 +1,4 @@
+import { chooseChatModel } from "./chat-model-loader.mjs";
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
 import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
@@ -114,7 +115,7 @@ try {
   await attach("replacement.png");
   await expect.poll(() => requests.length).toBe(3);
   await button("Text model: Vision model").click();
-  await page.getByRole("menuitemradio", { name: "Text model only", exact: true }).click();
+  await chooseChatModel(page, "Text model only");
   await open("Second chat");
   requests[2]("error");
   await open("Photo notes");
@@ -127,7 +128,7 @@ try {
   await expect(composer).toBeFocused();
   await expect.poll(() => requests.length).toBe(4);
   await button("Text model: Text model only").click();
-  await page.getByRole("menuitemradio", { name: "Vision model", exact: true }).click();
+  await chooseChatModel(page, "Vision model");
   requests[3]("ok");
   await expect(preview).toHaveAttribute("src", new RegExp(imageId(3)));
   await expect.poll(async () => (await savedTextWorkspace(page)).threads.find((thread) => thread.id === firstId)?.draftImage).toBe(imageId(3));

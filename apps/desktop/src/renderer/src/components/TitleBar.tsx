@@ -1,6 +1,8 @@
 import { memo, useEffect, useState, type MouseEvent, type RefObject } from "react";
 import { ArrowCircleUpIcon as ArrowCircleUp } from "@phosphor-icons/react/dist/csr/ArrowCircleUp";
 import { CircleNotchIcon as CircleNotch } from "@phosphor-icons/react/dist/csr/CircleNotch";
+import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { CubeIcon as Cube } from "@phosphor-icons/react/dist/csr/Cube";
 import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
@@ -13,7 +15,7 @@ import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import type { AppUpdateState } from "../../../preload/types";
 import { Button } from "./ui/controls";
 import { Tooltip, TooltipIconButton, TooltipScope } from "./ui/Tooltip";
-import { shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
+import { chatModelShortcut, shortcutAriaLabel, shortcutLabel, shortcuts } from "../lib/workspaceNavigation";
 
 interface TitleBarProps {
   sidebarCollapsed: boolean;
@@ -28,8 +30,10 @@ interface TitleBarProps {
   runtimePill?: {
     label: string;
     detail?: string;
-    state: "ready" | "busy";
-    onClick: () => void;
+    phase?: string;
+    state: "ready" | "busy" | "idle";
+    open: boolean;
+    onClick: (trigger: HTMLButtonElement) => void;
   };
   downloadPill?: {
     label: string;
@@ -95,18 +99,25 @@ export const TitleBar = memo(function TitleBar({
       <div className="titlebar-status-group">
         {runtimePill ? (
           <Tooltip
-            content={runtimePill.detail ? `${runtimePill.label} · ${runtimePill.detail}` : runtimePill.label}
+            content={runtimePill.phase ? `${runtimePill.label} · ${runtimePill.phase}`
+              : `Chat model loader · ${shortcutLabel(chatModelShortcut)}`}
             side="bottom"
           >
             <button
               type="button"
-              className={`titlebar-runtime-pill titlebar-runtime-pill--${runtimePill.state}`}
-              onClick={runtimePill.onClick}
-              aria-label={`Loaded model: ${runtimePill.label}${runtimePill.detail ? `, ${runtimePill.detail}` : ""}`}
+              className={`titlebar-runtime-pill titlebar-runtime-pill--chat titlebar-runtime-pill--${runtimePill.state}`}
+              onClick={(event) => runtimePill.onClick(event.currentTarget)}
+              aria-label={`Chat models: ${runtimePill.label}`}
+              aria-description={runtimePill.phase ?? runtimePill.detail}
+              aria-haspopup="dialog"
+              aria-expanded={runtimePill.open}
+              aria-keyshortcuts={shortcutAriaLabel(chatModelShortcut)}
             >
-              <span className="titlebar-runtime-dot" aria-hidden="true" />
+              {runtimePill.state === "busy" ? <CircleNotch size={12} className="spinner" aria-hidden="true" />
+                : <Cube size={13} aria-hidden="true" />}
               <span className="titlebar-runtime-name">{runtimePill.label}</span>
               {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
+              <CaretDown size={12} aria-hidden="true" />
             </button>
           </Tooltip>
         ) : null}
