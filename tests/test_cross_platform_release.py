@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import ast
+import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +20,36 @@ import text_generation_worker  # noqa: E402
 
 
 class CrossPlatformReleaseAuditTests(unittest.TestCase):
+    def test_packaged_ltx_verifier_rejects_truncated_and_changed_binaries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            built, packaged = root / "compiled payload", root / "packaged payload"
+            for folder in (built, packaged):
+                folder.mkdir()
+                names = (
+                    "sd-cli.exe", "sd-server.exe", "stable-diffusion.dll",
+                    "ggml-vulkan.dll", "webm.dll", "ggml.txt", "stable-diffusion.cpp.txt",
+                )
+                for name in names:
+                    (folder / name).write_bytes(b"LTX runtime")
+                (folder / "files.json").write_text(json.dumps(dict.fromkeys(names, 11)), encoding="utf-8")
+            command = [
+                sys.executable, str(SCRIPTS_DIR / "build-ltx-runtime.py"), str(built),
+                "--verify-packaged", str(packaged),
+            ]
+            subprocess.run(command, capture_output=True, check=True)
+            library = packaged / "stable-diffusion.dll"
+            for altered in (b"LTX changed", b"LTX"):
+                with self.subTest(altered=altered):
+                    library.write_bytes(altered)
+                    failure = subprocess.run(command, capture_output=True, text=True)
+                    self.assertNotEqual(failure.returncode, 0)
+                    self.assertIn("differs from the build: stable-diffusion.dll", failure.stderr)
+            library.unlink()
+            failure = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertIn("file is missing: stable-diffusion.dll", failure.stderr)
+
     def test_new_backend_scripts_have_macos_safe_top_level_imports(self) -> None:
         stdlib = set(sys.stdlib_module_names)
         local_mods = {p.stem for p in SCRIPTS_DIR.glob("*.py")}

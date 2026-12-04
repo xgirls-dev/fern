@@ -47,12 +47,8 @@ Pop-Location
 
 if ($env:FERN_PACKAGE_LTX_RUNTIME -eq '1') {
     $PackagedRuntime = Join-Path $Desktop 'release/win-unpacked/resources/ltx-runtime'
-    $Files = Get-Content -LiteralPath (Join-Path $LtxRuntime 'files.json') -Raw | ConvertFrom-Json
-    foreach ($File in ($Files.PSObject.Properties.Name + @('files.json'))) {
-        $Expected = (Get-FileHash -LiteralPath (Join-Path $LtxRuntime $File)).Hash
-        $Packaged = (Get-FileHash -LiteralPath (Join-Path $PackagedRuntime $File)).Hash
-        if ($Expected -ne $Packaged) { throw "Packaged LTX runtime file differs from the build: $File" }
-    }
+    & $BuildPython (Join-Path $Root 'scripts/build-ltx-runtime.py') $LtxRuntime --verify-packaged $PackagedRuntime
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged LTX audio runtime verification failed.' }
 }
 
 $Installer = Get-ChildItem -Path (Join-Path $Desktop "release") -Filter "*Setup*.exe" |

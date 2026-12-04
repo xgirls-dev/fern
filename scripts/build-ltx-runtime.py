@@ -21,6 +21,26 @@ REQUIRED_FILES = {
 }
 
 
+def sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verify_packaged_runtime(built: Path, packaged: Path) -> None:
+    files = json.loads((built / "files.json").read_text(encoding="utf-8"))
+    if not isinstance(files, dict) or not REQUIRED_FILES <= files.keys():
+        raise ValueError("The built LTX runtime manifest is incomplete.")
+    for name in sorted({*files, "files.json"}):
+        if Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError("The built LTX runtime manifest contains an invalid file name.")
+        source, target = built / name, packaged / name
+        if not source.is_file() or not target.is_file():
+            raise ValueError(f"Packaged LTX runtime file is missing: {name}")
+        if sha256(source) != sha256(target):
+            raise ValueError(f"Packaged LTX runtime file differs from the build: {name}")
+    print(f"Verified {len(files) + 1} packaged LTX runtime files.", flush=True)
+
+
 def build_runtime(destination: Path) -> None:
     spec = json.loads((SCRIPTS / "intel_media_runtime.json").read_text(encoding="utf-8"))
     revision = spec["ltxSourceRevision"]
@@ -33,9 +53,7 @@ def build_runtime(destination: Path) -> None:
         print(f"Downloading {archive.name}", flush=True)
         with urllib.request.urlopen(spec["url"], timeout=60) as response, archive.open("wb") as output:
             shutil.copyfileobj(response, output)
-        with archive.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if archive.stat().st_size != spec["size"] or digest != spec["sha256"]:
+        if archive.stat().st_size != spec["size"] or sha256(archive) != spec["sha256"]:
             raise ValueError("The LTX Vulkan archive failed its checksum or size check.")
 
         extracted = (scratch / "package").resolve()
@@ -86,4 +104,9 @@ def build_runtime(destination: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    build_runtime(parser.parse_args().destination.resolve())
+    parser.add_argument("--verify-packaged", type=Path, metavar="PACKAGE_RUNTIME")
+    args = parser.parse_args()
+    if args.verify_packaged is None:
+        build_runtime(args.destination.resolve())
+    else:
+        verify_packaged_runtime(args.destination.resolve(), args.verify_packaged.resolve())
