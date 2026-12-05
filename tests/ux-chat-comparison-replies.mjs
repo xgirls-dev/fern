@@ -38,12 +38,19 @@ let stops = 0;
 let holdPoll;
 let resumePoll;
 let pollHeld = false;
+let holdStart;
+let resumeStart;
+let startHeld = false;
 try {
   await page.route("**/api/text/arena", async route => {
     const { left, right } = route.request().postDataJSON();
     assert.deepEqual([left.modelId, right.modelId], models.map(model => model.id));
     assert.deepEqual([left.maxNewTokens, right.maxNewTokens], [0, 0]);
     starts++;
+    if (holdStart) {
+      startHeld = true;
+      await holdStart;
+    }
     await route.fulfill({ status: 202, json: { arena: current } });
   });
   await page.route("**/api/text/arena/*", async route => {
@@ -116,11 +123,27 @@ try {
   await expect(button("Broadcast prompt to both panes")).toBeEnabled();
   await expect(progress(left)).toHaveCount(0);
   await expect(status("Left chat. Response stopped. Partial reply available.")).toHaveCount(1);
-  assert.equal(starts, 3);
+  current = snapshot("closed-before-acceptance");
+  holdStart = new Promise(resolve => { resumeStart = resolve; });
+  const unsent = "Close before the comparison starts.  ";
+  await prompt.fill(unsent);
+  await prompt.press("Enter");
+  await expect.poll(() => startHeld).toBe(true);
+  await button("Close pane", left).press("Enter");
+  await expect(prompt).toHaveCount(0);
+  resumeStart();
+  await expect.poll(() => stops).toBe(2);
+  await expect(page.getByText("Close before the comparison starts.", { exact: true })).toHaveCount(0);
+  await button("Open split chat").press("Enter");
+  await page.getByRole("dialog", { name: "Choose a chat" }).getByRole("button", { name: /^Left notes/ }).press("Enter");
+  await button("Compare models").press("Enter");
+  await expect(prompt).toHaveValue(unsent);
+  assert.equal(starts, 4);
   assert.equal(state.textRequests.length, 0, "The comparison passes without sequential generation.");
   assert.deepEqual(errors, []);
   console.log("PASS ux-chat-comparison-replies");
 } finally {
   resumePoll?.();
+  resumeStart?.();
   await close();
 }
