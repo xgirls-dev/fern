@@ -72,6 +72,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
       - uses: actions/download-artifact@v4
         with:
           name: qwen4-openvino-fixture
@@ -80,13 +84,29 @@ jobs:
         run: >-
           python -m pip install openvino==2026.5.0 openvino-genai==2026.5.0.0
           openvino-tokenizers==2026.5.0.0 openvino-telemetry==2026.5.1
-          numpy==2.4.6 packaging psutil defusedxml==0.7.1 pillow pypdf==7.1.0
+          certifi numpy==2.4.6 packaging psutil defusedxml==0.7.1 pillow pypdf==7.1.0
       - name: Load and run native Qwen4 text and vision
         run: python apps/desktop/e2e/qwen4-openvino-worker.py artifacts/qwen4-test/ir artifacts/qwen4-test/verification.json
+      - run: npm ci
+      - run: npm run build
+      - name: Install native display dependencies on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus-x11 libasound2t64 libgtk-3-0t64 libnss3 xauth xvfb
+      - name: Verify native Qwen4 response details on Windows
+        if: runner.os == 'Windows'
+        run: node apps/desktop/e2e/qwen4-desktop-context.mjs artifacts/qwen4-test/ir artifacts/qwen4-test
+      - name: Verify native Qwen4 response details on Linux
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a node apps/desktop/e2e/qwen4-desktop-context.mjs artifacts/qwen4-test/ir artifacts/qwen4-test
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qwen4-openvino-${{ matrix.os }}
-          path: artifacts/qwen4-test/verification.json
+          path: |
+            artifacts/qwen4-test/verification.json
+            artifacts/qwen4-test/desktop-context.json
+            artifacts/qwen4-test/response-details.png
           if-no-files-found: warn
           retention-days: 7

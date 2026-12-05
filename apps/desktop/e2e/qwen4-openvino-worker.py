@@ -81,6 +81,7 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
                     {"role": "user", "content": "Look at this image.", "image": image},
                     {"role": "assistant", "content": "I reviewed it."},
                 ])
+            messages[-1].update(generatedImage=selected, imageThreadId=source_thread)
             messages.append({"role": "user", "content": "Describe my selected image.",
                              "includedImage": selected, "imageThreadId": source_thread})
             mixed = generate(messages)
@@ -96,7 +97,8 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
             history_only = generate(messages)
             assert history_only["status"] == "complete" and history_only["result"]["outputTokens"] > 0, history_only
             assert history_only["result"]["context"] == {
-                "images": 4, "imageNames": good, "unavailableImages": 2,
+                "images": 4, "imageNames": [*good[1:], selected],
+                "omittedImages": 1, "unavailableImages": 2,
             }, history_only
             bad_current = generate([{"role": "user", "content": "Look at this image.", "image": damaged}])
             assert bad_current["status"] == "failed" and bad_current["errorCode"] == "invalid-chat-image", bad_current

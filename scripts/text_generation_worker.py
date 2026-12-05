@@ -332,13 +332,18 @@ def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list
     import openvino as ov
     from PIL import Image, ImageOps
 
-    # Keep the newest readable references and give the current turn first choice.
+    # Keep the newest distinct, readable images. A reselected image takes its
+    # place in the current turn without also using a slot in the earlier history.
     recent_images = {}
+    seen_paths: set[Path] = set()
     unavailable = []
     for index in reversed(range(len(messages))):
         if not (image_path := messages[index].get("imagePath")):
             continue
         path = Path(image_path)
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
         try:
             with Image.open(path) as image:
                 if image.width * image.height > MAX_CHAT_IMAGE_PIXELS:

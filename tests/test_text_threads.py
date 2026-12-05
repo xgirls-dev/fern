@@ -1256,10 +1256,13 @@ for line in sys.stdin:
         for index, name in enumerate(valid, start=1):
             Image.new("RGB", (8, 8), (index, 0, 0)).save(self.root / name)
         (self.root / damaged).write_bytes(b"damaged image")
-        paths = [*valid[:3], damaged, *valid[3:]]
+        # The same asset appears in the conversation and is selected again in
+        # the current turn. It should receive just one slot, assigned to the current turn.
+        paths = [*valid[:3], damaged, valid[3], valid[4], valid[4]]
         messages = [
             {"role": "user", "content": name, "imagePath": str(self.root / name)} for name in paths
         ]
+        messages[-2].update(role="assistant", content="The selected image was generated here.")
         genai = SimpleNamespace(ChatHistory=Mock())
         with patch.dict(sys.modules, {"openvino": SimpleNamespace(Tensor=lambda data: data)}):
             _, images, names, unavailable = qwen4_chat_history(genai, messages)
@@ -1271,7 +1274,7 @@ for line in sys.stdin:
         turns = genai.ChatHistory.call_args.args[0]
         self.assertEqual([turn["content"] for turn in turns], [
             "oldest.png", "older.png\n[Earlier image 1]", "recent.png\n[Earlier image 2]",
-            "damaged.png", "newer.png\n[Earlier image 3]",
+            "damaged.png", "newer.png\n[Earlier image 3]", "The selected image was generated here.",
             "Earlier image 1: <ov_genai_image_0>\nEarlier image 2: <ov_genai_image_1>\n"
             "Earlier image 3: <ov_genai_image_2>\n<ov_genai_image_3>\nselected.png",
         ])
