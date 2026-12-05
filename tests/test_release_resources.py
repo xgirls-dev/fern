@@ -39,7 +39,7 @@ class ReleaseResourceTests(unittest.TestCase):
             'bytes': len(model_paths),
             'files': [{'path': path, 'size': 1, 'sha256': 'b' * 64} for path in model_paths],
         }))
-        for name in [*audit.LICENSES, 'qwen_3_tts_helper.py', 'qwen_tts/__init__.py']:
+        for name in [*audit.LICENSES, 'qwen_3_tts_helper.py', 'speech_decoder.py', 'qwen_tts/__init__.py']:
             path = root / 'tts_runtime' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('# fixture')

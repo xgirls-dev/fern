@@ -1614,7 +1614,7 @@ class OVQwen3TTSSpeechTokenizer:
     DECODER_UPSAMPLE = 1920  # samples per token
     DECODER_OFFSET = 555  # causal conv edge effect offset
 
-    def __init__(self, model_dir: Path, device: str = "CPU"):
+    def __init__(self, model_dir: Path, device: str = "CPU", *, dynamic_cpu_decoder: bool = True):
         self.model_dir = Path(model_dir)
         self.device = device
 
@@ -1628,10 +1628,22 @@ class OVQwen3TTSSpeechTokenizer:
 
         # Load decoder (OV)
         self.decoder_model = None
+        self.short_cpu_decoder = False
         decoder_path = self.model_dir / SPEECH_TOKENIZER_DECODER_NAME
         if decoder_path.exists():
             decoder_ir = core.read_model(decoder_path)
-            if device.upper().startswith("GPU"):
+            if dynamic_cpu_decoder and device.upper() == "CPU":
+                from speech_decoder import remove_legacy_trace_padding
+
+                try:
+                    self.short_cpu_decoder = remove_legacy_trace_padding(decoder_ir, decoder_path)
+                    if self.short_cpu_decoder:
+                        self.decoder_model = core.compile_model(decoder_ir, device)
+                except RuntimeError as error:
+                    print(f"Using the original Speech decoder after CPU compilation failed: {error}")
+                    self.short_cpu_decoder = False
+                    decoder_ir = core.read_model(decoder_path)
+            elif device.upper().startswith("GPU"):
                 # The decoder graph was traced at 325 frames. Although its XML
                 # input advertises a dynamic frame dimension, GPU execution of
                 # that dynamic graph can stall for minutes. Compile the traced
@@ -1647,7 +1659,8 @@ class OVQwen3TTSSpeechTokenizer:
                 decoder_ir.reshape(
                     {decoder_input: [1, self.DECODER_TRACE_LEN, num_quantizers]}
                 )
-            self.decoder_model = core.compile_model(decoder_ir, device)
+            if self.decoder_model is None:
+                self.decoder_model = core.compile_model(decoder_ir, device)
 
         # Load config
         config_path = self.model_dir / "config.json"
@@ -1779,12 +1792,7 @@ class OVQwen3TTSSpeechTokenizer:
             chunk = codes_np[:, start - ctx : end, :]
             chunk_len = chunk.shape[1]
 
-            # Pad to DECODER_TRACE_LEN if chunk is shorter
-            if chunk_len < self.DECODER_TRACE_LEN:
-                pad = np.zeros((1, self.DECODER_TRACE_LEN - chunk_len, codes_np.shape[2]), dtype=np.int64)
-                chunk = np.concatenate([chunk, pad], axis=1)
-
-            ov_out = self.decoder_model({"audio_codes": chunk})[0].flatten()
+            ov_out = self._decode_frame_window(chunk)
 
             # Valid output region: discard context portion and edge-effect tail
             total_valid = chunk_len * self.DECODER_UPSAMPLE - self.DECODER_OFFSET
@@ -1794,6 +1802,22 @@ class OVQwen3TTSSpeechTokenizer:
             start = end
 
         return np.concatenate(wavs).astype(np.float32)
+
+    def _decode_frame_window(self, chunk):
+        frame_count = chunk.shape[1]
+        width = self.DECODER_TRACE_LEN
+        if self.short_cpu_decoder:
+            width = next(size for size in (64, 96, width) if frame_count <= size)
+        padded = np.pad(chunk, ((0, 0), (0, width - frame_count), (0, 0))) if frame_count < width else chunk
+        try:
+            return self.decoder_model({"audio_codes": padded})[0].flatten()
+        except RuntimeError as error:
+            if not self.short_cpu_decoder:
+                raise
+            print(f"Using the original Speech decoder after a CPU decode failed: {error}")
+            self.decoder_model = core.compile_model(self.model_dir / SPEECH_TOKENIZER_DECODER_NAME, self.device)
+            self.short_cpu_decoder = False
+            return self._decode_frame_window(chunk)
 
     def decode(
         self,
@@ -1926,6 +1950,7 @@ class OVQwen3TTSModel:
         model_dir: str,
         device: str = "CPU",
         checkpoint_path: str = None,
+        *, dynamic_cpu_decoder: bool = True,
         **kwargs,
     ) -> "OVQwen3TTSModel":
         """
@@ -1936,6 +1961,7 @@ class OVQwen3TTSModel:
             device: OpenVINO device to use (CPU, GPU, etc.)
             checkpoint_path: Path to the original PyTorch checkpoint (for loading processor/tokenizer).
                            If None, will try to load from model_dir or a saved checkpoint_path.txt
+            dynamic_cpu_decoder: Use shorter CPU decode windows with Fern's original OpenVINO exports.
             **kwargs: Additional arguments
 
         Returns:
@@ -1972,7 +1998,7 @@ class OVQwen3TTSModel:
         if encoder_path.exists() and decoder_path.exists():
             # Use OpenVINO speech tokenizer
             print("Loading OpenVINO speech tokenizer")
-            speech_tokenizer = OVQwen3TTSSpeechTokenizer(speech_tokenizer_ov_path, device)
+            speech_tokenizer = OVQwen3TTSSpeechTokenizer(speech_tokenizer_ov_path, device, dynamic_cpu_decoder=dynamic_cpu_decoder)
         else:
             # Try PyTorch speech tokenizer
             try:

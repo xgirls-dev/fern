@@ -47,43 +47,12 @@ def compile_decoder(
     start = time.perf_counter()
     graph = core.read_model(model)
     if omit_trace_padding:
-        remove_traced_right_padding(graph)
+        from speech_decoder import remove_legacy_trace_padding
+
+        assert remove_legacy_trace_padding(graph, model), "Candidate should use the pinned legacy decoder."
     if device == "GPU" or static:
         graph.reshape({graph.input("audio_codes"): [1, frames, quantizers]})
     return core.compile_model(graph, device, config or {}), (time.perf_counter() - start) * 1000
-
-
-def remove_traced_right_padding(graph: ov.Model) -> None:
-    """Benchmark-only rewrite for the pinned installed Speech decoder."""
-    from openvino.opset13 import constant
-
-    pads = [node for node in graph.get_ops() if node.get_type_name() == "Pad"]
-    assert len(pads) == 29, "Unexpected number of Pad operators in the shipped decoder."
-    right_pad_path = ((2, "Concat"), (1, "Squeeze"), (0, "Split"), (0, "Reshape"),
-                      (0, "Concat"), (1, "Unsqueeze"), (0, "Subtract"))
-    for pad in pads:
-        name = pad.get_friendly_name()
-        assert name.startswith("__module.decoder.") and pad.input_value(0).get_partial_shape().rank.get_length() == 3, name
-        consumers = [port.get_node() for port in pad.output(0).get_target_inputs()]
-        assert len(consumers) == 1, name
-        conv = consumers[0]
-        assert conv.get_type_name() in {"Convolution", "GroupConvolution"}, name
-        assert list(conv.get_attributes()["strides"]) == [1], name
-        expression = pad
-        for index, kind in right_pad_path:
-            expression = expression.input_value(index).get_node()
-            assert expression.get_type_name() == kind, (name, kind, expression.get_type_name())
-        assert expression.input_value(0).get_node().get_type_name() == "Constant", name
-        length = expression.input_value(1).get_node()
-        if length.get_type_name() == "Squeeze":
-            length = length.input_value(0).get_node()
-        assert length.get_type_name() == "Gather" and length.input_value(0).get_node().get_type_name() == "ShapeOf", name
-
-    # For stride-one convolution, the existing causal left padding is sufficient.
-    zeros = constant(np.zeros(3, dtype=np.int64))
-    for pad in pads:
-        pad.input(2).replace_source_output(zeros.output(0))
-    graph.validate_nodes_and_infer_types()
 
 
 def pad_codes(codes: np.ndarray, input_frames: int) -> np.ndarray:
@@ -223,7 +192,7 @@ def compare_retrace(
     from huggingface_hub import snapshot_download
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "tts_runtime"))
-    from qwen_3_tts_helper import OVQwen3TTSModel, export_speech_tokenizer_decoder
+    from qwen_3_tts_helper import OVQwen3TTSModel, OVQwen3TTSSpeechTokenizer, export_speech_tokenizer_decoder
     from qwen_tts.core import Qwen3TTSTokenizerV2Model
 
     model = install_model("custom-0.6b", directory / "model")
@@ -258,7 +227,7 @@ def compare_retrace(
         gc.collect()
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    pipeline = OVQwen3TTSModel.from_pretrained(str(model), device=device)
+    pipeline = OVQwen3TTSModel.from_pretrained(str(model), device=device, dynamic_cpu_decoder=False)
     decode = pipeline.speech_tokenizer.decode
     captured = []
 
@@ -334,6 +303,31 @@ def compare_retrace(
             output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         del candidate
         gc.collect()
+
+    if installed_ir and device == "CPU":
+        del shared_decoder
+        tokenizer = OVQwen3TTSSpeechTokenizer(model / "speech_tokenizer", device)
+        assert tokenizer.short_cpu_decoder
+        original_decode = tokenizer.decoder_model
+        seen_widths = []
+
+        def record_width(payload):
+            seen_widths.append(payload["audio_codes"].shape[1])
+            return original_decode(payload)
+
+        tokenizer.decoder_model = record_width
+        report["applicationDecode"] = []
+        for count, widths_expected in ((1, [64]), (64, [64]), (65, [96]), (96, [96]), (97, [325]), (341, [325, 96])):
+            codes = rng.integers(0, config["decoder_config"]["codebook_size"], (1, count, quantizers), dtype=np.int64)
+            seen_widths.clear()
+            start = time.perf_counter()
+            audio = tokenizer._chunked_ov_decode(codes)
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            samples = count * config["decode_upsample_rate"] - TRIM_SAMPLES * len(widths_expected)
+            assert seen_widths == widths_expected and len(audio) == samples and np.isfinite(audio).all()
+            report["applicationDecode"].append({"inputFrames": count, "windows": list(seen_widths),
+                                                "samples": samples, "elapsedMs": elapsed_ms})
+            output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def main() -> None:

@@ -215,7 +215,7 @@ def audit_backend(root: Path) -> int:
             raise ValueError(f'Unexpected backend resource: {relative}')
         if TOKEN.search(path.read_bytes()):
             raise ValueError(f'Credential-like content in backend resource: {relative}')
-    for required in [*LICENSES, 'qwen_3_tts_helper.py', 'qwen_tts/__init__.py']:
+    for required in [*LICENSES, 'qwen_3_tts_helper.py', 'speech_decoder.py', 'qwen_tts/__init__.py']:
         if not (root / 'tts_runtime' / required).is_file():
             raise ValueError(f'Missing bundled inference source/license: {required}')
     return len(files)

@@ -32,8 +32,8 @@ try {
  const menu=page.getByRole('menu',{name:'Image model',exact:true});await menu.waitFor();
  await contained('.composer-model-menu','right');
  await page.screenshot({path:`${dir}/composer-model-popover.png`});
- await page.keyboard.press('Escape');assert.equal(await menu.count(),0);assert(await choose().evaluate(el=>el===document.activeElement));
- await choose().click();await page.locator('#prompt').click({ position: { x: 8, y: 8 } });assert.equal(await menu.count(),0);
+ await page.keyboard.press('Escape');await expect(menu).toHaveCount(0);await expect(choose()).toBeFocused();
+ await choose().click();await page.locator('#prompt').click({ position: { x: 8, y: 8 } });await expect(menu).toHaveCount(0);
  await choose().focus();await page.keyboard.press('ArrowDown');
  await expect(menu.getByRole('menuitemradio',{name:'Klein 9B',exact:true})).toBeFocused();
  await page.keyboard.press('ArrowDown');
