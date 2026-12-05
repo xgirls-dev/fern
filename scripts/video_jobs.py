@@ -2,6 +2,7 @@
 
 import errno
 import json
+import logging
 import re
 import shutil
 import threading
@@ -11,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from model_catalog import INTEL_MEDIA_CATALOG
+from storage_manager import RequestAdmissionError, reserve_request
 
 
 VIDEO_JOB_ID = re.compile(r"[0-9]{13}-[a-f0-9]{8}")
@@ -18,6 +20,7 @@ VIDEO_THREAD_ID = re.compile(r"video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-
 MAX_ACTIVITY_LINES = 120
 MAX_RUNTIME_LOG_BYTES = 128 * 1024
 MISSING_VIDEO = "The saved video file is unavailable."
+VIDEO_REQUEST_USED = "This video request was already used. Check Video history before trying again."
 READY_CLIP = re.compile(r"ready-([0-9]+)\.(mp4|webm)")
 VIDEO_SAVE_PENDING = "The video finished rendering and is waiting to be saved. Check local storage and Fern will retry."
 VIDEO_SAVE_DISK_FULL = "The video finished rendering. Free disk space and Fern will finish saving it."
@@ -33,6 +36,7 @@ class VideoJobs:
         self.cache = cache
         self.staging = data / "video-staging"
         self.metadata = data / "videos"
+        self.requests = data / "video-requests"
         self.posters = data / "references"
         self.diagnostics = data / "video-diagnostics" / "last-failure.log"
         self.outputs = outputs
@@ -118,10 +122,10 @@ class VideoJobs:
                 "startedAt": None, "phase": None, "logs": [], "output": record if exists else None,
                 "error": None if exists else MISSING_VIDEO,
             }
-        if (self.metadata / f"{identifier}.json").exists() or any(
-            (root / f"video-{identifier}").exists() for root in (self.cache, self.staging)
-        ):
-            raise ValueError("This video request was already used. Check Video history before trying again.")
+        if ((self.requests / identifier).exists()
+                or (self.metadata / f"{identifier}.json").exists()
+                or any((root / f"video-{identifier}").exists() for root in (self.cache, self.staging))):
+            raise RequestAdmissionError(409, "video-request-replayed", VIDEO_REQUEST_USED)
         return None
 
     def start(self, request, release_models):
@@ -170,6 +174,15 @@ class VideoJobs:
             if deadline is not None and (type(deadline) is not int or deadline <= started_at * 1000):
                 raise ValueError("The request timed out before the video could start. Try again.")
             identifier = identifier or f"{int(started_at * 1000)}-{uuid.uuid4().hex[:8]}"
+            try:
+                admitted = reserve_request(self.requests / identifier)
+            except OSError as error:
+                logging.getLogger(__name__).warning("Could not record video request.", exc_info=True)
+                action = "Free up disk space" if error.errno == errno.ENOSPC else "Check local storage"
+                raise RequestAdmissionError(503, "video-request-storage",
+                                            f"Fern couldn’t save this video request. {action} and try again.") from error
+            if not admitted:
+                raise RequestAdmissionError(409, "video-request-replayed", VIDEO_REQUEST_USED)
             event = threading.Event()
             self.cancel = event
             self.job.update(id=identifier, threadId=thread_id, startedAt=started_at, status="running",

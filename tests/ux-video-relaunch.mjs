@@ -14,6 +14,7 @@ const submissions = [];
 const button = (name) => page.getByRole("button", { name, exact: true });
 const motion = page.getByRole("textbox", { name: "Motion prompt" });
 const draft = "A fox watches leaves drift.";
+const storageError = "Fern couldn’t save this video request. Free up disk space and try again.";
 const poster = "/references/relaunch-poster.png";
 const pending = () => page.evaluate(() => JSON.parse(localStorage.getItem("fern-video-pending:v1") ?? "null"));
 const running = ({ requestId, threadId }) => ({
@@ -34,6 +35,9 @@ try {
       return route.fulfill({ status: 202, json: { job } }).catch(() => {});
     }
     if (submissions.length === 3) return route.fulfill({ status: 409, json: { error: "Another generation is active." } });
+    if (submissions.length === 4) return route.fulfill({ status: 503, json: {
+      error: storageError, errorCode: "video-request-storage",
+    } });
     job = running(data);
     return route.fulfill({ status: 202, json: { job } });
   });
@@ -82,6 +86,12 @@ try {
   await expect(page.getByRole("alert").filter({ hasText: "Another generation is active." })).toBeVisible();
   await expect.poll(pending).toBeNull();
   await expect(generate).toBeEnabled();
+  await generate.click();
+  await expect(page.getByRole("alert").filter({ hasText: storageError })).toBeVisible();
+  await expect.poll(pending).toBeNull();
+  await expect(motion).toHaveValue(draft);
+  await expect(generate).toBeEnabled();
+
   const [saved] = clips;
   clips = [{ ...saved, unavailable: true }];
   await page.reload();
@@ -93,7 +103,7 @@ try {
   clips = [saved];
   await expect(button("Save WebM")).toBeEnabled({ timeout: 12_000 });
   await expect(page.getByText("Video file unavailable", { exact: true })).toHaveCount(0);
-  assert.equal(submissions.length, 3);
+  assert.equal(submissions.length, 4);
   assert.deepEqual(errors, []);
   console.log("Video retained an unacknowledged request through reload, reattached after admission, found the saved clip, and surfaced interruption and rejection.");
 } finally {

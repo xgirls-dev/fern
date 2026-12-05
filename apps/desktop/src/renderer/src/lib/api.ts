@@ -134,7 +134,7 @@ export async function stopGeneration(jobId: string, connection: AbortSignal): Pr
 }
 
 export class ApiResponseError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
   }
 }
@@ -153,7 +153,8 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     await response.json().catch(() => ({ error: "Request failed" })),
   );
   if (!response.ok) {
-    throw new ApiResponseError(data.error || "Request failed.", response.status);
+    throw new ApiResponseError(data.error || "Request failed.", response.status,
+      typeof data.errorCode === "string" ? data.errorCode : undefined);
   }
   return data as T;
 }

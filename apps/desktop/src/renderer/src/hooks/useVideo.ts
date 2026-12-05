@@ -298,7 +298,9 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
       return true;
     } catch (cause) {
       if (operation.current === request) {
-        if (!receipt || (cause instanceof ApiResponseError && cause.status >= 400 && cause.status < 500)) {
+        const requestRejected = cause instanceof ApiResponseError &&
+          (cause.code === "video-request-storage" || (cause.status >= 400 && cause.status < 500));
+        if (!receipt || requestRejected) {
           if (receipt) rememberRequest(null);
           setThreadError({ id: activeId, message: cause instanceof Error ? cause.message : "The video operation failed." });
         }

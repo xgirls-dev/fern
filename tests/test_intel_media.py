@@ -680,8 +680,11 @@ class IntelMediaTests(unittest.TestCase):
                 return source, 0.05
 
             runtime.generate_video.side_effect = render
-            jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
-            jobs.start({"prompt": "A fox turns.", "seed": 42, "reference": Image.new("RGB", (8, 8))}, lambda: None)
+            paths = (root / "cache", root / "data", root / "outputs")
+            jobs = VideoJobs(runtime, *paths)
+            request = {"requestId": "1760000000000-1234abcd", "prompt": "A fox turns.", "seed": 42,
+                       "reference": Image.new("RGB", (8, 8))}
+            jobs.start(request, lambda: None)
             self.assertTrue(started.wait(timeout=3))
             self.assertEqual(jobs.stop()["status"], "stopping")
             jobs.close()
@@ -692,6 +695,11 @@ class IntelMediaTests(unittest.TestCase):
             stopped_log = jobs.diagnostics.with_name("last-stopped.log")
             self.assertIn("computing vae decode graph", stopped_log.read_text(encoding="utf-8"))
             self.assertFalse(jobs.diagnostics.exists())
+            self.assertFalse((jobs.staging / f"video-{request['requestId']}").exists())
+            restarted = VideoJobs(runtime, *paths)
+            with self.assertRaisesRegex(ValueError, "already used"):
+                restarted.start(request, lambda: None)
+            runtime.generate_video.assert_called_once()
 
     def test_wan_uses_the_full_vae_and_ltx_keeps_its_audio_option(self):
         with tempfile.TemporaryDirectory() as directory:

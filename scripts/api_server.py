@@ -1132,13 +1132,6 @@ def record_pending_text_stop(request_id: str, thread_id: str) -> bool:
         return True
 
 
-class TextRequestError(ValueError):
-    def __init__(self, status: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-
-
 def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any = None) -> dict[str, Any] | None:
     global TEXT_CANCEL_EVENT
     model_load = bool(payload.get("modelLoad"))
@@ -1178,10 +1171,10 @@ def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any =
             except OSError as error:
                 logging.getLogger(__name__).warning("Could not record chat request.", exc_info=True)
                 action = "Free up disk space" if error.errno == errno.ENOSPC else "Check local storage"
-                raise TextRequestError(503, "chat-request-storage",
+                raise storage_manager.RequestAdmissionError(503, "chat-request-storage",
                                        f"Fern couldn’t save this chat request. {action} and try again.") from error
             if not admitted:
-                raise TextRequestError(409, "chat-request-replayed",
+                raise storage_manager.RequestAdmissionError(409, "chat-request-replayed",
                                        "This chat request already started. Retry to send a new request.")
             cancel_event = threading.Event()
             TEXT_CANCEL_EVENT = cancel_event
@@ -3780,6 +3773,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, {"job": VIDEO_JOBS.snapshot(), "clips": VIDEO_JOBS.history()})
                 else:
                     self.start_video(self.read_json_body())
+            except storage_manager.RequestAdmissionError as error:
+                self.send_json(error.status, {"error": str(error), "errorCode": error.code})
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
             return
@@ -3930,7 +3925,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = self.read_json_body()
                 job = start_text_job(prepare_image_inspection(payload), payload.get("requestId"), payload.get("admitBefore"))
                 self.send_json(202, text_job_receipt(payload, job))
-            except TextRequestError as error:
+            except storage_manager.RequestAdmissionError as error:
                 self.send_json(error.status, {"error": str(error), "errorCode": error.code})
             except Exception as error:
                 self.send_json(400, {"error": str(error)})
@@ -4139,7 +4134,7 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 job = start_text_job(generation, payload.get("requestId"), payload.get("admitBefore"))
                 self.send_json(202, text_job_receipt(payload, job))
-            except TextRequestError as error:
+            except storage_manager.RequestAdmissionError as error:
                 self.send_json(error.status, {"error": str(error), "errorCode": error.code})
             except Exception as error:
                 self.send_json(400, {"error": str(error)})

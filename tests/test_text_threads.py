@@ -1347,6 +1347,7 @@ for line in sys.stdin:
         ready = threading.Event()
         resident = {"modelId": self.model["id"], "backend": "openvino", "device": "CPU"}
         with (
+            patch.object(api, "DATA_DIR", self.root),
             patch.object(api, "TEXT_MODEL_REGISTRY", self.registry),
             patch.object(api, "TEXT_GENERATION_WORKER") as worker,
             patch.object(api, "apple_silicon", return_value=False),
