@@ -164,6 +164,7 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
         {audio.statusError || audio.error ? <ErrorMessage>{audio.statusError || audio.error}</ErrorMessage> : null}
         {!audio.statusLoaded ? <p role="status">Checking audio models…</p> : null}
         {audio.status.setupUnavailableReason ? <p className="model-library-note">{audio.status.setupUnavailableReason}</p> : null}
+        {audio.deviceIssue ? <p className="model-library-note" role="status">{audio.deviceIssue}</p> : null}
         <div className="model-library-grid">{audio.status.models.map((model) => {
           const settingUp = audio.status.operation === "setup" && audio.status.model === model.id && audio.status.status === "setting_up";
           const ready = model.ready ?? model.installed;
@@ -174,11 +175,11 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
             <p>{model.kind === "base" ? "Clone a voice from a recording" : model.kind === "voice_design" ? "Describe and create a voice" : "Generate speech with preset voices"}</p>
             {showRequirements && <SpeechModelRequirements id={requirementsId} model={model} device={audio.computeDevice}
               environmentReady={audio.status.environmentReady} />}
-            <ModelStatus installed={model.installed}>{ready ? "Ready" : settingUp ? audio.status.phase || "Installing…" : model.installed ? "Installed · speech runtime required" : "Not installed"}</ModelStatus>
+            <ModelStatus installed={model.installed}>{ready ? audio.checkingDevice ? "Checking device" : audio.deviceIssue ? "Installed · device unavailable" : "Ready" : settingUp ? audio.status.phase || "Installing…" : model.installed ? "Installed · speech runtime required" : "Not installed"}</ModelStatus>
             {settingUp ? <ProgressBar aria-label={`${model.label} installation`} /> : null}
             <ModelCardActions>
               {showRequirements && <Button aria-describedby={requirementsId}
-                disabled={!audio.statusLoaded || Boolean(audio.statusError) || audio.busy || text.busy || settingUp}
+                disabled={!audio.statusLoaded || Boolean(audio.statusError || audio.deviceIssue) || audio.busy || text.busy || settingUp}
                 onClick={() => void audio.setupModel(model.id)}>{settingUp ? "Installing…" : model.installed ? "Set up runtime" : "Install"}</Button>}
               {settingUp && <Button disabled={audio.stopping} onClick={() => void audio.stopJob()}>{audio.stopping ? "Stopping…" : "Cancel"}</Button>}
             </ModelCardActions>

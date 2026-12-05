@@ -13,7 +13,11 @@ export interface TtsModelStatus {
   minimumFreeBytes?: number;
   downloadIncludes?: string[];
 }
-interface TtsStatus { startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null; outputs?: string[] | null }
+interface TtsDeviceAvailability {
+  state: "checking" | "checked" | "failed";
+  reasons: Record<"GPU" | "CPU", string | null>;
+}
+interface TtsStatus { deviceAvailability?: TtsDeviceAvailability | null; startedAt?: number | null; finishedAt?: number | null; diagnostics?: string[]; phase?: string | null; setupUnavailableReason?: string | null; outputs?: string[] | null }
 interface TtsStatus { id: string | null; threadId: string | null; model: QwenTtsModel | null; status: "idle" | "setting_up" | "running" | "stopping" | "stopped" | "complete" | "failed"; operation: "setup" | "generate" | null; logs: string[]; output: (Omit<AudioOutput, "prompt" | "createdAt"> & { createdAt?: number }) | null; error: string | null; models: TtsModelStatus[]; environmentReady: boolean }
 
 function validateStatus(value: TtsStatus): TtsStatus {
@@ -255,6 +259,20 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [active, apiReady, apiUrl, refresh]);
 
   const jobRunning = statusLoaded && (status.status === "running" || status.status === "setting_up" || status.status === "stopping");
+  const checkingDevice = statusLoaded && status.deviceAvailability?.state === "checking";
+  const deviceIssue = statusLoaded ? status.deviceAvailability?.reasons[computeDevice] ?? null : null;
+  useEffect(() => {
+    if (!active || !checkingDevice || jobRunning || busy) return;
+    let closed = false;
+    let timer: number;
+    const check = async () => {
+      await refresh();
+      if (!closed) timer = window.setTimeout(check, 650);
+    };
+    timer = window.setTimeout(check, 650);
+    return () => { closed = true; window.clearTimeout(timer); };
+  }, [active, busy, checkingDevice, jobRunning, refresh]);
+
   useEffect(() => {
     if (!jobRunning || busy) return; // waitForJob already polls jobs started in this window.
     const timer = window.setInterval(() => {
@@ -418,7 +436,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [isCurrentConnection, reconcileJob]);
 
   const setupModel = useCallback(async (model: QwenTtsModel) => {
-    if (!statusLoaded || requestActive.current || status.setupUnavailableReason) return;
+    if (!statusLoaded || requestActive.current || status.setupUnavailableReason || deviceIssue) return;
     const service = connection.current;
     requestActive.current = true;
     setBusy(true); setError(null);
@@ -431,10 +449,10 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       await refresh();
     } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
     finally { requestActive.current = false; setBusy(false); }
-  }, [activeThread.id, isCurrentConnection, refresh, status.setupUnavailableReason, statusLoaded, waitForJob]);
+  }, [activeThread.id, deviceIssue, isCurrentConnection, refresh, status.setupUnavailableReason, statusLoaded, waitForJob]);
 
   const generate = useCallback(async () => {
-    if (!statusLoaded || requestActive.current) return;
+    if (!statusLoaded || requestActive.current || deviceIssue) return;
     const service = connection.current;
     const thread = activeThread;
     if (!thread.text.trim()) { setError("Enter the text you want Qwen3-TTS to speak."); return; }
@@ -493,7 +511,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       requestActive.current = false;
       setBusy(false);
     }
-  }, [activeThread, clearPendingJob, computeDevice, flushWorkspace, isCurrentConnection, referenceFile, referenceLoading, refresh, statusLoaded, waitForJob]);
+  }, [activeThread, clearPendingJob, computeDevice, deviceIssue, flushWorkspace, isCurrentConnection, referenceFile, referenceLoading, refresh, statusLoaded, waitForJob]);
 
   const stopJob = useCallback(async () => {
     const jobId = status.id;
@@ -518,5 +536,5 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [isCurrentConnection, jobRunning, status.id, status.status]);
 
   const stopping = jobRunning && (status.status === "stopping" || (stoppingJobId !== null && stoppingJobId === status.id));
-  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, savePending, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake, revealTake, takeToReveal, acknowledgeTakeReveal };
+  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, savePending, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, checkingDevice, deviceIssue, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake, revealTake, takeToReveal, acknowledgeTakeReveal };
 }

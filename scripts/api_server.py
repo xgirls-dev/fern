@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 import mimetypes
 import os
+import platform
 import re
 import select
 import shutil
@@ -428,6 +429,8 @@ TTS_MODELS = {
     "voice-design-1.7b": {"label": "Voice Design · 1.7B", "kind": "voice_design"},
 }
 TTS_JOB_LOCK = threading.Lock()
+TTS_DEVICE_LOCK = threading.Lock()
+TTS_DEVICE_AVAILABILITY: dict[str, Any] | None = None
 TTS_PROCESS_LOCK = threading.Lock()
 TTS_ACTIVE_PROCESS: subprocess.Popen[str] | None = None
 TTS_CANCEL_EVENT: threading.Event | None = None
@@ -833,9 +836,54 @@ def tts_setup_unavailable() -> str | None:
         return "Speech generation is unavailable in the Mac beta."
     if sys.platform == "linux":
         return "Qwen3-TTS setup is unavailable in the Linux beta."
-    if sys.platform != "win32":
+    if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
         return "Speech setup requires Fern on Windows x64."
     return None
+
+
+def _probe_speech_devices() -> dict[str, bool]:
+    # GPU enumeration must use the same OpenVINO installation as synthesis.
+    python = TTS_ENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    probe = subprocess.run(
+        [str(python), str(SCRIPTS / "qwen3_tts_worker.py"), "--check-devices"],
+        cwd=ROOT, env=tts_child_env(), capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=10, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    devices = json.loads(probe.stdout)
+    if not isinstance(devices, dict) or any(type(devices.get(device)) is not bool for device in ("CPU", "GPU")):
+        raise ValueError("The speech runtime returned an invalid device list.")
+    return devices
+
+
+def _check_speech_devices(pending: dict[str, Any]) -> None:
+    global TTS_DEVICE_AVAILABILITY
+    try:
+        devices = _probe_speech_devices()
+        result = {"state": "checked", "reasons": {
+            "CPU": None if devices["CPU"] else "The OpenVINO speech runtime did not detect a CPU. Restart Fern and try again.",
+            "GPU": None if devices["GPU"] else "No Intel GPU was detected by the OpenVINO speech runtime. Check the Intel graphics driver or select CPU in Preferences.",
+        }}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        logging.getLogger(__name__).warning("Could not check speech devices.", exc_info=True)
+        reason = "Fern couldn’t check OpenVINO speech devices. Restart Fern and try again."
+        result = {"state": "failed", "reasons": {"CPU": reason, "GPU": reason}}
+    with TTS_DEVICE_LOCK:
+        if TTS_DEVICE_AVAILABILITY is pending:
+            TTS_DEVICE_AVAILABILITY = result
+
+
+def tts_device_availability(environment_ready: bool, setup_unavailable: str | None) -> dict[str, Any] | None:
+    global TTS_DEVICE_AVAILABILITY
+    with TTS_DEVICE_LOCK:
+        if not environment_ready or setup_unavailable:
+            TTS_DEVICE_AVAILABILITY = None
+            return None
+        if TTS_DEVICE_AVAILABILITY is None:
+            reason = "Checking OpenVINO speech devices…"
+            pending = {"state": "checking", "reasons": {"CPU": reason, "GPU": reason}}
+            TTS_DEVICE_AVAILABILITY = pending
+            threading.Thread(target=_check_speech_devices, args=(pending,), name="fern-speech-device-check", daemon=True).start()
+        return TTS_DEVICE_AVAILABILITY
 
 
 @lru_cache(maxsize=5)
@@ -861,6 +909,7 @@ def tts_snapshot() -> dict[str, Any]:
         })
     job["environmentReady"] = environment_ready
     job["setupUnavailableReason"] = tts_setup_unavailable()
+    job["deviceAvailability"] = tts_device_availability(environment_ready, job["setupUnavailableReason"])
     try:
         job["outputs"] = sorted(
             entry.name for entry in OUTPUTS.iterdir()
@@ -1873,6 +1922,7 @@ def run_tts_setup(model: str, job_id: str, cancel_event: threading.Event) -> Non
         flux2.release_pipeline()
         TTS_GENERATION_WORKER.close()
         if not tts_environment_ready():
+            tts_device_availability(False, None)
             install_script = SCRIPTS / "install-qwen3-tts.ps1"
             powershell = shutil.which("powershell.exe") or shutil.which("powershell") or shutil.which("pwsh")
             if not powershell:
@@ -4255,6 +4305,9 @@ class Handler(BaseHTTPRequestHandler):
                     device = payload.get("device", "AUTO")
                     if device not in ("CPU", "GPU", "AUTO"):
                         raise ValueError("Choose CPU, GPU, or Auto for OpenVINO.")
+                    availability = tts_device_availability(tts_environment_ready(), tts_setup_unavailable())
+                    if availability and (reason := availability["reasons"]["CPU" if device == "CPU" else "GPU"]):
+                        raise ValueError(reason)
                     generation = {
                         "model": model, "text": text.strip(), "language": language,
                         "speaker": speaker, "instruction": str(payload.get("instruction", ""))[:2000],

@@ -214,7 +214,7 @@ export function App() {
   const [imageReveal, setImageReveal] = useState<{ threadId: string; name: string } | null>(null);
   const clearImageReveal = useCallback(() => setImageReveal(null), []);
   const [computeFocusRequest, setComputeFocusRequest] = useState(0);
-  const [computeReturnSection, setComputeReturnSection] = useState<"text" | "video">("text");
+  const [computeReturnSection, setComputeReturnSection] = useState<"text" | "video" | "tts">("text");
   useEffect(() => { saveLastWorkspace(activeSection); }, [activeSection]);
   useEffect(() => scheduleIdleRouteWarmup(), []);
   const textRef = useRef(text);
@@ -434,7 +434,7 @@ export function App() {
   }, [failedLoadModelId, loadModelId, loadThreadId, openChatModelLoader, text.threads]);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
-  const openComputePreferences = (returnSection: "text" | "video" = "text") => {
+  const openComputePreferences = (returnSection: "text" | "video" | "tts" = "text") => {
     setComputeReturnSection(returnSection);
     setComputeFocusRequest((value) => value + 1);
     openSettings("general");
@@ -1141,10 +1141,10 @@ export function App() {
                         computeFocusRequest={computeFocusRequest}
                         onReturnFromCompute={computeFocusRequest ? () => {
                           setComputeFocusRequest(0);
-                          if (computeReturnSection === "video") setActiveSection("video");
-                          else resumeChat();
+                          if (computeReturnSection === "text") resumeChat();
+                          else setActiveSection(computeReturnSection);
                         } : undefined}
-                        returnFromComputeLabel={computeReturnSection === "video" ? "Return to video" : "Return to chat"}
+                        returnFromComputeLabel={{ text: "Return to chat", video: "Return to video", tts: "Return to speech" }[computeReturnSection]}
                         theme={studio.settings.theme}
                         uiFont={uiFont.font}
                         onUiFontChange={uiFont.updateFont}
@@ -1254,6 +1254,7 @@ export function App() {
             <ErrorBoundary scope="tts">
               <Suspense fallback={<section className="shell-page" aria-busy="true"><div className="dashboard-loading" role="status">Opening audio workspace…</div></section>}>
                 <Qwen3TtsWorkspace studio={tts} sidebarCollapsed={sidebarIsCollapsed} onOpenThreadSearch={openAudioThreadSearch}
+                  onOpenCompute={() => openComputePreferences("tts")}
                   backendFailure={studio.backendFailure} backendConnecting={!studio.ready && studio.connecting} onRestartBackend={studio.restartBackend}
                   activity={<ActivityTerminal jobs={speechActivity} running={audioBusy} scrollbackLabel="Speech activity scrollback" />} />
               </Suspense>

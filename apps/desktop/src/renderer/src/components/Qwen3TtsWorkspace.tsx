@@ -54,13 +54,14 @@ const SPEECH_DELIVERY_GROUPS: readonly QuickModifierGroup[] = [
 ];
 const outputLabel = (output: AudioOutput) => models.find((item) => item.id === output.model)?.label ?? "Qwen3-TTS";
 
-export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch, backendFailure, backendConnecting, onRestartBackend, activity }: {
+export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch, backendFailure, backendConnecting, onRestartBackend, onOpenCompute, activity }: {
   studio: ReturnType<typeof useQwen3Tts>;
   sidebarCollapsed: boolean;
   onOpenThreadSearch: () => void;
   backendFailure: BackendFailure | null;
   backendConnecting: boolean;
   onRestartBackend?: () => Promise<void>;
+  onOpenCompute: () => void;
   activity: ReactNode;
 }) {
   const { activeThread, status, busy, error, stopping, jobRunning: working, updateThread } = studio;
@@ -74,7 +75,9 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
   const selectedModel = status.models.find((item) => item.id === model.id);
   const modelReady = selectedModel?.ready ?? selectedModel?.installed ?? false;
   const setupUnavailable = !modelReady ? status.setupUnavailableReason : null;
-  const setupNeeded = studio.statusLoaded && !studio.statusError && !modelReady && !setupUnavailable;
+  const { checkingDevice, deviceIssue } = studio;
+  const canChooseCpu = studio.computeDevice === "GPU" && status.deviceAvailability?.reasons.CPU === null;
+  const setupNeeded = studio.statusLoaded && !studio.statusError && !modelReady && !setupUnavailable && !deviceIssue;
   const workingHere = working && status.threadId === activeThread.id;
   const diagnostics = status.threadId === activeThread.id ? status.diagnostics : undefined;
   const failedHere = status.threadId === activeThread.id && status.status === "failed";
@@ -85,6 +88,8 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     : !studio.statusLoaded ? "Checking audio"
     : failedHere ? status.operation === "setup" ? "Setup failed" : "Generation failed"
     : status.threadId === activeThread.id && status.status === "stopped" ? "Audio stopped"
+    : checkingDevice ? "Checking speech device"
+    : deviceIssue ? "Device unavailable"
     : modelReady ? "Ready"
     : setupUnavailable ? "Setup unavailable" : "Setup needed";
   const { referenceFile, missingReferenceName, referenceSaving } = studio;
@@ -106,7 +111,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     setReferencePreview({ file: referenceFile, url });
     return () => URL.revokeObjectURL(url);
   }, [referenceFile]);
-  const canGenerate = studio.statusLoaded && !studio.statusError && modelReady && !busy && !working && !!activeThread.text.trim() &&
+  const canGenerate = studio.statusLoaded && !studio.statusError && !deviceIssue && modelReady && !busy && !working && !!activeThread.text.trim() &&
     (model.mode !== "clone" || (!!referenceFile && referenceReady && !referenceSaving)) &&
     (model.mode !== "design" || !!activeThread.designInstruction.trim());
   const submitHint = stopping ? "Stopping the current audio job"
@@ -117,6 +122,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     : studio.statusError ? "Audio service unavailable · retry above"
     : !studio.statusLoaded ? "Checking audio models…"
     : setupUnavailable ? setupUnavailable
+    : deviceIssue ? deviceIssue
     : !modelReady ? "Set up this model to continue"
     : !activeThread.text.trim() ? "Add a script to continue"
     : model.mode === "clone" && referenceSaving ? "Checking and saving the reference clip…"
@@ -352,7 +358,29 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
             </label>
           </div> : null}
         </div>
-        <div className="tts-control-group tts-output-group"><div className="tts-group-heading"><strong>Output</strong><small>Language and model for this take.</small></div><div className="tts-output-fields"><label className="tts-field">Language<Select value={activeThread.language} onChange={(language) => updateThread(activeThread.id, { language })} options={languages.map((language) => ({ value: language, label: language }))} /></label><div className="tts-field"><span>Model size</span><div className="tts-size-list" role="group" aria-label="Model size">{models.filter((item) => item.mode === model.mode).map((item) => <ChoiceCard key={item.id} className="tts-size-option" selected={item.id === model.id} disabled={busy || working} onClick={() => updateThread(activeThread.id, { model: item.id })}><span><strong>{item.size}</strong><small>{item.size === "0.6B" ? "Faster setup and generation · less memory" : "More voice detail · slower, more memory"}</small></span><em>{backendFailure || studio.statusError ? "Unknown" : !studio.statusLoaded ? "Checking" : status.models.some((candidate) => candidate.id === item.id && (candidate.ready ?? candidate.installed)) ? "Ready" : status.setupUnavailableReason ? "Unavailable" : "Set up"}</em></ChoiceCard>)}</div></div></div></div>
+        <div className="tts-control-group tts-output-group">
+          <div className="tts-group-heading"><strong>Output</strong><small>Language and model for this take.</small></div>
+          <div className="tts-output-fields">
+            <label className="tts-field">Language<Select value={activeThread.language} onChange={(language) => updateThread(activeThread.id, { language })}
+              options={languages.map((language) => ({ value: language, label: language }))} /></label>
+            <div className="tts-field"><span>Model size</span>
+              <div className="tts-size-list" role="group" aria-label="Model size">
+                {models.filter((item) => item.mode === model.mode).map((item) => {
+                  const ready = status.models.some((candidate) => candidate.id === item.id && (candidate.ready ?? candidate.installed));
+                  const readiness = backendFailure || studio.statusError ? "Unknown"
+                    : !studio.statusLoaded || checkingDevice ? "Checking"
+                    : ready ? deviceIssue ? "Installed" : "Ready"
+                    : status.setupUnavailableReason ? "Unavailable" : "Set up";
+                  return <ChoiceCard key={item.id} className="tts-size-option" selected={item.id === model.id} disabled={busy || working}
+                    onClick={() => updateThread(activeThread.id, { model: item.id })}>
+                    <span><strong>{item.size}</strong><small>{item.size === "0.6B" ? "Faster setup and generation · less memory" : "More voice detail · slower, more memory"}</small></span>
+                    <em>{readiness}</em>
+                  </ChoiceCard>;
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
 
         </div>
         <div className="tts-composer-footer">
@@ -377,10 +405,12 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
             <Button variant="primary" className="tts-generate-button" disabled={busy} aria-describedby={setupRequirementsId}
               onClick={() => { setupFocusThread.current = activeThread.id; void studio.setupModel(model.id); }}>Set up model</Button>
           </div> : <div className="tts-submit">
-            {needsReferenceRepair && modelReady && !working && !studio.statusError && !referenceSaving ? (
+            {!deviceIssue && needsReferenceRepair && modelReady && !working && !studio.statusError && !referenceSaving ? (
               <Button variant="secondary" className="tts-replace-reference" aria-label="Replace unavailable reference clip"
                 onClick={() => referencePicker.current?.click()}>Replace reference clip</Button>
-            ) : <span>{submitHint}</span>}
+            ) : <span role="status">{submitHint}</span>}
+            {!backendFailure && !studio.statusError && !working && deviceIssue && canChooseCpu &&
+              <Button variant="secondary" onClick={onOpenCompute}>Open compute settings</Button>}
             <Button variant="primary" className="tts-generate-button" disabled={!canGenerate} onClick={() => void studio.generate()}>{workingHere && status.operation === "generate" ? "Generating…" : "Generate speech"}</Button>
           </div>}
         </div>

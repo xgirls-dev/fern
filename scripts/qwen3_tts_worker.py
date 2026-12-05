@@ -35,14 +35,18 @@ _PIPELINE_KEY = None
 _PIPELINE = None
 
 
+def speech_devices() -> dict[str, bool]:
+    import openvino as ov
+
+    available = {name.upper().partition(".")[0] for name in ov.Core().available_devices}
+    return {device: device in available for device in ("CPU", "GPU")}
+
+
 def load_pipeline(model_dir: Path, device: str):
     global _PIPELINE_KEY, _PIPELINE
     if device.upper() == "AUTO":
-        import openvino as ov
-
-        available = {name.upper() for name in ov.Core().available_devices}
-        if not any(name.startswith("GPU") for name in available):
-            raise RuntimeError("No supported Intel GPU is available. Install the Intel graphics driver or choose CPU explicitly in Device settings.")
+        if not speech_devices()["GPU"]:
+            raise RuntimeError("No Intel GPU was detected by the OpenVINO speech runtime. Check the Intel graphics driver or select CPU in Preferences.")
         device = "GPU"
         progress("Auto selected Intel GPU.")
     key = (str(model_dir.resolve()), device.upper())
@@ -140,6 +144,9 @@ def generate(request: dict, model_root: Path, outputs: Path) -> dict:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--check-devices"]:
+        print(json.dumps(speech_devices()), flush=True)
+        return 0
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("setup", "generate", "serve"))
     parser.add_argument("--model", required=True, choices=tuple(MODEL_IDS))

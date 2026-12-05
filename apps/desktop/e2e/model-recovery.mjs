@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
 import electronPath from "electron";
 import { chatApi } from "./chat-reply-timing.mjs";
+import { verifyMediaAvailability } from "./media-availability.mjs";
 import { savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -184,6 +185,10 @@ try {
     await expect.poll(async () => (await status()).models.length).toBe(0);
   };
 
+  traceStep("Native Speech and Video availability");
+  report.steps.mediaAvailability = await verifyMediaAvailability(page, api);
+  await newChat();
+
   traceStep("Fresh draft and recommended installation");
   await expect.poll(async () => (await status()).ggufAvailable, { timeout: 120_000 }).toBe(true);
   assert.deepEqual((await status()).models, []);
@@ -273,6 +278,39 @@ try {
   const resumed = await reply(/\bTokyo\b/i, linked.id);
   assert.equal(resumed.threadId, linkedReply.threadId);
   report.steps.relink = { movedWhileLoaded, modelIdPreserved: true, threadIdPreserved: true };
+
+  traceStep("Missing chat attachment and native replacement");
+  const documentFixture = { name: "briefing.txt", mimeType: "text/plain", buffer: Buffer.from("The team meets in the Cedar room.") };
+  const attachDocument = async (trigger) => {
+    const received = page.waitForResponse((response) => response.url() === api + "/api/text/documents" &&
+      response.request().method() === "POST");
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), trigger.press("Enter")]);
+    await picker.setFiles(documentFixture);
+    const response = await received;
+    assert.equal(response.status(), 201);
+    return (await response.json()).document;
+  };
+  const document = await attachDocument(button("Attach documents"));
+  assert.match(document.id, /^doc-[a-f0-9]{64}$/);
+  const attachments = page.getByRole("list", { name: "Chat documents", exact: true });
+  await expect(attachments.getByText(document.name, { exact: true })).toBeVisible();
+  const documentPath = path.join(env.FERN_ROOT, "data", "chat-documents", document.id + ".json");
+  await rename(documentPath, path.join(scratch, "moved-briefing.json"));
+  const prompt = "Which room is named in the briefing?";
+  await composer.fill(prompt);
+  await send.click();
+  const replace = button(`Replace ${document.name}`);
+  await expect(replace).toBeVisible({ timeout: 30_000 });
+  const unavailable = (await status()).job;
+  assert.equal(unavailable.status, "failed");
+  assert.deepEqual(unavailable.unavailableDocumentIds, [document.id]);
+  await composer.fill("Keep this follow-up draft.");
+  const restored = await attachDocument(replace);
+  assert.equal(restored.id, document.id);
+  await expect(replace).toHaveCount(0);
+  await expect(composer).toHaveValue("Keep this follow-up draft.");
+  assert.equal(await realpath(documentPath), path.join(await realpath(path.dirname(documentPath)), path.basename(documentPath)));
+  report.steps.documentAttachment = { unavailableIds: unavailable.unavailableDocumentIds, sameDocumentRestored: true, draftPreserved: true };
 
   traceStep("Unlink and verify the user files");
   await showModels();

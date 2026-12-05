@@ -1,5 +1,8 @@
 import sys
 import errno
+import importlib.util
+import os
+import subprocess
 import struct
 import time
 import tempfile
@@ -138,6 +141,52 @@ class GenerationLifecycleTests(unittest.TestCase):
         self.assertEqual(finish.call_args.kwargs["status"], "stopped")
         self.assertIsNone(finish.call_args.kwargs["error"])
 
+    @unittest.skipUnless(importlib.util.find_spec("openvino"), "OpenVINO is unavailable on this test host")
+    def test_speech_worker_device_command_can_check_real_openvino(self):
+        completed = subprocess.run(
+            [sys.executable, str(api_server.SCRIPTS / "qwen3_tts_worker.py"), "--check-devices"],
+            check=True, capture_output=True, encoding="utf-8", timeout=20,
+        )
+        devices = json.loads(completed.stdout)
+        self.assertEqual(set(devices), {"CPU", "GPU"})
+        self.assertIs(devices["CPU"], True)
+        self.assertIsInstance(devices["GPU"], bool)
+
+    def test_speech_device_probe_is_shared_and_checks_the_isolated_runtime(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def probe(*args, **kwargs):
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("The speech device test could not release the probe.")
+            return subprocess.CompletedProcess(args, 0, stdout='{"CPU": true, "GPU": false}')
+
+        with (
+            patch.object(api_server, "TTS_DEVICE_AVAILABILITY", None),
+            patch.object(api_server.subprocess, "run", side_effect=probe) as command,
+        ):
+            try:
+                pending = api_server.tts_device_availability(True, None)
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(pending["state"], "checking")
+                self.assertIs(api_server.tts_device_availability(True, None), pending)
+            finally:
+                release.set()
+            deadline = time.monotonic() + 5
+            while (availability := api_server.tts_device_availability(True, None)) is pending and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(availability["state"], "checked")
+            self.assertIsNone(availability["reasons"]["CPU"])
+            self.assertIn("No Intel GPU", availability["reasons"]["GPU"])
+            python = api_server.TTS_ENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0], [
+                str(python), str(api_server.SCRIPTS / "qwen3_tts_worker.py"), "--check-devices",
+            ])
+            self.assertIsNone(api_server.tts_device_availability(False, None))
+            self.assertIsNone(api_server.tts_device_availability(True, "Unavailable on this platform."))
+
     def test_tts_stop_discards_partial_wav_and_allows_next_job(self):
         with tempfile.TemporaryDirectory() as directory:
             outputs = Path(directory)
@@ -186,6 +235,18 @@ class GenerationLifecycleTests(unittest.TestCase):
                     patch.object(api_server.TTS_GENERATION_WORKER, "close"),
                 ):
                     first = str(uuid.uuid4())
+                    device_check = {"state": "checked", "reasons": {"CPU": None, "GPU": "No Intel GPU in this profile."}}
+                    with patch.object(api_server, "tts_device_availability", return_value=device_check):
+                        with urllib.request.urlopen(base + "/api/tts/status") as snapshot:
+                            self.assertEqual(json.load(snapshot)["deviceAvailability"], device_check)
+                        for device in ("AUTO", "GPU"):
+                            with self.assertRaises(urllib.error.HTTPError) as blocked:
+                                post("/api/tts/generate", requestId=first, device=device)
+                            with blocked.exception as rejection:
+                                self.assertEqual(rejection.code, 400)
+                                self.assertEqual(json.load(rejection)["error"], device_check["reasons"]["GPU"])
+                        self.assertFalse((outputs / "data" / "speech-requests").exists())
+                        unfinished.assert_not_called()
                     with patch.object(api_server, "record_tts_admission", side_effect=OSError(errno.ENOSPC, "Disk full")):
                         with self.assertRaises(urllib.error.HTTPError) as no_space:
                             post("/api/tts/generate", requestId=first)

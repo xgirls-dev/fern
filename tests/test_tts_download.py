@@ -96,11 +96,18 @@ class TtsDownloadTests(unittest.TestCase):
     self.assertIn('install-qwen3-tts.ps1', ' '.join(process.call_args.args[0]))
 
  def test_speech_setup_platform_reason(self):
-  with patch.object(api_server, 'apple_silicon', return_value=False):
-   for platform, expected in (('win32', None), ('linux', 'Qwen3-TTS setup is unavailable in the Linux beta.'),
-                              ('darwin', 'Speech setup requires Fern on Windows x64.')):
-    with self.subTest(platform=platform), patch.object(api_server.sys, 'platform', platform):
-     self.assertEqual(api_server.tts_setup_unavailable(), expected)
+  cases = (
+   ('win32', 'AMD64', False, None),
+   ('win32', 'ARM64', False, 'Speech setup requires Fern on Windows x64.'),
+   ('linux', 'x86_64', False, 'Qwen3-TTS setup is unavailable in the Linux beta.'),
+   ('darwin', 'arm64', True, 'Speech generation is unavailable in the Mac beta.'),
+   ('darwin', 'x86_64', False, 'Speech setup requires Fern on Windows x64.'),
+  )
+  for system, arch, apple, expected in cases:
+   with (self.subTest(platform=system, arch=arch), patch.object(api_server.sys, 'platform', system),
+         patch.object(api_server.platform, 'machine', return_value=arch),
+         patch.object(api_server, 'apple_silicon', return_value=apple)):
+    self.assertEqual(api_server.tts_setup_unavailable(), expected)
 
  def test_manifest_cannot_escape_destination(self):
   with tempfile.TemporaryDirectory() as tmp:
