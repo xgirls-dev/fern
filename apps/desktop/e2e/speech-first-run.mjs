@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron as electron, expect } from "@playwright/test";
+import electronPath from "electron";
+import { chooseSelectOption } from "../../../tests/select-option.mjs";
+import { chatApi } from "./chat-reply-timing.mjs";
+
+assert(process.platform === "win32" && process.arch === "x64", "Speech setup requires Windows x64.");
+const desktop = fileURLToPath(new URL("../", import.meta.url));
+const repo = path.resolve(desktop, "../..");
+const artifacts = path.resolve(process.env.FERN_E2E_ARTIFACTS ?? path.join(repo, "artifacts/native-speech"));
+const modelId = "custom-0.6b";
+const catalog = JSON.parse(await readFile(path.join(repo, "scripts/tts_model_catalog.json"), "utf8"))[modelId];
+const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-speech-first-run-"));
+const root = path.join(scratch, "workspace");
+const env = { ...process.env, FERN_ROOT: root, FERN_E2E_HEADLESS: "1" };
+delete env.ELECTRON_RUN_AS_NODE;
+const executable = process.env.FERN_E2E_EXECUTABLE;
+const draft = "Hello from Fern. Your local voice is ready.";
+const report = { sourceRevision: process.env.FERN_E2E_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? null,
+  host: { platform: process.platform, os: os.release(), cpu: os.cpus()[0]?.model, ramBytes: os.totalmem() },
+  packaged: Boolean(executable), modelId, modelRevision: catalog.revision, phases: {} };
+let app;
+let page;
+let step = "launch";
+
+async function sha256(file) {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  return hash.digest("hex");
+}
+
+function inspectWave(bytes) {
+  assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+  assert.equal(bytes.toString("ascii", 8, 12), "WAVE");
+  assert.equal(bytes.readUInt32LE(4) + 8, bytes.length, "The published RIFF should be complete.");
+  let format;
+  let samples;
+  for (let offset = 12; offset + 8 <= bytes.length;) {
+    const name = bytes.toString("ascii", offset, offset + 4);
+    const length = bytes.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    assert(start + length <= bytes.length);
+    if (name === "fmt ") format = bytes.subarray(start, start + length);
+    if (name === "data") samples = bytes.subarray(start, start + length);
+    offset = start + length + (length % 2);
+  }
+  assert(format && samples);
+  assert.equal(format.readUInt16LE(0), 1, "Expect PCM audio.");
+  assert.equal(format.readUInt16LE(2), 1, "Expect mono audio.");
+  assert.equal(format.readUInt16LE(14), 16);
+  const sampleRate = format.readUInt32LE(4);
+  assert.equal(sampleRate, 24_000);
+  assert.equal(samples.length % 2, 0);
+  const duration = samples.length / (sampleRate * 2);
+  assert(duration >= 0.5 && duration < 12, `Unexpected duration ${duration}`);
+  let peak = 0;
+  for (let offset = 0; offset < samples.length; offset += 2) peak = Math.max(peak, Math.abs(samples.readInt16LE(offset)));
+  assert(peak > 100, "The synthesized take should contain audible samples.");
+  return { bytes: bytes.length, duration, sampleRate, peak };
+}
+
+try {
+  await mkdir(artifacts, { recursive: true });
+  app = await electron.launch({ executablePath: executable ?? electronPath,
+    args: [...(executable ? [] : [desktop]), `--user-data-dir=${path.join(scratch, "profile")}`, "--disable-gpu"],
+    cwd: repo, env, timeout: 180_000 });
+  assert.equal(await app.evaluate(({ app }) => app.isPackaged), Boolean(executable));
+  let api;
+  await expect.poll(async () => {
+    for (const candidate of app.windows()) {
+      const url = await candidate.evaluate(() => window.studio?.getApiBaseUrl?.()).catch(() => null);
+      if (url) { page = candidate; api = url; return true; }
+    }
+    return false;
+  }, { timeout: 180_000 }).toBe(true);
+  await (await app.browserWindow(page)).evaluate((window) => {
+    window.webContents.setBackgroundThrottling(false);
+    window.show();
+  });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const speech = page.getByRole("region", { name: "Speech generation settings", exact: true });
+  const composer = speech.getByRole("textbox", { name: "Text to speak" });
+  const status = () => chatApi(page, api, "/api/tts/status");
+  const model = (job) => job.models.find((model) => model.id === modelId);
+  const waitForJob = async (name, operation, after, timeout) => {
+    let job;
+    let phase;
+    try {
+      await expect.poll(async () => {
+        job = await status();
+        if (job.operation !== operation || job.id === after) return "pending";
+        if (job.phase !== phase) {
+          phase = job.phase;
+          console.log(name, phase);
+        }
+        return job.status;
+      }, { timeout, intervals: [250, 500, 1_000, 2_000] }).toMatch(/^(complete|failed|stopped)$/);
+    } finally {
+      if (job) report.phases[name] = { id: job.id, threadId: job.threadId, status: job.status, error: job.error,
+        elapsedSeconds: job.finishedAt ? job.finishedAt - job.startedAt : null, logs: job.logs, diagnostics: job.diagnostics, output: job.output };
+    }
+    assert.equal(job.status, "complete", job.error || JSON.stringify(job.logs));
+    assert.equal(job.model, modelId);
+    return job;
+  };
+
+  step = "fresh Speech draft and setup";
+  await button("Settings").click({ timeout: 90_000 });
+  await chooseSelectOption(page.getByRole("combobox", { name: "Generation device", exact: true }), "CPU");
+  await button("Create").click();
+  await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
+  await composer.fill(draft);
+  const before = await status();
+  assert.equal(before.environmentReady, false);
+  assert.equal(model(before).installed, false);
+  const setup = speech.getByRole("button", { name: "Set up model", exact: true });
+  await expect(setup).toHaveAccessibleDescription(/2\.17 GB.*CPU.*2\.72 GB.*Speech tokenizer/is);
+  await page.screenshot({ path: path.join(artifacts, "speech-setup.png") });
+  await setup.press("Enter");
+  const installed = await waitForJob("setup", "setup", before.id, 1_350_000);
+  assert(installed.environmentReady && model(installed).ready);
+  assert.equal(model(installed).bytes, catalog.bytes);
+  for (const file of catalog.files) {
+    const fullPath = path.join(root, "models", "qwen3-tts", catalog.folder, file.path);
+    assert.equal((await stat(fullPath)).size, file.size, file.path);
+    assert.equal(await sha256(fullPath), file.sha256, file.path);
+  }
+  report.verifiedFiles = catalog.files.length;
+  report.verifiedModelBytes = catalog.bytes;
+  await expect(composer).toHaveValue(draft);
+  await expect(composer).toBeFocused();
+  assert.deepEqual(installed.outputs, []);
+
+  const synthesize = async (name, after) => {
+    const generate = speech.getByRole("button", { name: "Generate speech", exact: true });
+    await expect(generate).toBeEnabled({ timeout: 30_000 });
+    const posted = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/tts/generate" && request.method() === "POST");
+    await generate.press("Enter");
+    const payload = (await posted).postDataJSON();
+    assert.equal(payload.device, "CPU");
+    assert.equal(payload.text, draft);
+    assert.equal(payload.threadId, installed.threadId);
+    const job = await waitForJob(name, "generate", after, 360_000);
+    assert.equal(job.id, payload.requestId);
+    assert.match(job.output.name, /^qwen3-tts-[a-f0-9-]+\.wav$/);
+    const original = path.join(root, "outputs", job.output.name);
+    const wav = inspectWave(await readFile(original));
+    assert.equal(wav.duration, job.output.duration);
+    report.phases[name].wav = { ...wav, sha256: await sha256(original) };
+    const take = page.locator(`[data-output-name="${job.output.name}"]`);
+    await expect(take).toBeVisible({ timeout: 30_000 });
+    return { job, take };
+  };
+
+  step = "cold CPU synthesis and playback";
+  const cold = await synthesize("cold", installed.id);
+  assert.match(cold.job.logs.join("\n"), /Compiling voice model and speech tokenizer on CPU/);
+  const player = cold.take.locator("audio");
+  await player.evaluate((audio) => { audio.muted = true; });
+  await cold.take.getByRole("button", { name: /^Play / }).press("Enter");
+  await expect.poll(() => player.evaluate((audio) => audio.currentTime)).toBeGreaterThan(0.1);
+  report.playbackAdvanced = true;
+  await player.evaluate((audio) => audio.pause());
+
+  step = "export and warm CPU synthesis";
+  const exportPath = path.join(artifacts, "speech-cold.wav");
+  // Pick the destination in the test while leaving the desktop export IPC and copy intact.
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
+  }, exportPath);
+  await cold.take.getByRole("button", { name: "Save audio as…", exact: true }).press("Enter");
+  await expect.poll(() => sha256(exportPath).catch(() => null)).toBe(report.phases.cold.wav.sha256);
+  report.exportMatched = true;
+  await composer.fill("Different unsent draft.");
+  await cold.take.getByRole("button", { name: "Use setup", exact: true }).press("Enter");
+  await expect(composer).toHaveValue(draft);
+  await expect(composer).toBeFocused();
+  const warm = await synthesize("warm", cold.job.id);
+  assert.match(warm.job.logs.join("\n"), /Model is warm and ready/);
+  assert.notEqual(warm.job.output.name, cold.job.output.name);
+  await page.reload();
+  await expect(page.locator(`[data-output-name="${cold.job.output.name}"]`)).toBeAttached({ timeout: 30_000 });
+  await expect(page.locator(`[data-output-name="${warm.job.output.name}"]`)).toBeAttached();
+  await page.screenshot({ path: path.join(artifacts, "speech-takes.png") });
+  assert.deepEqual(errors, []);
+} catch (error) {
+  report.failure = { step, message: String(error) };
+  if (page) await page.screenshot({ path: path.join(artifacts, "speech-failure.png"), timeout: 10_000 }).catch(() => {});
+  throw error;
+} finally {
+  await writeFile(path.join(artifacts, "speech-first-run.json"), JSON.stringify(report, null, 2) + "\n");
+  try { await app?.close(); }
+  finally { await rm(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); }
+}
