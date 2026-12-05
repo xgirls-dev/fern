@@ -91,7 +91,8 @@ jobs:
       contains(github.event.head_commit.message, '[profile-speech-decoder]') ||
       contains(github.event.head_commit.message, '[retrace-speech-decoder]') ||
       contains(github.event.head_commit.message, '[compare-speech-decoder-exports]') ||
-      contains(github.event.head_commit.message, '[test-dynamic-speech-decoder]')
+      contains(github.event.head_commit.message, '[test-dynamic-speech-decoder]') ||
+      contains(github.event.head_commit.message, '[test-installed-speech-decoder]')
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -108,7 +109,8 @@ jobs:
         if: >-
           contains(github.event.head_commit.message, '[retrace-speech-decoder]') ||
           contains(github.event.head_commit.message, '[compare-speech-decoder-exports]') ||
-          contains(github.event.head_commit.message, '[test-dynamic-speech-decoder]')
+          contains(github.event.head_commit.message, '[test-dynamic-speech-decoder]') ||
+          contains(github.event.head_commit.message, '[test-installed-speech-decoder]')
         run: python -m pip install certifi -r scripts/requirements-qwen3-tts-runtime.txt
       - name: Compare native decoder timings and waveforms
         if: contains(github.event.head_commit.message, '[benchmark-speech-decoder]')
@@ -131,6 +133,11 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python benchmarks/speech-decoder.py artifacts/speech-decoder/dynamic.json --dynamic-retrace
+      - name: Test shorter decoding with the installed model weights
+        if: contains(github.event.head_commit.message, '[test-installed-speech-decoder]')
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python benchmarks/speech-decoder.py artifacts/speech-decoder/installed-ir.json --installed-ir
       - uses: actions/upload-artifact@v4
         if: always()
         with:
