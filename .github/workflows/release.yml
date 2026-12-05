@@ -124,7 +124,7 @@ jobs:
           $env:FERN_E2E_EXECUTABLE = Join-Path $PWD 'apps\desktop\release\win-unpacked\Fern.exe'
           node apps/desktop/e2e/smoke.mjs
           if ($LASTEXITCODE -ne 0) { throw "Packaged Fern smoke test failed." }
-      - name: Verify model recovery after installing the Windows package
+      - name: Verify model recovery and Speech after installing the Windows package
         if: needs.prepare.outputs.mode == 'verify'
         shell: pwsh
         env:
@@ -142,11 +142,20 @@ jobs:
           $env:FERN_E2E_PACKAGE_FILE = $setup
           node apps/desktop/e2e/model-recovery.mjs
           if ($LASTEXITCODE -ne 0) { throw "Installed Fern model recovery test failed." }
+          node apps/desktop/e2e/speech-first-run.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Installed Fern Speech setup test failed." }
       - uses: actions/upload-artifact@v4
         if: always() && needs.prepare.outputs.mode == 'verify'
         with:
           name: model-recovery-windows-installer
           path: artifacts/model-recovery
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.prepare.outputs.mode == 'verify'
+        with:
+          name: native-speech-windows-installer
+          path: artifacts/native-speech
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4

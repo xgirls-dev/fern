@@ -22,6 +22,7 @@ const profile = path.join(scratch, "profile");
 const env = { ...process.env, FERN_ROOT: root, FERN_E2E_HEADLESS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const executable = process.env.FERN_E2E_EXECUTABLE;
+const packageFile = process.env.FERN_E2E_PACKAGE_FILE;
 const draft = "Hello from Fern. Your local voice is ready.";
 const report = { sourceRevision: process.env.FERN_E2E_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? null,
   host: { platform: process.platform, os: os.release(), cpu: os.cpus()[0]?.model, ramBytes: os.totalmem() },
@@ -68,6 +69,10 @@ function inspectWave(bytes) {
 
 try {
   await mkdir(artifacts, { recursive: true });
+  if (packageFile) {
+    assert(executable, "Package verification requires an installed Fern executable.");
+    report.package = { name: path.basename(packageFile), sha256: await sha256(packageFile) };
+  }
   app = await electron.launch({ executablePath: executable ?? electronPath,
     args: [...(executable ? [] : [desktop]), `--user-data-dir=${profile}`, "--disable-gpu", "--use-angle=swiftshader"],
     cwd: repo, env, timeout: 180_000 });
