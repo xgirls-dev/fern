@@ -13,7 +13,7 @@ from queue import SimpleQueue
 from typing import Any
 
 from chat_documents import add_document_context
-from chat_context import MAX_CHAT_IMAGE_PIXELS
+from chat_context import MAX_CHAT_IMAGE_PIXELS, OPENVINO_CHAT_CHARACTER_LIMIT
 from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavailable, has_memory_failure, text_runtime_error_code
 
 
@@ -330,6 +330,27 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
             server.close()
 
 
+def fit_openvino_document_context(
+    messages: list[dict[str, Any]], passages: list[dict[str, Any]], context_size: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    def characters(turns):
+        return sum(len(turn["content"]) for turn in turns)
+
+    # Attached documents belong to the current question. Fit them alongside
+    # that question first, then retain the newest complete conversation turns.
+    first_turn = int(messages[0]["role"] == "system")
+    latest = [*messages[:first_turn], messages[-1]]
+    budget = min(OPENVINO_CHAT_CHARACTER_LIMIT, characters(latest) + min(context_size * 2, 12_000))
+    grounded, sources, used = add_document_context(latest, passages, budget, characters, chars_per_unit=1)
+    oldest = len(messages) - 1
+    for index in range(oldest - 2, first_turn - 1, -2):
+        used += characters(messages[index:index + 2])
+        if used > OPENVINO_CHAT_CHARACTER_LIMIT:
+            break
+        oldest = index
+    return [*grounded[:first_turn], *messages[oldest:-1], grounded[-1]], sources, oldest - first_turn
+
+
 def qwen4_chat_history(genai, messages: list[dict[str, Any]]) -> tuple[Any, list[Any], list[str], list[str]]:
     import numpy as np
     import openvino as ov
@@ -478,11 +499,9 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             if system_prompt:
                 messages = [{"role": "system", "content": system_prompt}, *messages]
             sources = []
+            omitted_messages = 0
             if passages := request.get("documentPassages"):
-                def characters(turns):
-                    return sum(len(turn["content"]) for turn in turns)
-                budget = min(80_000, characters(messages) + min(request["contextSize"] * 2, 12_000))
-                messages, sources, _ = add_document_context(messages, passages, budget, characters, chars_per_unit=1)
+                messages, sources, omitted_messages = fit_openvino_document_context(messages, passages, request["contextSize"])
             if vlm:
                 history, images, image_names, unavailable_images = qwen4_chat_history(genai, messages)
             else:
@@ -546,16 +565,18 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                 runtime_timing["evaluatedPromptTokens"] = input_tokens - cached_tokens
             reasons = getattr(result, "finish_reasons", ())
             finish_reason = reasons[0].name.lower() if reasons else None
+            context = {"omittedMessages": omitted_messages} if omitted_messages else {}
+            if vlm:
+                context.update(images=len(image_names), imageNames=image_names)
+                if unavailable_images:
+                    context["unavailableImageNames"] = unavailable_images
             emit({
                 "type": "result",
                 "backend": "OpenVINO",
                 "device": device,
                 "text": output,
                 **({"documentSources": sources} if sources else {}),
-                **({"context": {
-                    "images": len(image_names), "imageNames": image_names,
-                    **({"unavailableImageNames": unavailable_images} if unavailable_images else {}),
-                }} if vlm else {}),
+                **({"context": context} if context else {}),
                 "inputTokens": input_tokens,
                 "outputTokens": output_tokens,
                 "finishReason": finish_reason,

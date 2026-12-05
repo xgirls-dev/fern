@@ -110,7 +110,7 @@ from chat_image_tools import (
     inspect_image_tool_name,
 )
 from chat_documents import MAX_DOCUMENT_BYTES, ChatDocumentsUnavailable, document_ids, read_document_source, retrieve_document_context, store_document
-from chat_context import DEFAULT_CONTEXT_SIZE, validate_context_size, validate_gguf_load_options
+from chat_context import DEFAULT_CONTEXT_SIZE, OPENVINO_CHAT_CHARACTER_LIMIT, validate_context_size, validate_gguf_load_options
 from tts_model_download import model_download_details as tts_model_download_details
 from tts_model_download import model_ready as tts_export_ready, require_fresh_install_space as require_tts_install_space
 
@@ -4112,7 +4112,7 @@ class Handler(BaseHTTPRequestHandler):
                     safe_messages.append(turn)
                 if safe_messages[-1]["role"] != "user" or any(item["role"] != ("user" if index % 2 == 0 else "assistant") for index, item in enumerate(safe_messages)):
                     raise ValueError("The last conversation message must be from you.")
-                if not gguf and total_chars > 80_000:
+                if not gguf and total_chars > OPENVINO_CHAT_CHARACTER_LIMIT:
                     raise ValueError("This conversation is too long. Start a new text thread to continue.")
                 system_prompt = payload.get("systemPrompt", "")
                 if not isinstance(system_prompt, str) or len(system_prompt) > 10_000:

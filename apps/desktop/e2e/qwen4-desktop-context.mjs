@@ -142,10 +142,19 @@ try {
   const archive = await document("Archive.txt", "Preserved fruit varieties include quince, plum, and apricot.");
 
   const createdAt = Date.now() - 60_000;
+  const largeHistory = Array.from({ length: 4 }, (_, index) => ({
+    id: `earlier-${index}`, role: index % 2 ? "assistant" : "user",
+    // Long character spans keep the regression close to Fern's request cap.
+    // Interior spaces keep the fixture's native prefill small.
+    content: `Earlier harbor log ${index}.${" ".repeat(19_300)}End of log.`,
+    status: "complete", createdAt,
+  }));
   await savedTextWorkspace(page, { activeId: threadId, activePane: "primary", threads: [{
     id: threadId, title, draft: "", modelId: model.id, updatedAt: createdAt,
-    systemPrompt: "", temperature: 0, maxNewTokens: 8, documents: [notes, archive],
+    systemPrompt: `Use the attached references.${" ".repeat(3_100)}Keep the answer short.`,
+    temperature: 0, maxNewTokens: 8, documents: [notes, archive],
     messages: [
+      ...largeHistory,
       ...uploaded.flatMap((image, index) => [
         { id: `upload-${index}`, role: "user", image, content: "Look at this image.", createdAt },
         { id: `reply-${index}`, role: "assistant", content: "I reviewed it.", status: "complete", createdAt },
@@ -171,6 +180,10 @@ try {
   const request = response.request().postDataJSON();
   assert.notEqual(request.threadId, threadId);
   assert.deepEqual(request.documentIds, [notes.id, archive.id]);
+  assert.equal(request.messages[0].content, largeHistory[0].content, "The renderer retained the historical turns.");
+  const requestCharacters = request.messages.reduce((count, message) => count + message.content.length, 0);
+  assert(requestCharacters < 80_000 && requestCharacters + request.systemPrompt.length > 80_000,
+    "The old worker has no room for documents on this request.");
   for (const field of ["generatedImage", "includedImage"]) {
     assert.equal(request.messages.find(message => message[field] === selected.name)?.imageThreadId, threadId);
   }
@@ -189,7 +202,7 @@ try {
   assert.equal(result.device, "CPU");
   assert.equal(residentModel.backend, "openvino");
   assert.match(residentModel.openvinoTarget.runtimeVersion, /^2027\.0\.0/);
-  const expected = { images: 4, imageNames: [green, yellow, purple, selected.name],
+  const expected = { omittedMessages: 2, images: 4, imageNames: [green, yellow, purple, selected.name],
     omittedImages: 1, unavailableImages: 2, reusedImageName: selected.name };
   report.context = result.context;
   assert.deepEqual(result.context, expected, `Unexpected image context (oldest upload ${blue}).`);
@@ -206,12 +219,14 @@ try {
   const reply = page.getByRole("log", { name: "Conversation" }).getByRole("article", { name: "Model response" }).last();
   await expect.poll(async () => {
     const saved = (await savedTextWorkspace(page))?.threads.find(thread => thread.id === request.threadId);
+    if (saved) assert.equal(saved.messages[0].content, largeHistory[0].content, "Context fitting keeps the saved transcript.");
     return saved?.messages.at(-1)?.metrics?.context;
   }).toEqual(expected);
   async function checkDetails() {
     await reply.getByRole("button", { name: "Context details", exact: true }).click();
     const details = reply.getByRole("region", { name: "Response details", exact: true });
     await expect(details).toContainText(`OpenVINO · CPU · ${result.inputTokens} in / ${result.outputTokens} out`);
+    await expect(details).toContainText("2 earlier messages were left out to make room for documents.");
     await expect(details).toContainText("4 images");
     await expect(details).toContainText("1 earlier image was left out of the model context.");
     await expect(details).toContainText("2 earlier images were unavailable when this reply ran.");

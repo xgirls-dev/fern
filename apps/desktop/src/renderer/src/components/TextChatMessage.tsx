@@ -176,7 +176,7 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   const omittedDocuments = !streaming ? message.metrics?.omittedDocumentNames : undefined;
   const omittedDocumentCount = omittedDocuments?.length ?? 0;
   const contextNotice = contextChanged || reusedImage || omittedDocumentCount ? [
-    contextChanged && requestContext?.omittedMessages && "Some earlier messages were left out.",
+    contextChanged && (requestContext?.omittedMessages || runtimeContext?.omittedMessages) && "Some earlier messages were left out.",
     contextChanged && requestContext?.shortenedMessages && "Some messages were shortened.",
     contextChanged && requestContext?.omittedAttachments && "Some earlier image attachments were left out.",
     contextChanged && runtimeContext?.compactedMessages && "Earlier messages were summarized to fit this response.",
@@ -246,12 +246,14 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
       <br />Temperature {message.metrics.temperature ?? "unknown"} · Top P {message.metrics.topP ?? "unknown"} · Seed {message.metrics.seed ?? "unknown"} · Max tokens {message.metrics.maxNewTokens ?? "unknown"}
       {contextDetails && <><br />{contextDetails}</>}
     </span>}
-    {(requestContext || runtimeContext?.compactedMessages || runtimeContext?.omittedImages || runtimeContext?.unavailableImages || reusedImage || omittedDocumentCount > 0) ? <ul className="text-context-details-list">
+    {(requestContext || runtimeContext?.compactedMessages || runtimeContext?.omittedMessages || runtimeContext?.omittedImages ||
+      runtimeContext?.unavailableImages || reusedImage || omittedDocumentCount > 0) ? <ul className="text-context-details-list">
       {!!requestContext?.omittedMessages && <li>{describeContextCount(requestContext.omittedMessages, "earlier message", "left out of the request")}</li>}
       {!!requestContext?.shortenedMessages && <li>{describeContextCount(requestContext.shortenedMessages, "long message", "shortened in the request")}</li>}
       {!!requestContext?.unansweredPrompts && <li>{describeContextCount(requestContext.unansweredPrompts, "unanswered prompt", "left out of the request")}</li>}
       {!!requestContext?.omittedAttachments && <li>{describeContextCount(requestContext.omittedAttachments, "earlier image attachment", "left out of the request")}</li>}
       {!!runtimeContext?.compactedMessages && <li>{describeContextCount(runtimeContext.compactedMessages, "earlier message", "summarized by the model")}</li>}
+      {!!runtimeContext?.omittedMessages && <li>{describeContextCount(runtimeContext.omittedMessages, "earlier message", "left out to make room for documents")}</li>}
       {!!runtimeContext?.omittedImages && <li>{describeContextCount(runtimeContext.omittedImages, "earlier image", "left out of the model context")}</li>}
       {!!runtimeContext?.unavailableImages && <li>{describeContextCount(runtimeContext.unavailableImages, "earlier image", "unavailable when this reply ran")}</li>}
       {reusedImage && <li>{includedImageLabel ? `Selected image used for this reply · ${includedImageLabel}` : "The selected image was used for this reply."}</li>}

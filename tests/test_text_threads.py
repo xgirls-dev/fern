@@ -30,7 +30,7 @@ import chat_documents
 import text_model_download as download
 from text_model_registry import ElementTree, TextModelRegistry, REQUIRED_FILES
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
-from text_generation_worker import qwen4_chat_history, resolve_text_device, run as run_text_worker
+from text_generation_worker import fit_openvino_document_context, qwen4_chat_history, resolve_text_device, run as run_text_worker
 from text_runtime_errors import GPU_UNAVAILABLE, TextGpuUnavailable, text_runtime_error_code
 from text_model_download import INSTALL_MARKER, MINIMUM_FREE_BYTES, model_spec
 from text_model_download import PREPARING_MODEL_FILES, check_download_pause
@@ -363,6 +363,27 @@ os._exit(0)
         self.assertNotIn("modelReadyMs", results[1]["runtimeTiming"])
         self.assertEqual(build_text_worker_command(self.root, {"path": self.folder, "format": "openvino-vlm"}, "GPU")[-1],
                          "--qwen4-openvino")
+
+    def test_openvino_documents_keep_the_latest_prompt_and_complete_recent_turns(self):
+        system = {"role": "system", "content": "Follow the attached reference."}
+        earlier = [
+            {"role": "user" if index % 2 == 0 else "assistant", "content": str(index) * 19_975}
+            for index in range(4)
+        ]
+        latest = {"role": "user", "content": "What is the harbor signal?", "imagePath": "red.png"}
+        passages = [{"name": "Harbor.txt", "location": "Paragraph 1", "text": "The signal is two green flashes."}]
+        messages = [system, *earlier, latest]
+        fitted, sources, omitted = fit_openvino_document_context(messages, passages, 4096)
+        self.assertEqual(omitted, 2)
+        self.assertEqual(fitted[:-1], [system, *earlier[-2:]])
+        self.assertEqual(fitted[-1]["imagePath"], latest["imagePath"])
+        self.assertTrue(fitted[-1]["content"].startswith(latest["content"]))
+        self.assertIn(passages[0]["text"], fitted[-1]["content"])
+        self.assertEqual(sources[0]["excerpt"], passages[0]["text"])
+        self.assertLessEqual(sum(len(turn["content"]) for turn in fitted), 80_000)
+        short, _, omitted = fit_openvino_document_context([system, *earlier[:2], latest], passages, 4096)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(short[:-1], [system, *earlier[:2]])
 
     def test_openvino_load_reuses_pipeline_for_system_prompt_and_sampling_changes(self):
         base = {"op": "generate", "messages": [{"role": "user", "content": "Hello."}],

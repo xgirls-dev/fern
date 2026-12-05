@@ -616,7 +616,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     while (lastAnswer >= 0 && messages[lastAnswer].role !== "assistant") lastAnswer -= 1;
     const previousRequest = messages[lastAnswer]?.requestContext;
     const previousContext = messages[lastAnswer]?.metrics?.context;
-    let previouslyTrimmed = !!(previousRequest?.omittedMessages || previousRequest?.shortenedMessages || previousRequest?.omittedAttachments);
+    let previouslyTrimmed = !!(previousRequest?.omittedMessages || previousRequest?.shortenedMessages ||
+      previousRequest?.omittedAttachments || previousContext?.omittedMessages);
     let previouslySummarized = !!previousContext?.compactedMessages;
     let previouslyOmittedImages = !!previousContext?.omittedImages;
     let previouslyUnavailableImages = !!previousContext?.unavailableImages;
@@ -625,8 +626,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       const message = displayMessages[index];
       const stored = messages[index];
       const context = stored.requestContext;
-      const trimmed = !!(context?.omittedMessages || context?.shortenedMessages || context?.omittedAttachments);
       const runtimeContext = stored.metrics?.context;
+      const trimmed = !!(context?.omittedMessages || context?.shortenedMessages || context?.omittedAttachments || runtimeContext?.omittedMessages);
       const summarized = !!runtimeContext?.compactedMessages;
       const omittedImages = !!runtimeContext?.omittedImages;
       const unavailableImages = !!runtimeContext?.unavailableImages;

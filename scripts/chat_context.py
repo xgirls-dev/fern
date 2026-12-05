@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 
 DEFAULT_CONTEXT_SIZE = 8192
+OPENVINO_CHAT_CHARACTER_LIMIT = 80_000
 MIN_CONTEXT_SIZE = 1024
 # llama-server parses --ctx-size as a signed integer.
 MAX_CONTEXT_SIZE = 2_147_483_647
