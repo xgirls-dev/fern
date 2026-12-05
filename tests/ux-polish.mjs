@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fixture } from "./ui-fixture.mjs";
-const { page, state, errors, dir, close } = await fixture({ imageGenerationTime: 479.5 });
+const { page, state, errors, dir, close } = await fixture({ imageGenerationTime: 479.5, sourceModules: true });
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
   // A failed initial connection followed by a slow status response must keep loading visible.

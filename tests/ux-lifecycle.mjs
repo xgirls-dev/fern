@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fixture } from "./ui-fixture.mjs";
-const { page, state, errors, dir, close } = await fixture();
+const { page, state, errors, dir, close } = await fixture({ sourceModules: true });
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
   state.runtime = {
@@ -43,14 +43,13 @@ try {
     }),
   );
   state.images[1].url = "/outputs/audit-2.png";
-  await page.evaluate(async () =>
-    (await import("/src/lib/api.ts")).invalidateImages(),
-  );
-  await page.waitForResponse(
+  const listing = page.waitForResponse(
     (response) =>
       response.url().includes("/api/flux2/status") &&
       response.url().includes("images=1"),
   );
+  await page.evaluate(async () => (await import("/src/lib/api.ts")).invalidateImages());
+  await listing;
   const card = page
     .locator(".thumb-wrap")
     .filter({ has: button(/^Review.*audit-2\.png$/) });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
-const { page, state, dir, errors, close } = await fixture();
+const { page, state, dir, errors, close } = await fixture({ sourceModules: true });
 const uploadDir = await mkdtemp(join(tmpdir(), "fern-oversize-upload-"));
 const button = (name) => page.getByRole("button", { name, exact: true });
 try {
@@ -78,8 +78,9 @@ try {
     referenceUrl: "/references/original.png",
   };
   // Wait for a listing that contains the new fixture provenance, not a lightweight status poll.
+  const listing = page.waitForResponse(response => response.url().includes("/api/flux2/status") && response.url().includes("images=1"));
   await page.evaluate(async () => (await import("/src/lib/api.ts")).invalidateImages());
-  await page.waitForResponse(response => response.url().includes("/api/flux2/status") && response.url().includes("images=1"));
+  await listing;
   await button("Library").click();
   await button(/^Review.*audit-1\.png$/).click();
   await page.locator(".image-viewer").getByRole("button", { name: /^Image actions for / }).click();

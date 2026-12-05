@@ -233,7 +233,10 @@ try {
     { modality: "vision", mode: "reasoning", prompt: "Compare the two shapes. Which colored shape is lower, and what is its shape?", color: "#158e36", answer: /\bgreen\b.*\bcircle\b/i },
   ];
   const report = [];
-  for (const [index, test] of cases.entries()) {
+  // Capture Metal attachment context while the vision model is warm, before slower reasoning cases.
+  const order = mac ? [0, 2, 1, 3] : [0, 1, 2, 3];
+  for (const [index, caseIndex] of order.entries()) {
+    const test = cases[caseIndex];
     if (index) await openThread();
     await page.getByRole("button", { name: "Chat settings" }).click();
     await page.getByLabel("Temperature", { exact: true }).press("Home");
@@ -256,7 +259,16 @@ try {
       await expect(loadingPhase).toBeVisible({ timeout: 180_000 });
       await writeFile(path.join(artifacts, "gemma-4-e4b-loading-phase.png"), await captureWindow());
     }
-    await expect(message.getByRole("button", { name: "More message actions", exact: true })).toBeVisible({ timeout: 360_000 });
+    try {
+      await expect(message.getByRole("button", { name: "More message actions", exact: true })).toBeVisible({ timeout: 360_000 });
+    } catch (error) {
+      const pending = await status().catch(() => null);
+      await writeFile(path.join(artifacts, "gemma-4-e4b-incomplete-reply.json"), JSON.stringify({
+        sourceRevision: process.env.GITHUB_SHA ?? null, modality: test.modality, mode: test.mode,
+        completedCases: report, pendingJob: pending?.job,
+      }, null, 2) + "\n");
+      throw error;
+    }
     const response = await status();
     assert.equal(response.job.status, "complete", JSON.stringify(response.job));
     assert.equal(response.job.modelId, installed.id);
@@ -275,6 +287,9 @@ try {
     report.push({ modality: test.modality, mode: test.mode, backend, device, generationSeconds, tokensPerSecond,
       inputTokens, outputTokens, runtimeTiming, rendererTiming, answer: response.job.partialText });
     console.log(JSON.stringify(report.at(-1)));
+    if (mac && test.modality === "vision" && test.mode === "instant") {
+      await verifyAttachmentContext(page, { api, status, modelId: installed.id, backend: textBackend, captureWindow, artifacts });
+    }
     if (index === 0) {
       assert(Number.isFinite(runtimeTiming?.modelReadyMs), "The first reply should report its cold GGUF model load.");
       if (mac) {
@@ -325,8 +340,9 @@ try {
   await expect(page.locator(".text-message--streaming")).toHaveCount(0);
   const screenshot = await captureWindow();
 
-  await verifyAttachmentContext(page, { api, status, modelId: installed.id,
-    backend: mac ? textBackend : "Vulkan", captureWindow, artifacts });
+  if (!mac) {
+    await verifyAttachmentContext(page, { api, status, modelId: installed.id, backend: "Vulkan", captureWindow, artifacts });
+  }
   await chatApi(page, api, "/api/text/models/unload", { modelId: installed.id });
   await openThread();
   await measureCachedConversation(page, async () => (await status()).job, {

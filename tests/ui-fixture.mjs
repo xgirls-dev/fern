@@ -19,8 +19,8 @@ export function silentWav(sampleRate, seconds) {
   return wav;
 }
 
-export async function fixture({ builtRenderer = false, firstRun = false, imageCount = 3, threadCount = 1, textStatus = null, textJobEvents, legacyTextWorkspace = null, imageGenerationTime = 65, platform = "win32", viewport = { width: 1440, height: 900 }, installedModels = [{ id: "9b", label: "Klein 9B" }], holdApiOnReload = false, backendStartupFailure } = {}) {
-  builtRenderer ||= process.env.FERN_UI_BUILT === "1";
+export async function fixture({ builtRenderer = false, sourceModules = false, firstRun = false, imageCount = 3, threadCount = 1, textStatus = null, textJobEvents, legacyTextWorkspace = null, imageGenerationTime = 65, platform = "win32", viewport = { width: 1440, height: 900 }, installedModels = [{ id: "9b", label: "Klein 9B" }], holdApiOnReload = false, backendStartupFailure } = {}) {
+  builtRenderer = !sourceModules && (builtRenderer || process.env.FERN_UI_BUILT === "1");
   const address = { host: "127.0.0.1", port: 0 };
   const serveJobEvents = ({ middlewares }) => {
     middlewares.use("/api/text/job/events", textJobEvents);
