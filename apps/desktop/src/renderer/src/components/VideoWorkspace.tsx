@@ -145,7 +145,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   }
 
   async function exportClip() {
-    if (!clip || saving) return;
+    if (!clip || clip.unavailable || saving) return;
     setSaving(true);
     try {
       const path = await window.studio.saveOutputVideo(clip.name);
@@ -154,6 +154,15 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
       video.setError(cause instanceof Error ? cause.message : "The video could not be saved.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function openOutputFolder() {
+    try {
+      const message = await window.studio.openOutputsFolder();
+      if (message) video.setError(message);
+    } catch {
+      video.setError("The output folder could not be opened.");
     }
   }
 
@@ -506,7 +515,9 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
         <section className="video-results" aria-labelledby="video-preview-heading">
           <div className="video-card-header">
             <h3 id="video-preview-heading">Preview</h3>
-            {clip ? (
+            {clip?.unavailable ? (
+              <Button variant="secondary" onClick={() => void openOutputFolder()}>Open output folder</Button>
+            ) : clip ? (
               <Button loading={saving} onClick={() => void exportClip()} disabled={saving}>
                 {!saving ? <Download size={14} aria-hidden="true" /> : null}
                 {saving ? "Saving…" : clip.name.endsWith(".mp4") ? "Save MP4" : "Save WebM"}
@@ -514,12 +525,16 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             ) : null}
           </div>
           {clip ? <>
-            <div className="video-preview">
+            {clip.unavailable ? <div className="video-preview video-preview-empty" role="status">
+              <Clapperboard size={20} aria-hidden="true" />
+              <strong>Video file unavailable</strong>
+              <span>Restore the original file to the output folder to play it again.</span>
+            </div> : <div className="video-preview">
               <ClipVideo key={clip.id} controls playsInline preload="metadata" src={resolveAssetUrl(clip.url)}
                 poster={resolveAssetUrl(clip.posterUrl)} aria-label="Generated video" onError={() => setPlaybackError(clip.id)}
                 onLoadedMetadata={() => setPlaybackError((previous) => previous === clip.id ? null : previous)} />
-            </div>
-            {available && playbackError === clip.id ? <ErrorMessage>Video playback failed. You can still save the file.</ErrorMessage> : null}
+            </div>}
+            {available && !clip.unavailable && playbackError === clip.id ? <ErrorMessage>Video playback failed. You can still save the file.</ErrorMessage> : null}
             <p className="video-clip-prompt">{clip.prompt}</p>
             <dl className="video-details-grid" aria-label="Video details">
               <div>
@@ -582,9 +597,11 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             <h3 id="video-history-heading">Clips</h3>
             <div className="video-history-list">
               {allClips.map((item) => <button key={item.id} type="button" className="video-history-clip"
-                aria-label={item.prompt} aria-pressed={clip?.id === item.id}
+                aria-label={item.unavailable ? `${item.prompt} · file unavailable` : item.prompt} aria-pressed={clip?.id === item.id}
                 onClick={() => { setSelected(item.id); setRemoving(null); }}>
-                <ClipThumbnail src={resolveAssetUrl(item.url)} poster={resolveAssetUrl(item.posterUrl)} />
+                {item.unavailable ? <span className="video-history-thumbnail" aria-hidden="true">
+                  <img src={resolveAssetUrl(item.posterUrl)} alt="" loading="lazy" />
+                </span> : <ClipThumbnail src={resolveAssetUrl(item.url)} poster={resolveAssetUrl(item.posterUrl)} />}
                 <span className="video-history-title" title={item.prompt}>{item.prompt}</span>
               </button>)}
             </div>

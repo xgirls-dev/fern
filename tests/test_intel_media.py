@@ -308,7 +308,10 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(replayed["status"], "complete")
             self.assertEqual(replayed["output"]["id"], admitted["id"])
             self.assertEqual(len(restored.history()), 1)
-            (root / "outputs" / replayed["output"]["name"]).unlink()
+            output = root / "outputs" / replayed["output"]["name"]
+            moved = output.with_suffix(".moved")
+            output.rename(moved)
+            self.assertEqual(VideoJobs(runtime, *paths).history(), [{**replayed["output"], "unavailable": True}])
             missing = restored.start(request, Mock())
             self.assertEqual(missing["status"], "failed")
             self.assertEqual(jobs.replay(admitted["id"], request["threadId"]), {
@@ -316,6 +319,9 @@ class IntelMediaTests(unittest.TestCase):
             })
             self.assertIsNone(missing["output"])
             self.assertIn("unavailable", missing["error"])
+            moved.rename(output)
+            self.assertEqual(restored.history(), [replayed["output"]])
+            self.assertEqual(output.read_bytes(), b"rendered once")
             with self.assertRaisesRegex(ValueError, "timed out"):
                 restored.start({**request, "requestId": "1760000000001-1234abcd", "admitBefore": 1}, Mock())
             runtime.generate_video.assert_called_once()

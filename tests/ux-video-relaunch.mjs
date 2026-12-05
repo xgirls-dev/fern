@@ -82,6 +82,18 @@ try {
   await expect(page.getByRole("alert").filter({ hasText: "Another generation is active." })).toBeVisible();
   await expect.poll(pending).toBeNull();
   await expect(generate).toBeEnabled();
+  const [saved] = clips;
+  clips = [{ ...saved, unavailable: true }];
+  await page.reload();
+  await expect(page.getByText("Video file unavailable", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Video details")).toContainText("512 × 320");
+  await expect(button("Open output folder")).toBeVisible();
+  await expect(button("Save WebM")).toHaveCount(0);
+  await expect(button(`${draft} · file unavailable`)).toHaveAttribute("aria-pressed", "true");
+  clips = [saved];
+  await expect(button("Save WebM")).toBeEnabled({ timeout: 12_000 });
+  await expect(page.getByText("Video file unavailable", { exact: true })).toHaveCount(0);
+  assert.equal(submissions.length, 3);
   assert.deepEqual(errors, []);
   console.log("Video retained an unacknowledged request through reload, reattached after admission, found the saved clip, and surfaced interruption and rejection.");
 } finally {

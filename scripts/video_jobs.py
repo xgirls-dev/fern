@@ -70,9 +70,15 @@ class VideoJobs:
             if not VIDEO_JOB_ID.fullmatch(identifier):
                 continue
             record = self._read_record(identifier)
-            if record and (self.outputs / record["name"]).is_file():
-                records.append(record)
+            if record:
+                records.append(record if self._output_exists(record["name"]) else {**record, "unavailable": True})
         return records
+
+    def _output_exists(self, name):
+        try:
+            return (self.outputs / name).is_file()
+        except OSError:
+            return False
 
     def _read_record(self, identifier):
         try:
@@ -100,13 +106,13 @@ class VideoJobs:
             if self.job["threadId"] != thread_id:
                 raise ValueError("This video request belongs to another thread.")
             output = self.job["output"]
-            if output and not (self.outputs / output["name"]).is_file():
+            if output and not self._output_exists(output["name"]):
                 return {**self.job, "status": "failed", "output": None, "error": MISSING_VIDEO}
             return dict(self.job)
         if record := self._read_record(identifier):
             if record.get("threadId") != thread_id:
                 raise ValueError("This video request belongs to another thread.")
-            exists = (self.outputs / record["name"]).is_file()
+            exists = self._output_exists(record["name"])
             return {
                 "id": identifier, "threadId": thread_id, "status": "complete" if exists else "failed",
                 "startedAt": None, "phase": None, "logs": [], "output": record if exists else None,

@@ -480,6 +480,7 @@ export interface VideoClip {
   id: string;
   threadId?: string | null;
   name: string;
+  unavailable?: boolean;
   url: string;
   posterUrl: string;
   prompt: string;
