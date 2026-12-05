@@ -140,6 +140,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     updateThread(activeThread.id, { model: next.id });
   };
   const focusScript = () => window.setTimeout(() => document.getElementById("tts-script")?.focus(), 0);
+  const viewTake = (name: string) => studio.revealTake(activeThread.id, name);
   const latestTake = activeThread.outputs[0];
   const recovered = studio.recoveredTake?.threadId === activeThread.id ? studio.recoveredTake : null;
   const finished = status.status === "complete" && status.operation === "generate" && status.threadId === activeThread.id
@@ -208,7 +209,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
         modelLabel={outputLabel}
         completion={showCompletion ? <div className="tts-completion" role="status">
           <div><strong>{finished ? "Your take is ready" : "Recovered your audio take"}</strong></div>
-          <Button variant="secondary" onClick={() => studio.revealTake(activeThread.id, completion.name)}>View take</Button>
+          <Button variant="secondary" onClick={() => viewTake(completion.name)}>View take</Button>
           <IconButton aria-label="Dismiss take notification" onClick={() => setDismissedCompletion(completion.jobId)}><X size={16} /></IconButton>
         </div> : null}
         diagnostics={diagnostics?.length ? <Disclosure className="tts-job-diagnostics" label={`Technical diagnostics (${diagnostics.length})`}>
