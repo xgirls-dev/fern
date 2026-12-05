@@ -8,9 +8,11 @@ import os
 import threading
 import uuid
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from defusedxml import ElementTree
+from defusedxml.common import DefusedXmlException
 from gguf_metadata import is_projector, model_files, quantization_label, read_metadata, validate_model_files
 import qwen4_openvino
 
@@ -75,8 +77,31 @@ def inspect_gguf(file: Path, projector_path: str | Path | None) -> dict[str, Any
     }
 
 
+@lru_cache(maxsize=128)
+def _ir_weights_end(path: Path, fingerprint: tuple[int, ...]) -> int | str:
+    # The status endpoint polls the registry. Reparse the graph only when its file changes.
+    try:
+        root = ElementTree.parse(path).getroot()
+        if root.tag != "net":
+            raise ValueError("Expected an OpenVINO IR network.")
+        end = 0
+        for layer in root.iter("layer"):
+            if layer.get("type") != "Const":
+                continue
+            data = layer.find("data")
+            if data is None or ("offset" not in data.attrib and "size" not in data.attrib):
+                continue
+            offset, length = int(data.get("offset", "-1")), int(data.get("size", "-1"))
+            if offset < 0 or length < 0:
+                raise ValueError("A constant has an invalid weight range.")
+            end = max(end, offset + length)
+        return end
+    except (ElementTree.ParseError, DefusedXmlException, LookupError, ValueError) as error:
+        return str(error)
+
+
 def inspect_model(
-    path: str | Path, *, projector_path: str | Path | None = None, validate_ir: bool = False,
+    path: str | Path, *, projector_path: str | Path | None = None,
     verified_files: dict[str, Path] | None = None,
 ) -> dict[str, Any]:
     try:
@@ -102,16 +127,20 @@ def inspect_model(
             "This folder is not a complete OpenVINO GenAI model export. Missing: "
             + ", ".join(missing) + ". Select the export directory itself, including its converted tokenizer and detokenizer."
         )
-    for name in required:
-        if source(name).stat().st_size <= 0:
+    files = {name: source(name) for name in required}
+    stats = {name: file.stat() for name, file in files.items()}
+    for name, info in stats.items():
+        if info.st_size <= 0:
             raise ValueError(f"The model file {name} is empty.")
-    if validate_ir:
-        for name in (file for file in required if file.endswith(".xml")):
-            try:
-                if ElementTree.parse(source(name)).getroot().tag != "net":
-                    raise ValueError("Expected an OpenVINO IR network.")
-            except Exception as error:
-                raise ValueError(f"{name} is not a valid OpenVINO IR XML file: {error}") from error
+        if not name.endswith(".xml"):
+            continue
+        fingerprint = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        end = _ir_weights_end(files[name], fingerprint)
+        if isinstance(end, str):
+            raise ValueError(f"{name} is not a valid OpenVINO IR XML file: {end}")
+        weights = f"{name[:-4]}.bin"
+        if 0 < stats[weights].st_size < end:
+            raise ValueError(f"The model file {weights} is incomplete. Restore the full file.")
 
     try:
         config = json.loads(source("config.json").read_text(encoding="utf-8-sig"))
@@ -190,7 +219,7 @@ class TextModelRegistry:
             return self._add(path, projector_path)
 
     def _add(self, path: str, projector_path: str | None) -> dict[str, Any]:
-        model = inspect_model(path, projector_path=projector_path, validate_ir=True)
+        model = inspect_model(path, projector_path=projector_path)
         models = self._read()
         for index, item in enumerate(models):
             if os.path.normcase(item["path"]) != os.path.normcase(model["path"]):

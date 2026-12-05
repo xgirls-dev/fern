@@ -149,7 +149,7 @@ class TextModelDownloadTests(unittest.TestCase):
             self.assertEqual(download.install_model(model_id, root, lambda _: None), folder)
             fetch.assert_not_called()
             self.assertEqual(download.install_model(model_id, root, lambda _: None, repair=True), folder)
-            inspect_model.assert_called_with(model, projector_path=None, validate_ir=True)
+            inspect_model.assert_called_with(model, projector_path=None)
             fetch.assert_not_called()
 
             model.write_bytes(b"incomplete")
@@ -199,7 +199,7 @@ class TextModelDownloadTests(unittest.TestCase):
                 fetch.assert_called_once()
                 self.assertTrue(fetch.call_args.args[0].full_url.endswith("/" + projector.name))
                 staged = root / (spec["folder"] + ".download")
-                inspect_model.assert_called_once_with(main, projector_path=staged / projector.name, validate_ir=True)
+                inspect_model.assert_called_once_with(main, projector_path=staged / projector.name)
                 self.assertEqual(main.read_bytes(), good[main.name])
                 self.assertEqual(projector.read_bytes(), good[projector.name])
                 self.assertEqual(notes.read_text(encoding="utf-8"), "Keep this")

@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import api_server as api
 import chat_documents
 import text_model_download as download
-from text_model_registry import TextModelRegistry, REQUIRED_FILES
+from text_model_registry import ElementTree, TextModelRegistry, REQUIRED_FILES
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_generation_worker import qwen4_chat_history, resolve_text_device, run as run_text_worker
 from text_runtime_errors import GPU_UNAVAILABLE, TextGpuUnavailable, text_runtime_error_code
@@ -70,6 +70,33 @@ class TextThreadsTests(unittest.TestCase):
         (self.folder / 'openvino_model.xml').write_text('not XML')
         with self.assertRaisesRegex(ValueError, 'valid OpenVINO IR'):
             self.registry.add(str(self.folder))
+
+    def test_openvino_snapshot_checks_changed_graph_and_weights(self):
+        graph = self.folder / "openvino_model.xml"
+        weights = self.folder / "openvino_model.bin"
+        full_graph = '<net><layers><layer type="Const"><data offset="8" size="4"/></layer></layers></net>'
+        graph.write_text(full_graph)
+        weights.write_bytes(b"x" * 12)
+        with patch.object(ElementTree, "parse", wraps=ElementTree.parse) as parse:
+            self.assertTrue(self.registry.snapshot()[0]["installed"])
+            self.assertTrue(self.registry.snapshot()[0]["installed"])
+            parse.assert_called_once()
+            weights.write_bytes(b"x" * 11)
+            damaged = self.registry.snapshot()[0]
+            self.assertFalse(damaged["installed"])
+            self.assertIn("openvino_model.bin is incomplete", damaged["error"])
+            parse.assert_called_once()
+            weights.write_bytes(b"x" * 12)
+            graph.write_text(full_graph[:-1])
+            malformed = self.registry.snapshot()[0]
+            self.assertFalse(malformed["installed"])
+            self.assertIn("openvino_model.xml is not a valid OpenVINO IR", malformed["error"])
+            self.assertEqual(malformed, self.registry.snapshot()[0])
+            self.assertEqual(parse.call_count, 2)
+            graph.write_text(full_graph)
+            restored = self.registry.snapshot()[0]
+            self.assertTrue(restored["installed"], restored)
+            self.assertEqual(restored["id"], self.model["id"])
 
     def test_status_never_initializes_native_runtime_in_http_thread(self):
         with patch.object(api, 'TEXT_MODEL_REGISTRY', self.registry), patch.object(api.importlib.util, 'find_spec', return_value=object()):

@@ -12,6 +12,7 @@ import time
 from http.server import ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -105,9 +106,30 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
             follow_up = generate([{"role": "user", "content": "Continue without attachments."}])
             assert follow_up["status"] == "complete" and follow_up["result"]["context"] == {"images": 0, "imageNames": []}, follow_up
             assert "modelReadyMs" not in follow_up["result"]["runtimeTiming"], follow_up
+            graph = model_dir / "openvino_language_model.xml"
+            original = graph.read_bytes()
+            try:
+                graph.write_bytes(original[:len(original) // 2])
+                status = request("status")
+                damaged_model = next(item for item in status["models"] if item["id"] == model["id"])
+                assert not damaged_model["installed"] and damaged_model["ownership"] == "linked", damaged_model
+                assert "openvino_language_model.xml is not a valid OpenVINO IR" in damaged_model["error"], damaged_model
+                try:
+                    generate([{"role": "user", "content": "Reply after the model file was damaged."}])
+                except HTTPError as error:
+                    with error:
+                        assert error.code == 400 and json.load(error)["error"] == damaged_model["error"]
+                else:
+                    raise AssertionError("The API accepted a chat request with a damaged model graph.")
+                assert request("job")["id"] == follow_up["id"]
+            finally:
+                graph.write_bytes(original)
+            restored = generate([{"role": "user", "content": "Reply after restoring the linked export."}])
+            assert restored["status"] == "complete" and restored["result"]["outputTokens"] > 0, restored
             assert not request("models/unload", {"modelId": model["id"]})["residentModels"]
             return {"reusedImage": mixed, "historyOnly": history_only,
-                    "damagedCurrentImage": bad_current, "warmTextAfterError": follow_up}
+                    "damagedCurrentImage": bad_current, "warmTextAfterError": follow_up,
+                    "damagedLinkedModel": damaged_model, "restoredLinkedModel": restored}
         finally:
             server.shutdown()
             serving.join()
@@ -115,7 +137,7 @@ def check_desktop_chat(model_dir: Path, profile: Path, env: dict) -> dict:
 
 
 def main(model_dir: Path, output: Path) -> None:
-    model = inspect_model(model_dir, validate_ir=True)
+    model = inspect_model(model_dir)
     assert model["format"] == qwen4_openvino.FORMAT and model["supportsVision"]
     report = {
         "platform": sys.platform,

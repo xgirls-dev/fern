@@ -449,9 +449,9 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
             if not preconverted:
                 convert_tokenizers(stage, progress)
             if vlm:
-                inspect_model(model, validate_ir=True, verified_files={name: folder / name for name in reused})
+                inspect_model(model, verified_files={name: folder / name for name in reused})
             else:
-                inspect_model(model, projector_path=projector, validate_ir=True)
+                inspect_model(model, projector_path=projector)
     except ValueError as error:
         raise RuntimeError(f"The downloaded export failed Fern's model validation: {error}") from error
     metadata = {
