@@ -89,7 +89,8 @@ jobs:
     if: >-
       contains(github.event.head_commit.message, '[benchmark-speech-decoder]') ||
       contains(github.event.head_commit.message, '[profile-speech-decoder]') ||
-      contains(github.event.head_commit.message, '[retrace-speech-decoder]')
+      contains(github.event.head_commit.message, '[retrace-speech-decoder]') ||
+      contains(github.event.head_commit.message, '[compare-speech-decoder-exports]')
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -100,10 +101,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the pinned Speech OpenVINO runtime
-        if: ${{ !contains(github.event.head_commit.message, '[retrace-speech-decoder]') }}
+        if: ${{ !contains(github.event.head_commit.message, '[retrace-speech-decoder]') && !contains(github.event.head_commit.message, '[compare-speech-decoder-exports]') }}
         run: python -m pip install certifi numpy==2.4.6 openvino==2026.4.0
       - name: Install the pinned Speech exporter
-        if: contains(github.event.head_commit.message, '[retrace-speech-decoder]')
+        if: >-
+          contains(github.event.head_commit.message, '[retrace-speech-decoder]') ||
+          contains(github.event.head_commit.message, '[compare-speech-decoder-exports]')
         run: python -m pip install certifi -r scripts/requirements-qwen3-tts-runtime.txt
       - name: Compare native decoder timings and waveforms
         if: contains(github.event.head_commit.message, '[benchmark-speech-decoder]')
@@ -116,6 +119,11 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python benchmarks/speech-decoder.py artifacts/speech-decoder/retrace.json --retrace
+      - name: Compare shorter exports and a full-width control on the same voice
+        if: contains(github.event.head_commit.message, '[compare-speech-decoder-exports]')
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python benchmarks/speech-decoder.py artifacts/speech-decoder/retrace-controls.json --retrace-controls
       - uses: actions/upload-artifact@v4
         if: always()
         with:

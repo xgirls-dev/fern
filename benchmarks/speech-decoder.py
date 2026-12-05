@@ -73,6 +73,18 @@ def waveform_difference(reference: np.ndarray, candidate: np.ndarray) -> dict:
             "rmsError": float(np.sqrt(np.mean(error**2))), "baselinePeak": float(np.max(np.abs(reference)))}
 
 
+def describe_audio_difference(reference: np.ndarray, candidate: np.ndarray, sample_rate: int) -> dict:
+    metrics = waveform_difference(reference, candidate)
+    error = reference.astype(np.float64) - candidate
+    window = min(sample_rate // 4, len(error) // 3)
+    assert window > 0
+    regions = {"leading": error[:window], "middle": error[window:-window], "trailing": error[-window:]}
+    signal_rms = float(np.sqrt(np.mean(reference.astype(np.float64)**2)))
+    metrics.update(signalRms=signal_rms, peakErrorMs=float(np.argmax(np.abs(error))) * 1000 / sample_rate,
+                   regionRmsError={name: float(np.sqrt(np.mean(values**2))) for name, values in regions.items()})
+    return metrics
+
+
 def compare(model: Path, config: dict, device: str, rounds: int, report: dict, output: Path) -> None:
     core = ov.Core()
     report["deviceName"] = str(core.get_property(device, "FULL_DEVICE_NAME"))
@@ -167,7 +179,8 @@ def profile_cpu(model: Path, config: dict, report: dict, output: Path) -> None:
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def compare_retrace(directory: Path, device: str, report: dict, output: Path) -> None:
+def compare_retrace(directory: Path, device: str, report: dict, output: Path, widths: tuple[int, ...]) -> None:
+    import soundfile
     import torch
     from huggingface_hub import snapshot_download
 
@@ -175,7 +188,7 @@ def compare_retrace(directory: Path, device: str, report: dict, output: Path) ->
     from qwen_3_tts_helper import OVQwen3TTSModel, export_speech_tokenizer_decoder
     from qwen_tts.core import Qwen3TTSTokenizerV2Model
 
-    report.update(sourceTokenizerRepo=SOURCE_MODEL, sourceTokenizerRevision=SOURCE_REVISION, shortTraceFrames=SHORT_TRACE_FRAMES)
+    report.update(sourceTokenizerRepo=SOURCE_MODEL, sourceTokenizerRevision=SOURCE_REVISION, traceFrames=widths, exports=[])
     original = Path(snapshot_download(SOURCE_MODEL, revision=SOURCE_REVISION, allow_patterns=["speech_tokenizer/*"])) / "speech_tokenizer"
     report["sourceTokenizerSha256"] = digest(original / "model.safetensors")
     assert report["sourceTokenizerSha256"] == SOURCE_TOKENIZER_SHA256
@@ -184,11 +197,17 @@ def compare_retrace(directory: Path, device: str, report: dict, output: Path) ->
     ).eval()
     config = tokenizer.config
     quantizers = config.decoder_config.num_quantizers
-    short_path = directory / "speech-decoder-64.xml"
-    started = time.perf_counter()
-    export_speech_tokenizer_decoder(tokenizer.decoder, short_path, quantizers, trace_frames=SHORT_TRACE_FRAMES, fixed_shape=True)
-    report["exportMs"] = (time.perf_counter() - started) * 1000
-    report["prototypeBytes"] = short_path.stat().st_size + short_path.with_suffix(".bin").stat().st_size
+    export_paths = {}
+    for frames in widths:
+        model_path = directory / f"speech-decoder-{frames}.xml"
+        started = time.perf_counter()
+        # The full-width control uses the same reported dynamic input shape as the shipped graph.
+        export_speech_tokenizer_decoder(tokenizer.decoder, model_path, quantizers, trace_frames=frames,
+                                        fixed_shape=frames != TRACE_FRAMES)
+        report["exports"].append({"frames": frames, "exportMs": (time.perf_counter() - started) * 1000,
+                                  "bytes": model_path.stat().st_size + model_path.with_suffix(".bin").stat().st_size})
+        export_paths[frames] = model_path
+        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     del tokenizer
     gc.collect()
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -218,33 +237,44 @@ def compare_retrace(directory: Path, device: str, report: dict, output: Path) ->
     core = ov.Core()
     report["deviceName"] = str(core.get_property(device, "FULL_DEVICE_NAME"))
     baseline, report["baselineCompileMs"] = compile_decoder(core, model / (DECODER + ".xml"), device, TRACE_FRAMES, quantizers)
-    candidate, report["candidateCompileMs"] = compile_decoder(core, short_path, device, SHORT_TRACE_FRAMES, quantizers, static=True)
     rng = np.random.default_rng(42)
     cases = [
         ("real-preset-voice", captured[0], 0),
         ("seeded-left-context", rng.integers(0, config.decoder_config.codebook_size, (1, 54, quantizers), dtype=np.int64), 25),
     ]
+    references = {}
     for label, codes, overlap in cases:
-        print(f"Comparing {label} with {codes.shape[1]} valid frames.", flush=True)
         full, baseline_first = measure(baseline, codes, TRACE_FRAMES)
-        short, candidate_first = measure(candidate, codes, SHORT_TRACE_FRAMES)
         start = overlap * config.decode_upsample_rate
         end = codes.shape[1] * config.decode_upsample_rate - TRIM_SAMPLES
-        assert 0 <= start < end <= len(short) < len(full), "The shorter export must emit fewer samples and cover the selected audio."
-        row = {"name": label, "validFrames": codes.shape[1], "leftContextFrames": overlap,
-               "baselineRawSamples": len(full), "prototypeRawSamples": len(short), "comparedSamples": end - start,
-               "baselineFirstMs": baseline_first, "candidateFirstMs": candidate_first}
-        row.update(waveform_difference(full[start:end], short[start:end]))
+        row = {"name": label, "validFrames": codes.shape[1], "leftContextFrames": overlap, "baselineRawSamples": len(full),
+               "comparedSamples": end - start, "baselineFirstMs": baseline_first,
+               "baselineWarmMs": [measure(baseline, codes, TRACE_FRAMES)[1] for _ in range(2)]}
         if overlap == 0:
             row["productionBaseline"] = waveform_difference(real_audio[0], full[:end])
-        row.update(baselineWarmMs=[], candidateWarmMs=[])
-        pairs = [("baselineWarmMs", baseline, TRACE_FRAMES), ("candidateWarmMs", candidate, SHORT_TRACE_FRAMES)]
-        for order in (pairs, reversed(pairs)):
-            for key, decoder, frames in order:
-                row[key].append(measure(decoder, codes, frames)[1])
-        row["medianSpeedup"] = median(row["baselineWarmMs"]) / median(row["candidateWarmMs"])
-        report["cases"].append(row)
-        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            soundfile.write(output.with_name("production-voice.wav"), real_audio[0], sample_rate, subtype="PCM_16")
+        references[label] = (row, full[start:end].copy(), slice(start, end))
+    del baseline
+    gc.collect()
+
+    for frames, path in export_paths.items():
+        candidate, compile_ms = compile_decoder(core, path, device, frames, quantizers, static=frames != TRACE_FRAMES)
+        for label, codes, overlap in cases:
+            print(f"Comparing {label} at {frames} traced frames.", flush=True)
+            baseline_metrics, reference, crop = references[label]
+            candidate_audio, candidate_first = measure(candidate, codes, frames)
+            assert crop.stop <= len(candidate_audio) <= baseline_metrics["baselineRawSamples"]
+            assert frames == TRACE_FRAMES or len(candidate_audio) < baseline_metrics["baselineRawSamples"]
+            row = {**baseline_metrics, "traceFrames": frames, "prototypeRawSamples": len(candidate_audio), "candidateFirstMs": candidate_first,
+                   "candidateCompileMs": compile_ms, "candidateWarmMs": [measure(candidate, codes, frames)[1] for _ in range(2)],
+                   **describe_audio_difference(reference, candidate_audio[crop], sample_rate)}
+            row["medianSpeedup"] = median(row["baselineWarmMs"]) / median(row["candidateWarmMs"])
+            if overlap == 0:
+                soundfile.write(output.with_name(f"traced-{frames}-voice.wav"), candidate_audio[crop], sample_rate, subtype="PCM_16")
+            report["cases"].append(row)
+            output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        del candidate
+        gc.collect()
 
 
 def main() -> None:
@@ -254,6 +284,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cpu-profile", action="store_true", help="Compare CPU thread counts and static graph compilation.")
     mode.add_argument("--retrace", action="store_true", help="Trace a shorter decoder from the pinned original tokenizer.")
+    mode.add_argument("--retrace-controls", action="store_true", help="Compare short and full-width traces from the same weights.")
     args = parser.parse_args()
     if args.cpu_profile and args.device != "CPU":
         parser.error("--cpu-profile requires the CPU device.")
@@ -266,9 +297,10 @@ def main() -> None:
             "runtime": ov.get_version(), "device": args.device, "modelRepo": spec["repo"], "modelRevision": spec["revision"],
             "baselineFrames": TRACE_FRAMES, "input": "deterministic valid codebook indices", "cases": [],
         }
-        if args.retrace:
+        if args.retrace or args.retrace_controls:
             report["input"] = "captured real preset voice and deterministic overlap fixture"
-            compare_retrace(directory, args.device, report, args.receipt)
+            widths = (SHORT_TRACE_FRAMES, 96, TRACE_FRAMES) if args.retrace_controls else (SHORT_TRACE_FRAMES,)
+            compare_retrace(directory, args.device, report, args.receipt, widths)
             return
         model, config = prepare_decoder(directory, spec)
         if args.cpu_profile:
