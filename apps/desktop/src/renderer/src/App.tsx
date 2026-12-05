@@ -434,7 +434,7 @@ export function App() {
   }, [failedLoadModelId, loadModelId, loadThreadId, openChatModelLoader, text.threads]);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
-  const openComputePreferences = (returnSection: "text" | "video" | "tts" = "text") => {
+  const openComputePreferences = (returnSection: "text" | "video" | "tts") => {
     setComputeReturnSection(returnSection);
     setComputeFocusRequest((value) => value + 1);
     openSettings("general");
@@ -1234,7 +1234,7 @@ export function App() {
                     onOpenDeveloper={openDeveloper}
                     onCreateImage={newThread}
                     onCreateSpeech={newAudioThread}
-                    onOpenCompute={openComputePreferences}
+                    onOpenCompute={() => openComputePreferences("text")}
                   />
                 </Suspense>
               </ErrorBoundary>
