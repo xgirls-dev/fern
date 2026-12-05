@@ -95,6 +95,8 @@ jobs:
         run: npm run test:electron --workspace @fern/desktop
       - name: Verify renderer workflows and layouts
         run: npm run test:ui
+        env:
+          FERN_UI_BUILT: "1"
       - run: npm run check
       - name: Install pinned Vulkan SDK for the LTX audio runtime
         shell: pwsh
