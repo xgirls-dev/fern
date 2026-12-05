@@ -32,6 +32,19 @@ let releasePoll;
 let holdNextPoll = false;
 let polls = 0;
 
+function recordTextAppends() {
+  window.receivedTextAppends = 0;
+  const NativeEventSource = window.EventSource;
+  window.EventSource = class extends NativeEventSource {
+    constructor(...args) {
+      super(...args);
+      this.addEventListener("message", (event) => {
+        if ("append" in JSON.parse(event.data)) window.receivedTextAppends++;
+      });
+    }
+  };
+}
+
 async function send(text) {
   await composer.fill(text);
   await button("Send message").click();
@@ -41,6 +54,7 @@ async function send(text) {
 try {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.clock.install();
+  await page.evaluate(recordTextAppends);
   await page.evaluate(() => {
     const fetch = window.fetch.bind(window);
     window.fetch = (input, options) => {
@@ -48,16 +62,6 @@ try {
       window.fetch = fetch;
       // The fixture releases this one poll after the fake-clock streaming assertions.
       return fetch(input, { ...options, signal: undefined });
-    };
-    window.receivedTextAppends = 0;
-    const NativeEventSource = window.EventSource;
-    window.EventSource = class extends NativeEventSource {
-      constructor(...args) {
-        super(...args);
-        this.addEventListener("message", (event) => {
-          if ("append" in JSON.parse(event.data)) window.receivedTextAppends++;
-        });
-      }
     };
   });
   await page.route("**/api/text/job", async (route) => {
@@ -221,6 +225,43 @@ try {
     await expect.poll(async () => (await savedTextWorkspace(page)).threads.find((thread) => thread.id === threadId)
       ?.messages.filter((message) => message.jobId === id).length).toBe(1);
     streamResponse.end();
+  }
+  await page.evaluate(recordTextAppends);
+  for (const stopViaEvent of [true, false]) {
+    const streamCount = streamRequests;
+    await send("Keep all visible text when I type a draft before this reply stops.");
+    await expect.poll(() => streamRequests).toBe(streamCount + 1);
+    const editingJob = state.textStatus.job;
+    const prefix = "The first sentence reached the transcript.";
+    const suffix = " These words also appeared before Stop.";
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
+    sendFrame({ job: { ...editingJob, phase: "Generating…", partialText: prefix } });
+    await expect(reply).toContainText(prefix);
+    const previousAppends = await page.evaluate(() => window.receivedTextAppends);
+    sendFrame({ append: { phase: "Generating…", text: suffix, reasoning: "" } });
+    await expect.poll(() => page.evaluate(() => window.receivedTextAppends)).toBe(previousAppends + 1);
+    await page.clock.runFor(32);
+    await expect(reply.locator(".text-message-content p")).toHaveText(prefix + suffix);
+    await composer.fill("My next draft.");
+    const stopped = { ...editingJob, status: "stopped", partialText: prefix, finishedAt: Date.now() / 1000 };
+    if (stopViaEvent) {
+      state.textStatus.job = stopped;
+      sendFrame({ job: stopped });
+    } else {
+      await page.route("**/api/text/stop", (route) => {
+        state.textStatus.job = stopped;
+        return route.fulfill({ json: { textJob: stopped } });
+      }, { times: 1 });
+      await button("Stop generation").press("Enter");
+    }
+    await expect(reply).toHaveCount(0);
+    const stoppedRow = conversation.locator(`[data-chat-message="response-${editingJob.id}"]`);
+    await expect(stoppedRow.locator(".text-message-content p")).toHaveText(prefix + suffix);
+    await expect(composer).toHaveValue("My next draft.");
+    await expect.poll(async () => (await savedTextWorkspace(page)).threads.find((thread) => thread.id === editingJob.threadId)
+      ?.messages.find((message) => message.jobId === editingJob.id)?.content).toBe(prefix + suffix);
+    streamResponse.end();
+    await page.clock.resume();
   }
   assert.deepEqual(errors, []);
   console.log("Chat batches text, resumes streaming, and recovers terminal replies through Stop, polling, and reload.");

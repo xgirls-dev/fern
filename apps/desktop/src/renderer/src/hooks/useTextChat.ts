@@ -329,6 +329,14 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     lastRunningJob: idleStatus.job,
     modelLoadAttempts: new Map<string, ModelLoadAttempt>(),
   }));
+  const liveJobRef = useRef(lastRunningJob);
+  const committedRunningJob = useRef(lastRunningJob);
+  // The stream can publish text between workspace renders. Only merge a new
+  // committed snapshot so a draft edit cannot restore an older live reply.
+  if (committedRunningJob.current !== lastRunningJob) {
+    committedRunningJob.current = lastRunningJob;
+    liveJobRef.current = reconcileRunningTextJob(liveJobRef.current, lastRunningJob);
+  }
   const setWorkspace = useCallback((update: SetStateAction<TextThreadWorkspace>) => {
     setChatState((current) => {
       const workspace = typeof update === "function" ? update(current.workspace) : update;
@@ -337,6 +345,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   }, []);
   const setStatus = useCallback((update: SetStateAction<TextRuntimeStatus>, checkMissingLoads = false) => {
     const observedAt = Date.now();
+    const live = liveJobRef.current;
     setChatState((current) => {
       const status = typeof update === "function" ? update(current.status) : update;
       if (status === current.status && !checkMissingLoads) return current;
@@ -345,8 +354,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       const loadSettled = attempt && !attempt.failure && isTerminalTextJob(job) && confirmsSubmission(job, attempt);
       // Commit the terminal status and transcript together so a completed reply
       // never renders once more as a pending response.
+      const lastRunning = (job.status === "stopped" || job.status === "failed") &&
+        live.status === "running" && live.id === job.id && live.threadId === job.threadId
+        ? reconcileRunningTextJob(current.lastRunningJob, live) : current.lastRunningJob;
       let settled = job === current.status.job ? current.workspace
-        : settleTextJob(current.workspace, job, current.lastRunningJob, status.models, observedAt);
+        : settleTextJob(current.workspace, job, lastRunning, status.models, observedAt);
       if (loadSettled && job.status === "complete") {
         settled = {
           ...settled,
@@ -395,8 +407,6 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   const scheduledWorkspace = useRef<TextThreadWorkspace>(workspace);
   const queuedNewChat = useRef(false);
   const resettingStorage = useRef(false);
-  const liveJobRef = useRef(lastRunningJob);
-  liveJobRef.current = lastRunningJob;
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [modelAction, setModelAction] = useState<string | null>(null);
   const [attachmentStates, setAttachmentStates] = useState(() => new Map<string, DraftAttachment>());
