@@ -181,10 +181,12 @@ class Qwen3TTSTokenizerV2CausalConvNet(nn.Module):
         self.padding = self.kernel_size - self.stride
 
     def _get_extra_padding_for_conv1d(self, hidden_state: torch.Tensor) -> int:
-        length = hidden_state.shape[-1]
-        n_frames = (length - self.kernel_size + self.padding) / self.stride + 1
-        ideal_length = (math.ceil(n_frames) - 1) * self.stride + (self.kernel_size - self.padding)
-        return ideal_length - length
+        # With the left padding already applied, only round the input length
+        # up to the next multiple of the stride. Integer shape arithmetic lets
+        # the exported decoder retain the actual length instead of the trace length.
+        if self.stride == 1:
+            return 0
+        return (-hidden_state.shape[-1]) % self.stride
 
     def forward(self, hidden_state):
         extra_padding = self._get_extra_padding_for_conv1d(hidden_state)

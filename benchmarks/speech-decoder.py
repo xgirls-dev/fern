@@ -179,7 +179,10 @@ def profile_cpu(model: Path, config: dict, report: dict, output: Path) -> None:
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-def compare_retrace(directory: Path, device: str, report: dict, output: Path, widths: tuple[int, ...]) -> None:
+def compare_retrace(
+    directory: Path, device: str, report: dict, output: Path, widths: tuple[int, ...],
+    *, shared_export: bool = False,
+) -> None:
     import soundfile
     import torch
     from huggingface_hub import snapshot_download
@@ -198,7 +201,7 @@ def compare_retrace(directory: Path, device: str, report: dict, output: Path, wi
     config = tokenizer.config
     quantizers = config.decoder_config.num_quantizers
     export_paths = {}
-    for frames in widths:
+    for frames in ((TRACE_FRAMES,) if shared_export else widths):
         model_path = directory / f"speech-decoder-{frames}.xml"
         started = time.perf_counter()
         # The full-width control uses the same reported dynamic input shape as the shipped graph.
@@ -257,15 +260,26 @@ def compare_retrace(directory: Path, device: str, report: dict, output: Path, wi
     del baseline
     gc.collect()
 
-    for frames, path in export_paths.items():
-        candidate, compile_ms = compile_decoder(core, path, device, frames, quantizers, static=frames != TRACE_FRAMES)
+    shared_decoder = None
+    if shared_export and device == "CPU":
+        shared_decoder = compile_decoder(core, export_paths[TRACE_FRAMES], device, TRACE_FRAMES, quantizers)
+    for frames in widths:
+        path = export_paths[TRACE_FRAMES if shared_export else frames]
+        candidate, compile_ms = shared_decoder or compile_decoder(
+            core, path, device, frames, quantizers, static=not shared_export and frames != TRACE_FRAMES,
+        )
         for label, codes, overlap in cases:
             print(f"Comparing {label} at {frames} traced frames.", flush=True)
             baseline_metrics, reference, crop = references[label]
             candidate_audio, candidate_first = measure(candidate, codes, frames)
-            assert crop.stop <= len(candidate_audio) <= baseline_metrics["baselineRawSamples"]
-            assert frames == TRACE_FRAMES or len(candidate_audio) < baseline_metrics["baselineRawSamples"]
-            row = {**baseline_metrics, "traceFrames": frames, "prototypeRawSamples": len(candidate_audio), "candidateFirstMs": candidate_first,
+            assert crop.stop <= len(candidate_audio) <= baseline_metrics["baselineRawSamples"], (
+                frames, len(candidate_audio), crop.stop, baseline_metrics["baselineRawSamples"],
+            )
+            assert frames == TRACE_FRAMES or len(candidate_audio) < baseline_metrics["baselineRawSamples"], (
+                f"{frames} input frames still produced the full {len(candidate_audio)}-sample output."
+            )
+            row = {**baseline_metrics, "traceFrames": TRACE_FRAMES if shared_export else frames, "inputFrames": frames,
+                   "prototypeRawSamples": len(candidate_audio), "candidateFirstMs": candidate_first,
                    "candidateCompileMs": compile_ms, "candidateWarmMs": [measure(candidate, codes, frames)[1] for _ in range(2)],
                    **describe_audio_difference(reference, candidate_audio[crop], sample_rate)}
             row["medianSpeedup"] = median(row["baselineWarmMs"]) / median(row["candidateWarmMs"])
@@ -285,6 +299,7 @@ def main() -> None:
     mode.add_argument("--cpu-profile", action="store_true", help="Compare CPU thread counts and static graph compilation.")
     mode.add_argument("--retrace", action="store_true", help="Trace a shorter decoder from the pinned original tokenizer.")
     mode.add_argument("--retrace-controls", action="store_true", help="Compare short and full-width traces from the same weights.")
+    mode.add_argument("--dynamic-retrace", action="store_true", help="Verify variable output lengths with one decoder export.")
     args = parser.parse_args()
     if args.cpu_profile and args.device != "CPU":
         parser.error("--cpu-profile requires the CPU device.")
@@ -297,10 +312,10 @@ def main() -> None:
             "runtime": ov.get_version(), "device": args.device, "modelRepo": spec["repo"], "modelRevision": spec["revision"],
             "baselineFrames": TRACE_FRAMES, "input": "deterministic valid codebook indices", "cases": [],
         }
-        if args.retrace or args.retrace_controls:
+        if args.retrace or args.retrace_controls or args.dynamic_retrace:
             report["input"] = "captured real preset voice and deterministic overlap fixture"
-            widths = (SHORT_TRACE_FRAMES, 96, TRACE_FRAMES) if args.retrace_controls else (SHORT_TRACE_FRAMES,)
-            compare_retrace(directory, args.device, report, args.receipt, widths)
+            widths = (SHORT_TRACE_FRAMES, 96, TRACE_FRAMES) if (args.retrace_controls or args.dynamic_retrace) else (SHORT_TRACE_FRAMES,)
+            compare_retrace(directory, args.device, report, args.receipt, widths, shared_export=args.dynamic_retrace)
             return
         model, config = prepare_decoder(directory, spec)
         if args.cpu_profile:
