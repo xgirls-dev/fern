@@ -4313,11 +4313,15 @@ class Handler(BaseHTTPRequestHandler):
                 INTEL_MEDIA.close()
                 stt_runtime.unload_stt_model()
                 flux2.release_pipeline()
-                cache_result = storage_manager.cleanup_cache(ROOT, CACHE_DIR, force=True)
-                VIDEO_JOBS.clear()
-                output_files, output_bytes = storage_manager.clear_directory(OUTPUTS)
-                CHAT_ATTACHMENT_STORAGE_REVISION += 1
-                metadata_files, metadata_bytes = storage_manager.clear_directory(DATA_DIR)
+                try:
+                    with VIDEO_JOBS.reset():
+                        cache_result = storage_manager.cleanup_cache(ROOT, CACHE_DIR, force=True)
+                        output_files, output_bytes = storage_manager.clear_directory(OUTPUTS)
+                        CHAT_ATTACHMENT_STORAGE_REVISION += 1
+                        metadata_files, metadata_bytes = storage_manager.clear_directory(DATA_DIR)
+                except ValueError as error:
+                    self.send_json(409, {"error": str(error)})
+                    return
                 mark_flux_job(
                     id=None,
                     status="idle",

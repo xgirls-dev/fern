@@ -1,11 +1,13 @@
 """Track local video jobs and publish clips only after a successful render."""
 
+import errno
 import json
 import re
 import shutil
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from model_catalog import INTEL_MEDIA_CATALOG
@@ -16,6 +18,9 @@ VIDEO_THREAD_ID = re.compile(r"video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-
 MAX_ACTIVITY_LINES = 120
 MAX_RUNTIME_LOG_BYTES = 128 * 1024
 MISSING_VIDEO = "The saved video file is unavailable."
+READY_CLIP = re.compile(r"ready-([0-9]+)\.(mp4|webm)")
+VIDEO_SAVE_PENDING = "The video finished rendering and is waiting to be saved. Check local storage and Fern will retry."
+VIDEO_SAVE_DISK_FULL = "The video finished rendering. Free disk space and Fern will finish saving it."
 
 
 def align_video_dimension(value, step):
@@ -26,6 +31,7 @@ class VideoJobs:
     def __init__(self, runtime, cache: Path, data: Path, outputs: Path):
         self.runtime = runtime
         self.cache = cache
+        self.staging = data / "video-staging"
         self.metadata = data / "videos"
         self.posters = data / "references"
         self.diagnostics = data / "video-diagnostics" / "last-failure.log"
@@ -34,7 +40,7 @@ class VideoJobs:
         self.job = {"id": None, "threadId": None, "startedAt": None, "status": "idle", "phase": None, "logs": [], "output": None, "error": None}
         self.cancel = None
         self.worker = None
-        self._recover_publications()
+        self._recover_publications(discard_incomplete=True)
 
     def snapshot(self):
         with self.lock:
@@ -43,8 +49,12 @@ class VideoJobs:
     def running(self):
         return self.snapshot()["status"] in ("running", "stopping")
 
-    def clear(self):
+    @contextmanager
+    def reset(self):
         with self.lock:
+            if self.job["status"] in ("running", "stopping"):
+                raise ValueError("Finish or stop the current video generation first.")
+            yield
             self.job.update(id=None, threadId=None, startedAt=None, status="idle", phase=None, logs=[], output=None, error=None)
 
     def _record_activity(self, message):
@@ -102,7 +112,9 @@ class VideoJobs:
                 "startedAt": None, "phase": None, "logs": [], "output": record if exists else None,
                 "error": None if exists else MISSING_VIDEO,
             }
-        if (self.metadata / f"{identifier}.json").exists() or (self.cache / f"video-{identifier}").exists():
+        if (self.metadata / f"{identifier}.json").exists() or any(
+            (root / f"video-{identifier}").exists() for root in (self.cache, self.staging)
+        ):
             raise ValueError("This video request was already used. Check Video history before trying again.")
         return None
 
@@ -189,11 +201,10 @@ class VideoJobs:
         with self.lock:
             if self.job["id"] == identifier and self.job["status"] in ("running", "stopping"):
                 raise ValueError("Stop this video generation before deleting it.")
-            stage = self.cache / f"video-{identifier}"
-            pending = stage / "publish.json"
-            if not stage.is_symlink() and pending.is_file():
-                pending.unlink(missing_ok=True)
-                shutil.rmtree(stage, ignore_errors=True)
+            for root in (self.cache, self.staging):
+                stage = root / f"video-{identifier}"
+                if not stage.is_symlink() and stage.is_dir() and (root == self.staging or (stage / "publish.json").is_file()):
+                    shutil.rmtree(stage)
             (self.outputs / f"wan-{identifier}.mp4").unlink(missing_ok=True)
             (self.outputs / f"wan-{identifier}.webm").unlink(missing_ok=True)
             (self.metadata / f"{identifier}.json").unlink(missing_ok=True)
@@ -228,16 +239,50 @@ class VideoJobs:
         except OSError:
             pass
 
-    def _recover_publications(self):
-        for stage in self.cache.glob("video-*"):
+    def recover_completed(self):
+        with self.lock:
+            if self.job["status"] not in ("running", "stopping"):
+                self._recover_publications()
+
+    def _recover_publications(self, *, discard_incomplete=False):
+        stages = (*self.cache.glob("video-*"), *self.staging.glob("video-*"))
+        for stage in sorted(stages, key=lambda path: path.name, reverse=True):
             identifier = stage.name.removeprefix("video-")
             if not VIDEO_JOB_ID.fullmatch(identifier) or stage.is_symlink():
                 continue
             pending = stage / "publish.json"
-            if pending.is_symlink() or not pending.is_file():
+            if pending.is_symlink():
                 continue
+            durable = stage.parent == self.staging
+            ready = None
+            if durable:
+                encoded = [
+                    file for file in stage.glob("ready-*")
+                    if READY_CLIP.fullmatch(file.name) and file.is_file() and not file.is_symlink()
+                ]
+                if len(encoded) > 1:
+                    continue
+                if encoded:
+                    ready = encoded[0]
+            if not pending.is_file() and ready is None:
+                if durable and discard_incomplete:
+                    if self._read_record(identifier):
+                        shutil.rmtree(stage, ignore_errors=True)
+                        continue
+                    # After a crash only the receipt is needed to reject an old request.
+                    shutil.rmtree(stage / "render", ignore_errors=True)
+                    try:
+                        (stage / "poster.jpg").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                continue
+            record = None
             try:
-                record = json.loads(pending.read_text(encoding="utf-8"))
+                if ready is not None and not pending.exists():
+                    record = self._publication_record(stage, ready)
+                    self._write_publication(stage, record)
+                else:
+                    record = json.loads(pending.read_text(encoding="utf-8"))
                 if not isinstance(record, dict):
                     continue
                 name = record.get("name")
@@ -249,29 +294,59 @@ class VideoJobs:
                     f"/references/wan-{identifier}.jpg",
                 ):
                     continue
-                self._publish(stage, identifier, ext)
-            except (OSError, ValueError):
-                # Preserve anything already rendered so a later restart can retry.
+                if ready is not None and ready.suffix != ext:
+                    continue
+                self._publish(stage, identifier, ext, ready if durable else stage / f"video{ext}")
+            except (OSError, ValueError) as error:
+                if isinstance(record, dict) and record.get("id") == identifier and self.job["id"] in (None, identifier):
+                    self.job.update(id=identifier, threadId=record.get("threadId"), status="failed",
+                                    output=None, error=self._save_error(error))
                 continue
             shutil.rmtree(stage, ignore_errors=True)
+            if self.job["id"] == identifier:
+                self.job.update(status="complete", phase=None, error=None, output=record)
+                self._record_activity("Video saved.")
 
-    def _publish(self, stage, identifier, ext=".webm"):
+    @staticmethod
+    def _save_error(error):
+        return VIDEO_SAVE_DISK_FULL if isinstance(error, OSError) and error.errno == errno.ENOSPC else VIDEO_SAVE_PENDING
+
+    @staticmethod
+    def _publication_record(stage, ready):
+        receipt = stage / "request.json"
+        if receipt.is_symlink():
+            raise ValueError("Invalid staged video request.")
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("id") != stage.name.removeprefix("video-"):
+            raise ValueError("Invalid staged video request.")
+        elapsed, format_name = READY_CLIP.fullmatch(ready.name).groups()
+        name = f"wan-{record['id']}.{format_name}"
+        return {**record, "name": name, "url": f"/outputs/{name}", "format": format_name,
+                "generationTime": int(elapsed) / 100, "createdAt": ready.stat().st_mtime}
+
+    @staticmethod
+    def _write_publication(stage, record):
+        draft = stage / "video.json"
+        draft.write_text(json.dumps(record), encoding="utf-8")
+        draft.replace(stage / "publish.json")
+
+    def _publish(self, stage, identifier, ext, clip):
         for source, destination in (
-            (stage / f"video{ext}", self.outputs / f"wan-{identifier}{ext}"),
+            (clip, self.outputs / f"wan-{identifier}{ext}"),
             (stage / "poster.jpg", self.posters / f"wan-{identifier}.jpg"),
         ):
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_file() and not source.is_symlink():
+            if source is not None and source.is_file() and not source.is_symlink():
                 source.replace(destination)
             elif not destination.is_file() or destination.is_symlink():
-                raise FileNotFoundError(f"Missing staged video file: {source.name}")
+                raise FileNotFoundError(f"Missing staged video file: {destination.name}")
         self.metadata.mkdir(parents=True, exist_ok=True)
         (stage / "publish.json").replace(self.metadata / f"{identifier}.json")
 
     def run(self, identifier, request, event, release_models):
         from intel_media import VIDEO_ID, check_cancel
 
-        stage = self.cache / f"video-{identifier}"
+        stage = self.staging / f"video-{identifier}"
         poster_name = f"wan-{identifier}.jpg"
         made_stage = False
         publishing = False
@@ -287,26 +362,20 @@ class VideoJobs:
             check_cancel(event)
             stage.mkdir(parents=True, exist_ok=False)
             made_stage = True
-            source, elapsed = self.runtime.generate_video(request, stage, event, log)
-            ext = source.suffix.lower() if source.suffix.lower() in (".mp4", ".webm") else ".webm"
-            filename = f"wan-{identifier}{ext}"
             model_id = request.get("model") or VIDEO_ID
             spec = INTEL_MEDIA_CATALOG[model_id]
             record = {
-                "id": identifier, "name": filename, "url": "/outputs/" + filename,
+                "id": identifier,
                 "posterUrl": "/references/" + poster_name,
                 "prompt": request["prompt"], "seed": request["seed"],
                 "threadId": request.get("threadId"),
                 "width": request["width"], "height": request["height"],
                 "fps": spec["fps"], "frames": request["frames"], "duration": request["frames"] / spec["fps"],
                 "steps": request["steps"], "enableAudio": bool(request.get("enableAudio", False)),
-                "format": ext.lstrip("."),
                 "model": model_id, "modelLabel": spec["label"], "modelRevision": spec["revision"],
-                "device": "INTEL_GPU", "generationTime": round(elapsed, 2), "createdAt": time.time(),
+                "device": "INTEL_GPU",
             }
-            staged_clip = stage / f"video{ext}"
-            if source != staged_clip:
-                source.replace(staged_clip)
+            (stage / "request.json").write_text(json.dumps(record), encoding="utf-8")
             if request.get("reference") is not None:
                 request["reference"].save(stage / "poster.jpg", format="JPEG", quality=85)
             else:
@@ -314,13 +383,21 @@ class VideoJobs:
                 Image.new("RGB", (max(64, request["width"] // 2), max(64, request["height"] // 2)), (18, 18, 20)).save(
                     stage / "poster.jpg", format="JPEG", quality=80
                 )
-            (stage / "video.json").write_text(json.dumps(record), encoding="utf-8")
+            work = stage / "render"
+            work.mkdir()
+            check_cancel(event)
+            source, elapsed = self.runtime.generate_video(request, work, event, log)
+            ext = source.suffix.lower() if source.suffix.lower() in (".mp4", ".webm") else ".webm"
+            # Keep the measured centiseconds with the encoded file even if the manifest write fails.
+            ready = stage / f"ready-{round(elapsed * 100)}{ext}"
             with self.lock:
                 check_cancel(event)
-                # Commit intent only after the job can no longer be cancelled.
-                (stage / "video.json").replace(stage / "publish.json")
+                # Only a successful return from the encoder can seal a clip for recovery.
+                source.replace(ready)
                 publishing = True
-                self._publish(stage, identifier, ext)
+                record = self._publication_record(stage, ready)
+                self._write_publication(stage, record)
+                self._publish(stage, identifier, ext, ready)
                 publishing = False
                 audio_tag = " · Audio" if record["enableAudio"] else ""
                 self._record_activity(
@@ -334,12 +411,15 @@ class VideoJobs:
         except Exception as error:
             cancelled = event.is_set() and not publishing
             if made_stage:
-                self._save_diagnostics(stage, request, error, cancelled=cancelled)
+                self._save_diagnostics(stage / "render", request, error, cancelled=cancelled)
+            message = self._save_error(error) if publishing else (
+                "Free disk space and try generating the video again." if isinstance(error, OSError) and error.errno == errno.ENOSPC else str(error)
+            )
             with self.lock:
                 self._record_activity("Generation stopped." if cancelled else "Video generation failed.")
                 self.job.update(
                     status="cancelled" if cancelled else "failed", phase=None, output=None,
-                    error=None if cancelled else str(error),
+                    error=None if cancelled else message,
                 )
         finally:
             if made_stage and not publishing:

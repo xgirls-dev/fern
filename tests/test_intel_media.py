@@ -1,4 +1,5 @@
 import base64
+import errno
 from io import BytesIO
 import json
 import os
@@ -564,6 +565,96 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertFalse((root / "cache" / f"video-{job['id']}").exists())
                 self.assertEqual(VideoJobs(runtime, *paths).history(), [record])
 
+    def test_video_prepares_the_poster_and_request_before_using_the_encoder(self):
+        paths = ("poster.jpg", "request.json")
+        for blocked_file in paths:
+            with self.subTest(blocked_file=blocked_file), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                runtime = Mock()
+                jobs = VideoJobs(runtime, root / "cache", root / "data", root / "outputs")
+                request = {"prompt": "A fox turns.", "seed": 42, "reference": Image.new("RGB", (8, 8))}
+                save = Image.Image.save
+                write = Path.write_text
+
+                def save_poster(image, destination, *args, **kwargs):
+                    if Path(destination).name == blocked_file:
+                        raise OSError(errno.ENOSPC, "Disk full")
+                    return save(image, destination, *args, **kwargs)
+
+                def write_record(path, *args, **kwargs):
+                    if path.name == blocked_file:
+                        raise OSError(errno.ENOSPC, "Disk full")
+                    return write(path, *args, **kwargs)
+
+                with patch.object(Image.Image, "save", save_poster), patch.object(Path, "write_text", write_record):
+                    jobs.start(request, lambda: None)
+                    with jobs.lock:
+                        worker = jobs.worker
+                    if worker:
+                        worker.join(timeout=5)
+                self.assertEqual(jobs.snapshot()["status"], "failed")
+                self.assertIn("Free disk space", jobs.snapshot()["error"])
+                runtime.generate_video.assert_not_called()
+                self.assertEqual(jobs.history(), [])
+                self.assertFalse(list(jobs.staging.glob("video-*")))
+
+    def test_video_retries_a_completed_clip_after_a_full_disk_and_cache_cleanup(self):
+        for format_name in ("webm", "mp4"):
+            with self.subTest(format_name=format_name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                runtime = Mock()
+                paths = (root / "cache", root / "data", root / "outputs")
+                jobs = VideoJobs(runtime, *paths)
+                request = {"prompt": "A fox turns.", "seed": 42, "frames": 65, "reference": Image.new("RGB", (8, 8)),
+                           "threadId": "video-12345678-1234-1234-1234-123456789abc"}
+                content = b"complete video data"
+                write = Path.write_text
+
+                def render(request, stage, event, progress):
+                    source = stage / f"video.{format_name}"
+                    source.write_bytes(content)
+                    return source, 25.41
+
+                def disk_full(path, *args, **kwargs):
+                    if path.name == "video.json":
+                        raise OSError(errno.ENOSPC, "Disk full")
+                    return write(path, *args, **kwargs)
+
+                runtime.generate_video.side_effect = render
+                with patch.object(Path, "write_text", disk_full):
+                    job = jobs.start(request, lambda: None)
+                    with jobs.lock:
+                        worker = jobs.worker
+                    if worker:
+                        worker.join(timeout=5)
+                    failed = jobs.snapshot()
+                    self.assertEqual(failed["status"], "failed")
+                    self.assertIn("finished rendering", failed["error"])
+                    self.assertEqual(jobs.history(), [])
+                    storage_manager.cleanup_cache(root, paths[0], force=True)
+                    retained = jobs.staging / f"video-{job['id']}" / f"ready-2541.{format_name}"
+                    self.assertEqual(retained.read_bytes(), content)
+                    restarted = VideoJobs(runtime, *paths)
+                    self.assertEqual(restarted.snapshot()["id"], job["id"])
+                    self.assertIn("Free disk space", restarted.snapshot()["error"])
+                    self.assertEqual(restarted.history(), [])
+
+                # A full status refresh can finish saving without another service restart.
+                restarted.recover_completed()
+                record, = restarted.history()
+                self.assertEqual(record["id"], job["id"])
+                self.assertEqual(record["threadId"], request["threadId"])
+                self.assertEqual(record["prompt"], request["prompt"])
+                self.assertEqual(record["format"], format_name)
+                self.assertEqual(record["generationTime"], 25.41)
+                self.assertEqual((paths[2] / record["name"]).read_bytes(), content)
+                with Image.open(paths[1] / record["posterUrl"].lstrip("/")) as poster:
+                    self.assertEqual(poster.size, (8, 8))
+                self.assertEqual(restarted.snapshot()["status"], "complete")
+                self.assertEqual(restarted.replay(job["id"], request["threadId"])["output"], record)
+                runtime.generate_video.assert_called_once()
+                self.assertEqual(VideoJobs(runtime, *paths).history(), [record])
+
     def test_video_cancellation_does_not_publish_staging_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -876,6 +967,34 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(jobs.history(), [])
             self.assertEqual(len(list(cache.glob("video-*/video.webm"))), 2)
             self.assertFalse((root / "outputs").exists())
+
+    def test_video_recovery_preserves_legacy_publications_and_discards_unsealed_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy_id = "1234567890123-abcdef01"
+            legacy = root / "cache" / f"video-{legacy_id}"
+            legacy.mkdir(parents=True)
+            (legacy / "video.webm").write_bytes(b"legacy clip")
+            Image.new("RGB", (8, 8)).save(legacy / "poster.jpg")
+            record = {
+                "id": legacy_id, "name": f"wan-{legacy_id}.webm", "url": f"/outputs/wan-{legacy_id}.webm",
+                "posterUrl": f"/references/wan-{legacy_id}.jpg",
+            }
+            (legacy / "publish.json").write_text(json.dumps(record), encoding="utf-8")
+            incomplete_id = "1234567890124-abcdef02"
+            incomplete = root / "data" / "video-staging" / f"video-{incomplete_id}"
+            work = incomplete / "render"
+            work.mkdir(parents=True)
+            (work / "video.webm").write_bytes(b"incomplete encode")
+            (incomplete / "request.json").write_text(json.dumps({"id": incomplete_id}), encoding="utf-8")
+            Image.new("RGB", (8, 8)).save(incomplete / "poster.jpg")
+
+            jobs = VideoJobs(Mock(), root / "cache", root / "data", root / "outputs")
+            self.assertEqual(jobs.history(), [record])
+            self.assertEqual((root / "outputs" / record["name"]).read_bytes(), b"legacy clip")
+            self.assertEqual(list(incomplete.iterdir()), [incomplete / "request.json"])
+            with self.assertRaisesRegex(ValueError, "already used"):
+                jobs.replay(incomplete_id, None)
 
     def test_flux3_klein_vulkan_catalog_arguments_and_reference_images(self):
         spec = INTEL_MEDIA_CATALOG["flux3-klein"]

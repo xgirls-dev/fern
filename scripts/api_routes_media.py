@@ -35,6 +35,9 @@ def handle_media_get(
 
     if path == "/api/video/status":
         from intel_media import VIDEO_IDS
+        include_history = "job=1" not in parsed.query.split("&")
+        if include_history:
+            video_jobs.recover_completed()
         models = []
         for model_id in VIDEO_IDS:
             status = intel_media.status(model_id, "AUTO")
@@ -45,7 +48,7 @@ def handle_media_get(
             "job": video_jobs.snapshot(),
             "model": primary,
             "models": models,
-            "clips": video_jobs.history() if "job=1" not in parsed.query.split("&") else None,
+            "clips": video_jobs.history() if include_history else None,
         })
         return True
 
