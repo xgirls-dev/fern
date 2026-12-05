@@ -144,7 +144,7 @@ def _finish_image_publication(bundle: Path, destination: Path, metadata: dict[st
         raise ValueError("Missing staged image.")
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(f"Could not publish {destination.name} because that name is already in use.")
-    _save_image_metadata_unlocked(destination.name, metadata)
+    _save_image_metadata_unlocked(destination.name, {**metadata, "savedMtime": staged.stat().st_mtime})
     staged.replace(destination)
 
 
@@ -159,7 +159,7 @@ def publish_image(source: Path, stage: Path, outputs: Path, metadata: dict[str, 
         pending.mkdir(parents=True, exist_ok=True)
         bundle = Path(tempfile.mkdtemp(prefix="image-", dir=pending))
         destination = outputs / source.name
-        if destination.exists() or destination.is_symlink():
+        if destination.exists() or destination.is_symlink() or destination.name in _read_unlocked()["images"]:
             destination = outputs / f"{source.stem}-{bundle.name}{source.suffix}"
         try:
             manifest = {"name": destination.name, "metadata": metadata}
@@ -276,6 +276,59 @@ def enrich_image_record(record: dict[str, Any], metadata: dict[str, Any] | None 
 def metadata_snapshot() -> dict[str, Any]:
     with GALLERY_LOCK:
         return _read_unlocked().get("images", {})
+
+
+def gallery_snapshot(outputs: Path, present: dict[str, float]) -> tuple[dict[str, Any], set[str]]:
+    with GALLERY_LOCK:
+        data = _read_unlocked()
+        images = data["images"]
+        changed = False
+        for name, mtime in present.items():
+            meta = images.get(name)
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("hiddenWhileMissing") and not (outputs / name).is_file():
+                continue
+            was_hidden = meta.pop("hiddenWhileMissing", False)
+            if "savedMtime" not in meta or was_hidden:
+                meta["savedMtime"] = mtime
+                changed = True
+        if changed:
+            try:
+                _write_unlocked(data)
+            except OSError:
+                logger.warning("Could not update image availability history.", exc_info=True)
+
+        missing = {
+            name for name, meta in images.items()
+            if name not in present and IMAGE_FILENAME.fullmatch(name) and isinstance(meta, dict)
+            and type(meta.get("savedMtime")) in (int, float) and not meta.get("hiddenWhileMissing")
+        }
+        if missing:
+            for bundle in _publication_root().glob("image-*"):
+                if bundle.is_symlink() or not (bundle / "image.png").is_file():
+                    continue
+                try:
+                    name, _ = _read_publication(bundle)
+                    missing.discard(name)
+                except (OSError, ValueError):
+                    continue
+        return images, missing
+
+
+def dismiss_image_record(name: str, record_only: bool) -> None:
+    with GALLERY_LOCK:
+        data = _read_unlocked()
+        entry = data["images"].get(name)
+        if not isinstance(entry, dict):
+            return
+        if record_only:
+            data["images"].pop(name)
+        elif not entry.get("hiddenWhileMissing"):
+            entry["hiddenWhileMissing"] = True
+        else:
+            return
+        _write_unlocked(data)
 
 
 def remove_image_metadata(names) -> None:

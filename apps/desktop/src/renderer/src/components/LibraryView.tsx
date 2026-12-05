@@ -46,9 +46,10 @@ interface LibraryViewProps {
   onOpenVideoClip: (threadId: string, clipId: string) => void;
   onOpenAudioTake: (threadId: string, name: string) => void;
   onRecheckAudio: () => Promise<boolean>;
+  onRecheckImages: () => Promise<boolean | undefined>;
   onRemixImage: (image: ImageRecord) => void;
   onRemixImageInNewThread: (image: ImageRecord) => void;
-  onDeleteImage: (image: ImageRecord) => Promise<void>;
+  onDeleteImage: (image: ImageRecord, recordOnly?: boolean) => Promise<void>;
   onDeleteVideo: (id: string) => Promise<void>;
   onDeleteAudio: (threadId: string, name: string, recordOnly?: boolean) => Promise<void>;
   onCreateImage: () => void;
@@ -80,6 +81,7 @@ function LibraryImageTile({
   onToggleSelect,
   onOpen,
   onOpenThread,
+  onRecheck,
 }: {
   image: ImageRecord;
   ordinal: number;
@@ -88,11 +90,13 @@ function LibraryImageTile({
   onToggleSelect: () => void;
   onOpen: () => void;
   onOpenThread?: () => void;
+  onRecheck: () => Promise<boolean | undefined>;
 }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const [failedThumbnail, setFailedThumbnail] = useState<string>();
   const [retry, setRetry] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const thumbnail = image.thumbnailUrl !== failedThumbnail ? image.thumbnailUrl : undefined;
   const original = resolveAssetUrl(image.url, `${image.mtime}-${retry}`);
   const source = thumbnail ? resolveAssetUrl(thumbnail) : original;
@@ -107,8 +111,13 @@ function LibraryImageTile({
       <button
         type="button"
         className="library-card-media thumb"
-        onClick={selecting ? onToggleSelect : onOpen}
-        aria-label={`${selecting ? "Select" : "Review"} image ${ordinal}: ${label}`}
+        onClick={selecting ? onToggleSelect : image.unavailable ? () => {
+          if (rechecking) return;
+          setRechecking(true);
+          void onRecheck().finally(() => setRechecking(false));
+        } : onOpen}
+        aria-label={!selecting && image.unavailable ? `Check again for ${label}` : `${selecting ? "Select" : "Review"} image ${ordinal}: ${label}`}
+        aria-busy={rechecking || undefined}
         aria-pressed={selecting ? selected : undefined}
       >
         {selecting ? (
@@ -116,7 +125,12 @@ function LibraryImageTile({
             {selected ? <Check size={14} /> : null}
           </span>
         ) : null}
-        {failed ? (
+        {image.unavailable ? (
+          <span className="library-card-fallback library-card-fallback--image">
+            <span>PNG file unavailable</span>
+            {!selecting && <span>{rechecking ? "Checking…" : "Check again"}</span>}
+          </span>
+        ) : failed ? (
           <span className="library-card-fallback">Image unavailable</span>
         ) : (
           <img
@@ -171,7 +185,7 @@ function LibraryImageTile({
           {!selecting ? <GalleryImageActionTrigger image={image} /> : null}
         </div>
       </div>
-      {failed ? (
+      {failed && !image.unavailable ? (
         <Button
           variant="secondary"
           className="ui-button--sm"
@@ -527,6 +541,7 @@ export function LibraryView({
   onOpenVideoClip,
   onOpenAudioTake,
   onRecheckAudio,
+  onRecheckImages,
   onRemixImage,
   onRemixImageInNewThread,
   onDeleteImage,
@@ -541,7 +556,7 @@ export function LibraryView({
   const [limit, setLimit] = useState(48);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [recordOnlyAudio, setRecordOnlyAudio] = useState<Set<string> | null>(null);
+  const [recordOnlyItems, setRecordOnlyItems] = useState<Set<string> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [playingAudioKey, setPlayingAudioKey] = useState<string | null>(null);
@@ -741,8 +756,9 @@ export function LibraryView({
                   disabled={!selected.size || deleting}
                   onClick={() => {
                     setDeleteError("");
-                    setRecordOnlyAudio(new Set(allItems.flatMap((item) => (
-                      item.kind === "audio" && item.take.unavailable && selected.has(item.key) ? [item.key] : []
+                    setRecordOnlyItems(new Set(allItems.flatMap((item) => (
+                      selected.has(item.key) && (item.kind === "image" && item.image.unavailable ||
+                        item.kind === "audio" && item.take.unavailable) ? [item.key] : []
                     ))));
                   }}
                 >
@@ -844,6 +860,7 @@ export function LibraryView({
                         selected={selected.has(item.key)}
                         onToggleSelect={() => toggleSelection(item.key)}
                         onOpen={() => onOpenImage(item.image, visibleImages)}
+                        onRecheck={onRecheckImages}
                         onOpenThread={item.image.threadId && imageThreadIds.has(item.image.threadId)
                           ? () => onOpenImageThread(item.image) : undefined}
                       />
@@ -894,24 +911,24 @@ export function LibraryView({
         </div>
       </section>
 
-      {recordOnlyAudio ? (
+      {recordOnlyItems ? (
         <Dialog
           alert
           initialFocus={cancelDelete}
           finalFocus={() => (completedBulkDelete.current ? false : deleteTrigger.current)}
-          onClose={() => { if (!deleting) setRecordOnlyAudio(null); }}
+          onClose={() => { if (!deleting) setRecordOnlyItems(null); }}
         >
           <DialogTitle>
             Delete {selected.size} {selected.size === 1 ? "item" : "items"}?
           </DialogTitle>
           <DialogDescription>
-            {recordOnlyAudio.size
-              ? `Missing audio selections remove their take records. Selected image files and other audio files move to ${trashName}.`
+            {recordOnlyItems.size
+              ? `Missing selections remove their saved entries. Other selected images and audio move to ${trashName}.`
               : `Selected files will be removed from Library and their threads. Images and audio move to ${trashName}.`}
           </DialogDescription>
           {deleteError ? <p role="alert">{deleteError}</p> : null}
           <div className="ui-dialog-actions">
-            <Button ref={cancelDelete} disabled={deleting} onClick={() => setRecordOnlyAudio(null)}>
+            <Button ref={cancelDelete} disabled={deleting} onClick={() => setRecordOnlyItems(null)}>
               Cancel
             </Button>
             <Button
@@ -926,9 +943,9 @@ export function LibraryView({
                     const targets = allItems.filter((item) => selected.has(item.key));
                     if (!targets.length) throw new Error("The selected items are no longer in the library.");
                     for (const target of targets) {
-                      if (target.kind === "image") await onDeleteImage(target.image);
+                      if (target.kind === "image") await onDeleteImage(target.image, recordOnlyItems.has(target.key) || target.image.unavailable);
                       else if (target.kind === "video") await onDeleteVideo(target.clip.id);
-                      else await onDeleteAudio(target.take.threadId, target.take.name, recordOnlyAudio.has(target.key) || target.take.unavailable);
+                      else await onDeleteAudio(target.take.threadId, target.take.name, recordOnlyItems.has(target.key) || target.take.unavailable);
                       deletedCount += 1;
                       setSelected((previous) => {
                         const next = new Set(previous);
@@ -937,7 +954,7 @@ export function LibraryView({
                       });
                     }
                     completedBulkDelete.current = true;
-                    setRecordOnlyAudio(null);
+                    setRecordOnlyItems(null);
                     setSelecting(false);
                     notify(`Removed ${deletedCount} ${deletedCount === 1 ? "item" : "items"}.`);
                   } catch (error) {

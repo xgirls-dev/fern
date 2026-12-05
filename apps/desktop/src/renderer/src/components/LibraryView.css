@@ -174,7 +174,17 @@
   padding: 12px;
   color: var(--muted);
   font-size: var(--text-xs);
+  line-height: 1.4;
   text-align: center;
+}
+
+.library-card-fallback--image {
+  align-content: center;
+  gap: 6px;
+}
+
+.library-card-fallback--image span + span {
+  color: var(--foreground);
 }
 
 .library-audio-stage {

@@ -13,7 +13,7 @@ import { Tooltip, TooltipScope } from "./ui/Tooltip";
 type ImageHandlers = {
   onRemix: (image: ImageRecord) => void;
   onRemixInNewThread: (image: ImageRecord) => void;
-  onDelete: (image: ImageRecord) => Promise<void>;
+  onDelete: (image: ImageRecord, recordOnly?: boolean) => Promise<void>;
   onToggleRenderInfo?: () => void;
   onAnimate?: (image: ImageRecord) => void;
 };
@@ -52,20 +52,22 @@ function useImageOperations(onDelete: ImageHandlers["onDelete"]) {
 
   const dialog = confirmation && <Dialog alert initialFocus={cancelDelete} finalFocus={() => confirmation.trigger ?? true}
     onClose={() => { if (!busy) setConfirmation(undefined); }}>
-    <DialogTitle>Move image to {trashName}?</DialogTitle>
+    <DialogTitle>{confirmation.image.unavailable ? "Remove image entry?" : `Move image to ${trashName}?`}</DialogTitle>
     <DialogDescription>
       <strong>{confirmation.image.name}</strong>
-      It will disappear from Library and every thread. You can restore the file from {trashName}.
+      {confirmation.image.unavailable
+        ? "The saved render details will be removed. Any PNG file is kept."
+        : `It will disappear from Library and every thread. You can restore the file from ${trashName}.`}
     </DialogDescription>
     {deleteError && <p role="alert">{deleteError}</p>}
     <div className="ui-dialog-actions">
       <Button ref={cancelDelete} variant="secondary" disabled={busy} onClick={() => setConfirmation(undefined)}>Cancel</Button>
       <Button variant="danger" disabled={busy} onClick={() => void run(async () => {
         setDeleteError("");
-        await onDelete(confirmation.image);
+        await onDelete(confirmation.image, Boolean(confirmation.image.unavailable));
         setConfirmation(undefined);
-      }, `Image moved to ${trashName}.`, setDeleteError)}>
-        {busy ? "Deleting…" : "Delete image"}
+      }, confirmation.image.unavailable ? "Image entry removed." : `Image moved to ${trashName}.`, setDeleteError)}>
+        {busy ? "Removing…" : confirmation.image.unavailable ? "Remove entry" : "Delete image"}
       </Button>
     </div>
   </Dialog>;
@@ -82,17 +84,17 @@ function ImageMenuItems({ image, allowSaveAndRemix, operations, choose, trigger,
 } & Pick<ImageHandlers, "onRemix" | "onRemixInNewThread" | "onToggleRenderInfo" | "onAnimate">) {
   const { busy, run, save, confirm } = operations;
   return <>
-    {allowSaveAndRemix && <>
+    {!image.unavailable && allowSaveAndRemix && <>
       <DropdownItem disabled={busy} onClick={() => choose(() => save(image))}>Save image</DropdownItem>
       <DropdownItem disabled={busy} onClick={() => choose(() => onRemix(image))}>Remix</DropdownItem>
     </>}
     {onToggleRenderInfo && (
       <DropdownItem disabled={busy} onClick={() => choose(() => onToggleRenderInfo())}>Render info</DropdownItem>
     )}
-    {onAnimate && (
+    {!image.unavailable && onAnimate && (
       <DropdownItem disabled={busy} onClick={() => choose(() => onAnimate(image))}>Animate image</DropdownItem>
     )}
-    <DropdownItem disabled={busy} onClick={() => choose(() => onRemixInNewThread(image))}>Remix in new thread</DropdownItem>
+    {!image.unavailable && <DropdownItem disabled={busy} onClick={() => choose(() => onRemixInNewThread(image))}>Remix in new thread</DropdownItem>}
     <DropdownItem disabled={busy || !image.prompt} onClick={() => choose(() =>
       void run(() => window.studio.copyText(image.prompt ?? ""), "Prompt copied."),
     )}>Copy prompt</DropdownItem>
@@ -103,10 +105,10 @@ function ImageMenuItems({ image, allowSaveAndRemix, operations, choose, trigger,
         Reference: image.referenceUsed == null ? "Unknown" : image.referenceUsed ? "Used" : "None",
       }).filter(([, value]) => value != null).map(([key, value]) => `${key}: ${value}`).join("\n"),
     ), "Settings copied."))}>Copy settings</DropdownItem>
-    <DropdownItem disabled={busy} onClick={() => choose(() => void run(async () => {
+    {!image.unavailable && <DropdownItem disabled={busy} onClick={() => choose(() => void run(async () => {
       const error = await window.studio.openOutputImage(image.name);
       if (error) throw new Error(error);
-    }, "Opened image."))}>Open in default app</DropdownItem>
+    }, "Opened image."))}>Open in default app</DropdownItem>}
     <DropdownItem disabled={busy} onClick={() => choose(() => void run(async () => {
       const error = await window.studio.openOutputsFolder();
       if (error) throw new Error(error);
@@ -115,7 +117,7 @@ function ImageMenuItems({ image, allowSaveAndRemix, operations, choose, trigger,
     <DropdownItem disabled={busy} destructive onClick={() => {
       const anchor = trigger.current;
       choose(() => confirm(image, anchor));
-    }}>Delete image</DropdownItem>
+    }}>{image.unavailable ? "Remove image entry" : "Delete image"}</DropdownItem>
   </>;
 }
 
@@ -132,8 +134,10 @@ export function ImageActions({ image, onRemix, onRemixInNewThread, onDelete, onT
   const { trigger, choose, menuProps } = useDropdownActions({ dismissOnResize: true });
 
   return <div className="image-actions" role="group" aria-label={`Actions for ${image.name}`} aria-busy={operations.busy}>
-    <Button variant="ghost" disabled={operations.busy} onClick={() => operations.save(image)}>Save image</Button>
-    <Button variant="ghost" disabled={operations.busy} onClick={() => onRemix(image)}>Remix</Button>
+    {!image.unavailable && <>
+      <Button variant="ghost" disabled={operations.busy} onClick={() => operations.save(image)}>Save image</Button>
+      <Button variant="ghost" disabled={operations.busy} onClick={() => onRemix(image)}>Remix</Button>
+    </>}
     <Dropdown align="end" side={menuContainer ? "top" : "bottom"} label="Image actions" triggerTooltip="Image actions"
       portalContainer={menuContainer} collisionPadding={{ top: collisionTop, right: 8, bottom: 8, left: 8 }}
       {...menuProps} onOpenChange={(open) => {

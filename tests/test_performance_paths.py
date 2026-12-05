@@ -48,7 +48,7 @@ class PerformancePathsTest(unittest.TestCase):
             metadata_path = root / "gallery.json"
             (outputs / "first.png").write_bytes(b"png")
             with patch.object(api_server, "OUTPUTS", outputs), patch.object(gallery_store, "GALLERY_PATH", metadata_path), \
-                 patch.object(gallery_store, "metadata_snapshot", return_value={}) as metadata:
+                 patch.object(gallery_store, "gallery_snapshot", return_value=({}, set())) as metadata:
                 api_server.IMAGE_LIST_CACHE.update(key=None, checkedAt=0.0, records=[])
                 self.assertEqual(len(api_server.latest_images()), 1)
                 self.assertEqual(len(api_server.latest_images()), 1)
@@ -57,6 +57,8 @@ class PerformancePathsTest(unittest.TestCase):
                 os.utime(outputs, ns=(outputs.stat().st_atime_ns, outputs.stat().st_mtime_ns + 1_000_000_000))
                 self.assertEqual(len(api_server.latest_images()), 2)
                 self.assertEqual(metadata.call_count, 2)
+                self.assertEqual(len(api_server.latest_images(include_unavailable=True, recheck=True)), 2)
+                self.assertEqual(metadata.call_count, 3)
         api_server.IMAGE_LIST_CACHE.update(key=None, checkedAt=0.0, records=[])
 
     def test_tts_worker_releases_idle_model(self):

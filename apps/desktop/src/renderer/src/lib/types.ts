@@ -1,4 +1,5 @@
 export interface ImageRecord {
+  unavailable?: boolean;
   loras?: { name: string; strength: number }[];
   model?: string;
   modelLabel?: string;

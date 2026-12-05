@@ -2147,7 +2147,7 @@ def output_asset(path: Path, info: os.stat_result) -> dict[str, Any]:
     return record
 
 
-def latest_images() -> list[dict[str, Any]]:
+def latest_images(*, include_unavailable: bool = False, recheck: bool = False) -> list[dict[str, Any]]:
     OUTPUTS.mkdir(parents=True, exist_ok=True)
     metadata_path = gallery_store.GALLERY_PATH
     try:
@@ -2157,20 +2157,21 @@ def latest_images() -> list[dict[str, Any]]:
     key = (OUTPUTS.stat().st_mtime_ns, metadata_mtime)
     now = time.monotonic()
     with IMAGE_LIST_LOCK:
-        if IMAGE_LIST_CACHE["key"] == key and now - IMAGE_LIST_CACHE["checkedAt"] < 30:
-            return list(IMAGE_LIST_CACHE["records"])
-        paths = list(OUTPUTS.glob("*.png"))
-        metadata = gallery_store.metadata_snapshot()
-        records = []
-        for path in paths:
-            try:
-                record = output_asset(path, path.stat())
-            except FileNotFoundError:
-                continue  # An image can be moved to Recycle Bin during a listing.
-            records.append(gallery_store.enrich_image_record(record, metadata))
-        records.sort(key=lambda record: record["mtime"], reverse=True)
-        IMAGE_LIST_CACHE.update(key=key, checkedAt=now, records=records)
-        return list(records)
+        if recheck or IMAGE_LIST_CACHE["key"] != key or now - IMAGE_LIST_CACHE["checkedAt"] >= 30:
+            assets = []
+            for path in OUTPUTS.glob("*.png"):
+                try:
+                    assets.append(output_asset(path, path.stat()))
+                except FileNotFoundError:
+                    continue  # An image can be moved to Recycle Bin during a listing.
+            metadata, missing = gallery_store.gallery_snapshot(OUTPUTS, {record["name"]: record["mtime"] for record in assets})
+            for name in missing:
+                assets.append({"name": name, "url": f"/outputs/{urllib.parse.quote(name)}",
+                               "mtime": metadata[name]["savedMtime"], "unavailable": True})
+            records = [gallery_store.enrich_image_record(record, metadata) for record in assets]
+            records.sort(key=lambda record: (record["mtime"], record["name"]), reverse=True)
+            IMAGE_LIST_CACHE.update(key=key, checkedAt=now, records=records)
+        return [record for record in IMAGE_LIST_CACHE["records"] if include_unavailable or not record.get("unavailable")]
 
 
 def image_record(path: Path) -> dict[str, Any]:
@@ -3330,7 +3331,8 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "job": current_job,
                     **request_status,
-                    "images": latest_images() if query.get("images", ["1"])[0] != "0" else None,
+                    "images": latest_images(include_unavailable=True, recheck=query.get("recheck") == ["1"])
+                    if query.get("images", ["1"])[0] != "0" else None,
                     "installedModels": installed_models,
                     "model": model_snapshot(requested_device, query.get("model", ["9b"])[0]),
                     "runtime": runtime_snapshot(),
@@ -3368,6 +3370,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/flux2/stop":
             self._handle_flux_stop()
+            return
+        if path == "/api/flux2/gallery/dismiss":
+            try:
+                payload = self.read_json_body()
+                name = payload.get("name")
+                record_only = payload.get("recordOnly")
+                if not isinstance(name, str) or Path(name).name != name or "/" in name or "\\" in name or not name.lower().endswith(".png"):
+                    raise ValueError("Choose a valid PNG name.")
+                if type(record_only) is not bool:
+                    raise ValueError("Choose how to remove the image entry.")
+                gallery_store.dismiss_image_record(name, record_only)
+                if record_only:
+                    with FLUX_JOB_LOCK:
+                        output = FLUX_JOB.get("output")
+                        if output and output.get("name") == name:
+                            FLUX_JOB["output"] = None
+                self.send_json(200, {"ok": True})
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+            except OSError:
+                self.send_json(500, {"error": "Could not update the image history. Check available disk space and try again."})
             return
         if path == "/api/tts/stop":
             self._handle_tts_stop()

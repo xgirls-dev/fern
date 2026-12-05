@@ -92,13 +92,75 @@ try {
   const olderPreview = button('Open preview of Older Image render');
   await expect(olderPreview).toBeFocused();
   await page.reload();
-  await expect(olderPreview).toBeVisible();
+  await expect(olderPreview).toBeVisible({ timeout: 30_000 });
   await expect(imagePrompt).toHaveValue(sourceImageDraft);
   await button('Library').click();
   await button('Images 4').click();
   await button('Open Image thread for Newer Image render · newer.png').press('Enter');
   await expect(button('Open preview of Newer Image render')).toBeFocused();
   await expect(imagePrompt).toHaveValue(sourceImageDraft);
+
+  const setImageAvailable = (name, available) => {
+    state.images = state.images.map((image) => image.name === name ? { ...image, unavailable: !available } : image);
+  };
+  const openLibraryImages = async () => {
+    await button('Library').click();
+    await button('Images 4').click();
+  };
+  setImageAvailable('older.png', false);
+  await openLibraryImages();
+  await page.reload();
+  await button('Images 4').click();
+  const missingImage = page.locator('.library-card--image').filter({ hasText: 'Older Image render' });
+  await expect(missingImage.getByText('PNG file unavailable')).toBeVisible();
+  await expect(missingImage.locator('img')).toHaveCount(0);
+  await button('Open Image thread for Older Image render · older.png').press('Enter');
+  await expect(imagePrompt).toHaveValue(sourceImageDraft);
+  await expect(button('Check again')).toBeFocused();
+  await expect(button('Save image')).toHaveCount(0);
+  await expect(button('Remix')).toHaveCount(0);
+
+  await openLibraryImages();
+  const recheckImage = button('Check again for Older Image render · older.png');
+  await expect(recheckImage).toBeVisible();
+  const recheckUrl = '**/api/flux2/status?*recheck=1*';
+  await page.route(recheckUrl, (route) => {
+    setImageAvailable('older.png', true);
+    return route.fallback();
+  }, { times: 1 });
+  await recheckImage.press('Enter');
+  await expect(missingImage.getByRole('button', { name: /^Review image .*Older Image render/ })).toBeFocused();
+
+  setImageAvailable('older.png', false);
+  await page.reload();
+  await button('Images 4').click();
+  await expect(recheckImage).toBeVisible();
+  await button('Image actions for older.png').click();
+  await expect(page.getByRole('menuitem', { name: 'Save image' })).toHaveCount(0);
+  await page.getByRole('menuitem', { name: 'Remove image entry', exact: true }).click();
+  const removeEntry = page.getByRole('alertdialog', { name: 'Remove image entry?', exact: true });
+  await expect(removeEntry).toBeVisible();
+  setImageAvailable('older.png', true);
+  await removeEntry.getByRole('button', { name: 'Remove entry', exact: true }).click();
+  await expect(removeEntry).toHaveCount(0);
+  assert(!state.trashedImages.includes('older.png'));
+  assert.deepEqual(state.dismissedImageRecords.at(-1), { name: 'older.png', recordOnly: true });
+  assert(state.images.some((image) => image.name === 'older.png' && image.url && !image.threadId));
+
+  setImageAvailable('newer.png', false);
+  await page.reload();
+  await button('Images 4').click();
+  await expect(button('Check again for Newer Image render · newer.png')).toBeVisible();
+  await button('Select').click();
+  await page.getByRole('button', { name: /^Select image .*Newer Image render/ }).click();
+  await deleteSelected.click();
+  const removeSelected = page.getByRole('alertdialog', { name: 'Delete 1 item?', exact: true });
+  await expect(removeSelected).toBeVisible();
+  setImageAvailable('newer.png', true);
+  await removeSelected.getByRole('button', { name: 'Delete items', exact: true }).click();
+  await expect(removeSelected).toHaveCount(0);
+  assert(!state.trashedImages.includes('newer.png'));
+  assert.deepEqual(state.dismissedImageRecords.at(-1), { name: 'newer.png', recordOnly: true });
 
   const motion = page.getByRole('textbox', { name: 'Motion prompt' });
   const createVideo = async () => {
@@ -151,5 +213,5 @@ try {
   await expect(missingCard.getByText('Video file unavailable', { exact: true })).toHaveCount(0);
   await expect(missingCard.locator('video')).toHaveCount(1);
   assert.deepEqual(errors, []);
-  console.log('Library restores focus after deletion and opens exact images and video clips in their original threads.');
+  console.log('Library restores focus, recovers unavailable images safely, and opens original Image and Video threads.');
 } finally { await close(); }

@@ -185,6 +185,8 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     })),
     installedModels,
     openedImages: [],
+    trashedImages: [],
+    dismissedImageRecords: [],
     payloads: [],
     imageListings: 0,
     statusCalls: 0,
@@ -226,9 +228,19 @@ export async function fixture({ builtRenderer = false, firstRun = false, imageCo
     return r.fulfill({ json: { job: state.job } });
   });
   await page.route("**/fixture/delete", (r) => {
+    state.trashedImages.push(r.request().postData());
     state.images = state.images.filter(
       (i) => i.name !== r.request().postData(),
     );
+    return r.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/flux2/gallery/dismiss", (r) => {
+    const request = r.request().postDataJSON();
+    state.dismissedImageRecords.push(request);
+    if (request.recordOnly) {
+      state.images = state.images.flatMap((image) => image.name !== request.name ? [image] :
+        image.unavailable ? [] : [{ name: image.name, url: image.url, mtime: image.mtime }]);
+    }
     return r.fulfill({ json: { ok: true } });
   });
   await page.route("**/api/flux2/status*", (r) => {

@@ -70,9 +70,11 @@ export async function fetchStatus(
   pollImages: boolean,
   request: PendingImageRequest | null,
   connection: AbortSignal,
+  recheck = false,
 ): Promise<FluxStatusResponse> {
-  const includeImages = pollImages && Date.now() - imagesFetchedAt > 3000;
+  const includeImages = recheck || (pollImages && Date.now() - imagesFetchedAt > 3000);
   const query = new URLSearchParams({ device, model: model ?? "9b", images: includeImages ? "1" : "0" });
+  if (recheck) query.set("recheck", "1");
   if (request) {
     query.set("requestId", request.id);
     query.set("threadId", request.threadId);
@@ -158,6 +160,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export async function fetchStorageStatus(): Promise<StorageStatus> {
   return assertStorageStatus(await requestJson("/api/storage/status"));
+}
+
+export function dismissImageRecord(name: string, recordOnly: boolean): Promise<{ ok: boolean }> {
+  return requestJson("/api/flux2/gallery/dismiss", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, recordOnly }),
+    signal: AbortSignal.timeout(15_000),
+  });
 }
 
 export function clearGenerationCache(): Promise<StorageMutationResponse> {

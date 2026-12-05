@@ -19,7 +19,8 @@ interface Props {
   onRemix: (image: ImageRecord) => void;
   onRemixInNewThread: (image: ImageRecord) => void;
   onOpenLightbox: () => void;
-  onDelete: (image: ImageRecord) => Promise<void>;
+  onDelete: (image: ImageRecord, recordOnly?: boolean) => Promise<void>;
+  onRecheckImages: () => Promise<boolean | undefined>;
   onToggleRenderInfo?: () => void;
   onAnimate?: (image: ImageRecord) => void;
   onOpenImage?: (image: ImageRecord, images: ImageRecord[]) => void;
@@ -48,6 +49,7 @@ export function OutputWorkspace({
   onRemixInNewThread,
   onOpenLightbox,
   onDelete,
+  onRecheckImages,
   onToggleRenderInfo,
   onAnimate,
   onOpenImage,
@@ -78,6 +80,7 @@ export function OutputWorkspace({
   const search = useRef<HTMLInputElement>(null);
   const [retry, setRetry] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -85,6 +88,7 @@ export function OutputWorkspace({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const revealButton = useRef<HTMLButtonElement>(null);
+  const focusAfterRecheck = useRef(false);
   const galleryFocus = useRef<HTMLElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
@@ -101,7 +105,7 @@ export function OutputWorkspace({
   useEffect(() => {
     setFailed(false);
     setComparing(false);
-  }, [url]);
+  }, [url, preview?.unavailable]);
   useEffect(() => {
     views.set(stateKey, { ...view, scroll: scrollTop.current });
   }, [stateKey, view]);
@@ -126,6 +130,11 @@ export function OutputWorkspace({
       onImageRevealed?.();
     }
   }, [comparing, onImageRevealed, preview?.name, revealImage, view.gallery]);
+  useLayoutEffect(() => {
+    if (preview?.unavailable || !focusAfterRecheck.current) return;
+    focusAfterRecheck.current = false;
+    if (document.activeElement === document.body) revealButton.current?.focus({ preventScroll: true });
+  }, [preview?.unavailable]);
   const sorted = useMemo(() => gallery ? [...images].sort((a, b) =>
     view.sort === "newest" ? b.mtime - a.mtime : a.mtime - b.mtime,
   ) : [], [gallery, images, view.sort]);
@@ -188,7 +197,25 @@ export function OutputWorkspace({
       {!gallery ? (
         <div className="output-preview-area">
           <div className="stage">
-            {running && (!url || failed) ? (
+            {preview?.unavailable ? (
+              <div className="empty-state">
+                <strong>PNG file unavailable</strong>
+                <span>Return {preview.name} to the output folder to preview it here.</span>
+                <Button
+                  ref={revealButton}
+                  variant="secondary"
+                  aria-busy={rechecking || undefined}
+                  onClick={() => {
+                    if (rechecking) return;
+                    focusAfterRecheck.current = document.activeElement === revealButton.current;
+                    setRechecking(true);
+                    void onRecheckImages().finally(() => setRechecking(false));
+                  }}
+                >
+                  {rechecking ? "Checking…" : "Check again"}
+                </Button>
+              </div>
+            ) : running && (!url || failed) ? (
               <div className="stage-render-placeholder" aria-hidden="true">Generating image…</div>
             ) : url && !failed ? (
               comparing && referenceImage ? (
@@ -252,7 +279,7 @@ export function OutputWorkspace({
                   {preview.width} × {preview.height}
                 </span>
                 <div className="output-bar-actions">
-                  {referenceImage ? (
+                  {referenceImage && !preview.unavailable ? (
                     <Button
                       variant={comparing ? "primary" : "ghost"}
                       aria-pressed={comparing}
@@ -364,7 +391,7 @@ export function OutputWorkspace({
                       selected={selected.has(image.name)}
                       onToggleSelect={() => setSelected((previous) => { const next = new Set(previous); if (next.has(image.name)) next.delete(image.name); else next.add(image.name); return next; })}
                       onOpen={() => {
-                        if (onOpenImage) onOpenImage(image, filtered);
+                        if (onOpenImage && !image.unavailable) onOpenImage(image, filtered);
                         else {
                           onSelectPreview(image);
                           setView((v) => ({ ...v, gallery: false }));
@@ -450,8 +477,8 @@ function ImageCard({
         aria-pressed={selecting ? selected : undefined}
       >
         {selecting ? <span className={`gallery-select-indicator${selected ? " is-selected" : ""}`} aria-hidden="true">{selected ? <Check size={14} /> : null}</span> : null}
-        {failed ? (
-          <span>Image unavailable — open details</span>
+        {image.unavailable || failed ? (
+          <span className="thumb-error">{image.unavailable ? "PNG file unavailable" : "Image unavailable — open details"}</span>
         ) : (
           <img
             key={source}

@@ -21,6 +21,7 @@ export function Lightbox({
   onRemix,
   onRemixInNewThread,
   onDelete,
+  onRecheckImages,
 }: {
   image: ImageRecord;
   images: ImageRecord[];
@@ -28,7 +29,8 @@ export function Lightbox({
   onClose: () => void;
   onRemix: (image: ImageRecord) => void;
   onRemixInNewThread: (image: ImageRecord) => void;
-  onDelete: (image: ImageRecord) => Promise<void>;
+  onDelete: (image: ImageRecord, recordOnly?: boolean) => Promise<void>;
+  onRecheckImages: () => Promise<boolean | undefined>;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -46,7 +48,7 @@ export function Lightbox({
   useEffect(() => {
     setFailed(false);
     setZoom(0);
-  }, [image.name, image.mtime]);
+  }, [image.name, image.mtime, image.unavailable]);
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
@@ -210,7 +212,12 @@ export function Lightbox({
             }}
             onDoubleClick={() => setZoom((v) => (v ? 0 : 1))}
           >
-            {failed ? (
+            {image.unavailable ? (
+              <div className="empty-state">
+                <strong>PNG file unavailable</strong>
+                <Button variant="secondary" onClick={() => void onRecheckImages()}>Check again</Button>
+              </div>
+            ) : failed ? (
               <div className="empty-state">
                 <strong>Image unavailable</strong>
                 <Button

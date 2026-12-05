@@ -547,11 +547,12 @@ export function App() {
       .catch((error) => notify(String(error), "error"));
   };
   const openImage = useCallback((image: ImageRecord, images: ImageRecord[]) => {
-    setViewerImages(images);
+    if (image.unavailable) return;
+    setViewerImages(images.filter((item) => !item.unavailable));
     setLightboxImage(image);
   }, []);
-  const deleteImage = async (image: ImageRecord) => {
-    await studio.deleteImage(image);
+  const deleteImage = async (image: ImageRecord, recordOnly?: boolean) => {
+    await studio.deleteImage(image, recordOnly);
     const remaining = viewerImages.filter((item) => item.name !== image.name);
     setViewerImages(remaining);
     if (lightboxImage?.name === image.name)
@@ -1311,6 +1312,7 @@ export function App() {
                         images={studio.threadImages}
                         running={studio.activeThreadRunning}
                         onSelectPreview={studio.setPreview}
+                        onRecheckImages={studio.recheckImages}
                         onRemix={remixImage}
                         onRemixInNewThread={remixInNewThread}
                         onOpenLightbox={() => {
@@ -1422,7 +1424,7 @@ export function App() {
                             void studio.setReferenceImages([]);
                           }}
                           onUseOutputAsReference={async () => {
-                            if (!previewUrl || !studio.preview) return;
+                            if (!previewUrl || !studio.preview || studio.preview.unavailable) return;
                             setReferenceBusy(true);
                             try {
                               const response = await fetch(previewUrl);
@@ -1446,7 +1448,7 @@ export function App() {
                               setReferenceBusy(false);
                             }
                           }}
-                          canUseOutput={Boolean(studio.preview)}
+                          canUseOutput={Boolean(studio.preview && !studio.preview.unavailable)}
                         />
                       </div>
                       {renderInfoOpen && studio.preview ? (
@@ -1475,6 +1477,7 @@ export function App() {
                 onOpenVideoClip={openVideoClip}
                 onOpenAudioTake={openAudioTake}
                 onRecheckAudio={tts.retryStatus}
+                onRecheckImages={studio.recheckImages}
                 onRemixImage={remixImage}
                 onRemixImageInNewThread={remixInNewThread}
                 onDeleteImage={deleteImage}
@@ -1530,12 +1533,13 @@ export function App() {
 
       {lightboxImage && (
         <Lightbox
-          image={lightboxImage}
+          image={studio.status?.images.find((image) => image.name === lightboxImage.name) ?? lightboxImage}
           images={viewerImages}
           onSelect={setLightboxImage}
           onRemix={activeSection === "text" ? remixInNewThread : remixImage}
           onRemixInNewThread={remixInNewThread}
           onDelete={deleteImage}
+          onRecheckImages={studio.recheckImages}
           onClose={() => setLightboxImage(null)}
         />
       )}

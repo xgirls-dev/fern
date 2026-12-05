@@ -76,6 +76,33 @@ class ImageThreadTests(unittest.TestCase):
                     status, replay = post("/generate", {**body, "admitBefore": 1})
                     self.assertEqual((status, replay["job"]["status"], replay["job"]["savedCount"]), (202, "complete", 2))
                     self.assertEqual(replay["job"]["output"]["name"], "second.png")
+                    second = outputs / "second.png"
+                    moved = second.rename(root / second.name)
+                    [missing] = [image for image in api_server.latest_images(include_unavailable=True, recheck=True)
+                                 if image.get("unavailable")]
+                    self.assertEqual((missing["name"], missing["prompt"], missing["threadId"], missing["imageJobId"]),
+                                     (second.name, body["prompt"], thread_id, request_id))
+                    self.assertEqual(post("/generate", {**body, "admitBefore": 1})[1]["job"]["savedCount"], 1)
+
+                    self.assertEqual(post("/gallery/dismiss", {"name": second.name, "recordOnly": False})[0], 200)
+                    self.assertEqual([image["name"] for image in api_server.latest_images(include_unavailable=True)], ["partial.png"])
+                    moved.rename(second)
+                    [restored] = [image for image in api_server.latest_images(include_unavailable=True) if image["name"] == second.name]
+                    self.assertEqual(restored["threadId"], thread_id)
+                    self.assertNotIn("unavailable", restored)
+                    second.rename(moved)
+                    [unavailable_again] = [image for image in api_server.latest_images(include_unavailable=True)
+                                           if image.get("unavailable")]
+                    self.assertEqual(unavailable_again["name"], second.name)
+
+                    moved.rename(second)
+                    original = second.read_bytes()
+                    api_server.mark_flux_job(output=restored)
+                    self.assertEqual(post("/gallery/dismiss", {"name": second.name, "recordOnly": True})[0], 200)
+                    self.assertEqual(second.read_bytes(), original)
+                    self.assertIsNone(gallery_store.get_image_metadata(second.name))
+                    self.assertIsNone(api_server.flux_job_snapshot()["output"])
+                    self.assertEqual(post("/gallery/dismiss", {"name": "../outside.png", "recordOnly": True})[0], 400)
                     self.assertEqual(post("/generate", {**body, "requestId": f"{now}-deadbeef", "admitBefore": 1})[0], 400)
                     preflight.assert_called_once()
                     render.assert_called_once()
@@ -92,6 +119,38 @@ class ImageThreadTests(unittest.TestCase):
         for value in ("", "../other", "line\nbreak", "x" * 129, {}, 7):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 api_server.validate_flux_payload({"prompt": "A forest", "thread_id": value})
+
+    def test_unpublished_stage_and_unobserved_legacy_metadata_stay_out_of_history(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage, outputs, data = (root / name for name in ("stage", "outputs", "data"))
+            stage.mkdir()
+            outputs.mkdir()
+            source = stage / "unfinished.png"
+            destination = outputs / source.name
+            Image.new("RGB", (16, 16), "red").save(source)
+            replace = Path.replace
+
+            def fail_final_rename(path, target):
+                if target == destination:
+                    raise OSError(errno.ENOSPC, "Disk full")
+                return replace(path, target)
+
+            with (
+                patch.object(api_server, "OUTPUTS", outputs),
+                patch.object(gallery_store, "DATA_DIR", data),
+                patch.object(gallery_store, "GALLERY_PATH", data / "gallery.json"),
+            ):
+                gallery_store.save_image_metadata("old-trash.png", {"threadId": "legacy"})
+                with patch.object(Path, "replace", fail_final_rename), self.assertRaisesRegex(RuntimeError, "Free up disk space"):
+                    gallery_store.publish_image(source, stage, outputs, {"threadId": "current"})
+                self.assertIsNotNone(gallery_store.get_image_metadata(destination.name))
+                self.assertEqual(api_server.latest_images(include_unavailable=True, recheck=True), [])
+
+                gallery_store.recover_image_publications(outputs)
+                [published] = api_server.latest_images(include_unavailable=True)
+                self.assertEqual(published["name"], destination.name)
+                self.assertNotIn("unavailable", published)
 
     def test_batch_outputs_keep_the_originating_thread_after_later_jobs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

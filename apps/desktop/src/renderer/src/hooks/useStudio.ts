@@ -4,6 +4,7 @@ import {
   ApiResponseError,
   clearLocalData,
   deleteThreadAssets,
+  dismissImageRecord,
   invalidateImages,
   resolveAssetUrl,
   fetchStatus,
@@ -153,6 +154,7 @@ function imageRecordChanged(previous: ImageRecord, next: ImageRecord): boolean {
   return (
     previous.mtime !== next.mtime ||
     previous.url !== next.url ||
+    previous.unavailable !== next.unavailable ||
     previous.prompt !== next.prompt ||
     previous.seed !== next.seed ||
     previous.width !== next.width ||
@@ -222,6 +224,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const previousJobStatusRef = useRef<string>("idle");
   const refreshingRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const recheckImagesRef = useRef(false);
   const refreshRef = useRef<() => Promise<boolean | undefined>>(() => Promise.resolve(false));
   const imagePollingActiveRef = useRef(true);
   const [imagePollingActive, setImagePollingActiveState] = useState(true);
@@ -555,6 +558,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     }
     refreshingRef.current = true;
     refreshQueuedRef.current = false;
+    const recheck = recheckImagesRef.current;
+    recheckImagesRef.current = false;
     const requestedDevice = computeDeviceRef.current === "CPU" ? "CPU" : "AUTO";
     const requestedModel = settingsRef.current.model;
     const waiting = pendingImageRef.current;
@@ -567,6 +572,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
         imagePollingActiveRef.current,
         waiting,
         connection,
+        recheck,
       );
       if (connection.aborted) return false;
       if (
@@ -669,6 +675,10 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     }
   }, [commitWorkspace, forgetImageRequest]);
   refreshRef.current = refresh;
+  const recheckImages = useCallback(() => {
+    recheckImagesRef.current = true;
+    return refresh();
+  }, [refresh]);
 
   const setImagePollingActive = useCallback((active: boolean) => {
     if (imagePollingActiveRef.current === active) return;
@@ -1126,8 +1136,9 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const deleteImage = useCallback(
-    async (image: ImageRecord) => {
-      await window.studio.deleteOutputImage(image.name);
+    async (image: ImageRecord, recordOnly = Boolean(image.unavailable)) => {
+      if (!recordOnly) await window.studio.deleteOutputImage(image.name);
+      await dismissImageRecord(image.name, recordOnly);
       invalidateImages();
       setStatus((current) =>
         current
@@ -1278,6 +1289,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     resetLocalData,
     resetRevision,
     refresh,
+    recheckImages,
     setImagePollingActive,
     retryRuntime,
     chooseDevice,
