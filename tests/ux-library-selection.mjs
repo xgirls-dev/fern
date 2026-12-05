@@ -52,7 +52,7 @@ try {
   const createImage = async () => {
     await button('Create').click();
     await page.getByRole('menuitem', { name: 'Image', exact: true }).click();
-    await expect(imagePrompt).toBeVisible();
+    await expect(imagePrompt).toHaveValue('');
   };
   await createImage();
   await imagePrompt.fill(sourceImageDraft);
@@ -71,6 +71,15 @@ try {
   state.job = { id: 'previous-image-job', threadId: imageThreadId, status: 'complete', logs: [], output: state.images[0] };
   await createImage();
   await imagePrompt.fill('Unrelated Image draft');
+  await expect.poll(() => page.evaluate(() => {
+    const { activeId, threads } = JSON.parse(localStorage.getItem('fern-threads:v1'));
+    return threads.find((item) => item.id === activeId)?.settings.prompt;
+  })).toBe('Unrelated Image draft');
+  const savedDrafts = await page.evaluate((originalId) => {
+    const { activeId, threads } = JSON.parse(localStorage.getItem('fern-threads:v1'));
+    return { anotherThread: activeId !== originalId, originalDraft: threads.find((thread) => thread.id === originalId)?.settings.prompt };
+  }, imageThreadId);
+  assert.deepEqual(savedDrafts, { anotherThread: true, originalDraft: sourceImageDraft });
   await button('Library').click();
   await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
   await page.reload();
