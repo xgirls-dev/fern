@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron } from "@playwright/test";
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const backend = process.env.FERN_QWEN4_BACKEND ?? "vulkan";
+const backend = process.env.FERN_QWEN4_BACKEND ?? "openvino";
 assert(["vulkan", "openvino"].includes(backend), "Choose vulkan or openvino as FERN_QWEN4_BACKEND.");
 const openvino = backend === "openvino";
 const artifact = path.resolve(process.env.FERN_BENCH_OUTPUT ??
@@ -19,31 +19,10 @@ const exe = process.env.FERN_E2E_EXECUTABLE;
 const assets = process.env.FERN_QWEN4_ASSETS;
 assert(process.platform === "win32" && exe && assets,
   "Set FERN_E2E_EXECUTABLE and FERN_QWEN4_ASSETS on the Windows Arc machine.");
-const stage = await mkdtemp(path.join(os.tmpdir(), "fern-qwen4-bench-"));
-const data = path.join(stage, "data");
 const modelId = openvino ? "qwen4-35b-a3b-openvino" : "qwen4-35b-a3b-gguf";
 const catalog = JSON.parse(await readFile(path.join(root, "scripts/text_model_catalog.json"), "utf8"));
 const model = catalog[modelId];
-const downloads = path.join(data, "models", "text", model.folder + ".download");
-await mkdir(downloads, { recursive: true });
 await mkdir(path.dirname(artifact), { recursive: true });
-for (const { path: file } of model.files) {
-  // The normal managed installer verifies the pinned files before registration.
-  const source = path.join(assets, file);
-  const target = path.join(downloads, file);
-  try {
-    await link(source, target);
-  } catch (error) {
-    if (error.code !== "EXDEV") throw error;
-    await copyFile(source, target);
-  }
-}
-
-const env = {
-  ...process.env, FERN_ROOT: data, INTEL_IRIS_ROOT: data, FERN_E2E_HEADLESS: "1",
-  FERN_TEXT_MODEL_ROOT: path.join(data, "models", "text"),
-};
-delete env.ELECTRON_RUN_AS_NODE;
 const threadId = `text-thread-qwen4-benchmark-${randomUUID()}`;
 const report = { backend, modelRepo: model.repo, modelRevision: model.revision, contextTokens: 4096, samples: [] };
 if (openvino) report.contextPolicy = "Fern request context. The OpenVINO scheduler batches up to 4096 tokens.";
@@ -64,8 +43,30 @@ async function until(task, deadline, label) {
   throw new Error(label + " timed out");
 }
 
+let stage;
 let app;
 try {
+  stage = await mkdtemp(path.join(os.tmpdir(), "fern-qwen4-bench-"));
+  const data = path.join(stage, "data");
+  const textModels = path.join(data, "models", "text");
+  const downloads = path.join(textModels, model.folder + ".download");
+  await mkdir(downloads, { recursive: true });
+  for (const { path: file } of model.files) {
+    // The managed installer verifies the pinned files before registration.
+    const source = path.join(assets, file);
+    const target = path.join(downloads, file);
+    try {
+      await link(source, target);
+    } catch (error) {
+      if (error.code !== "EXDEV") throw error;
+      await copyFile(source, target);
+    }
+  }
+  const env = {
+    ...process.env, FERN_ROOT: data, INTEL_IRIS_ROOT: data, FERN_E2E_HEADLESS: "1",
+    FERN_TEXT_MODEL_ROOT: textModels,
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({
     executablePath: exe,
     args: [`--user-data-dir=${path.join(stage, "profile")}`, "--fern-software-rendering", "--disable-gpu-compositing"],
@@ -187,5 +188,9 @@ try {
   await saveReport();
   throw error;
 } finally {
-  await app?.close();
+  try {
+    await app?.close();
+  } finally {
+    if (stage) await rm(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }
