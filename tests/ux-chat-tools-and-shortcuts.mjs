@@ -3,6 +3,7 @@ import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
 
 const { page, errors, close } = await fixture({
+  builtRenderer: true,
   firstRun: true,
   viewport: { width: 1280, height: 820 },
 });
