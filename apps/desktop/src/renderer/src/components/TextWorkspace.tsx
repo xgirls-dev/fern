@@ -202,6 +202,8 @@ export interface TextWorkspaceProps {
   onOpenDeveloper?: () => void;
   arenaActive?: boolean;
   arenaRunning?: boolean;
+  arenaReplyId?: string;
+  arenaReplyPhase?: string | null;
   onToggleArena?: () => void;
 }
 
@@ -209,7 +211,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, onOpenModelLoader, focusRequested, onFocusRequestHandled,
   findRequest, onFindRequestHandled, imageSourceRequest, onImageSourceRequestHandled, imageGpuAvailable,
   onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper,
-  arenaActive = false, arenaRunning = false, onToggleArena }: TextWorkspaceProps) {
+  arenaActive = false, arenaRunning = false, arenaReplyId, arenaReplyPhase, onToggleArena }: TextWorkspaceProps) {
   const { status, statusError, actionError } = studio;
   const busy = studio.busy || arenaRunning;
   const { id: threadId, messages, draftImage, draftContextImage: draftContextName } = activeThread;
@@ -1332,7 +1334,14 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     modelAvailable, openModels, openRecoverySetting, promptEdit, promptNeedsVision, revisionTooLong, renderChatImage,
     replaceablePrompt?.id, requestDelete, requestedEdit, resendRevision, restoreReasoningId, retry, runtimeIssue, selectVersion, selected?.supportsVision,
     studio.attachmentReady, studio.restorePromptVersion, studio.updateThread, threadId]);
-  const renderStoredRow = useCallback((index: number) => renderRow(storedRows[index], index), [renderRow, storedRows]);
+  const renderStoredRow = useCallback((index: number) => {
+    const row = storedRows[index];
+    if (row.message.id !== arenaReplyId || row.message.status) return renderRow(row, index);
+    const progress: TextReplyProgress = row.message.content.trim() ? { kind: "answer", label: "Responding…" }
+      : row.message.reasoning ? { kind: "reasoning", label: "Thinking…" }
+        : { kind: "status", label: arenaReplyPhase || "Starting…" };
+    return renderRow(row, index, { progress, previous: false });
+  }, [arenaReplyId, arenaReplyPhase, renderRow, storedRows]);
   const liveReply = useMemo(() => {
     if (!streamingMessage || !liveKey || !liveMessageId) return;
     const row = showPreviousReply && retryRow ? retryRow : {
@@ -1856,7 +1865,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
               inputRef.current?.focus({ preventScroll: true });
             }}><ArrowDown size={16} aria-hidden="true" /></TooltipIconButton>}
         </div>
-        <TextReplyAnnouncement key={activeThread.id} jobId={displayJobId} inspectionMessageId={inspectionMessageId}
+        <TextReplyAnnouncement key={activeThread.id} jobId={displayJobId} inspectionMessageId={inspectionMessageId} comparisonReplyId={arenaReplyId}
           messages={activeThread.messages} conversation={feedRef} root={replyAnnouncementRoot} paneName={paneName} />
         {empty && <div className="text-empty-footer">
           {modelAvailable && !runtimeIssue && modelNotice?.tone !== "error" && !catalogError && !hasDraftImage && !activeThread.draft.trim() && (

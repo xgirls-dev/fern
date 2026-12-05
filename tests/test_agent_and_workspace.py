@@ -207,8 +207,8 @@ class TestRoadmapBackend(unittest.TestCase):
             check_busy=lambda: None,
         )
         snap = mgr.start(
-            {"modelId": "m1", "messages": [{"role": "user", "content": "hi"}], "sampling": {"topK": 40}},
-            {"modelId": "m2", "messages": [{"role": "user", "content": "hi"}]},
+            {"modelId": "m1", "messages": [{"role": "user", "content": "hi"}], "maxNewTokens": 0, "sampling": {"topK": 40}},
+            {"modelId": "m2", "messages": [{"role": "user", "content": "hi"}], "maxNewTokens": 48},
         )
         run_id = snap["id"]
         for _ in range(100):
@@ -221,9 +221,12 @@ class TestRoadmapBackend(unittest.TestCase):
         self.assertEqual(final["status"], "complete")
         self.assertEqual(final["left"]["partialText"], "hello from slot-a")
         self.assertEqual(final["right"]["partialText"], "hello from slot-b")
-        self.assertIsNotNone(final["left"]["ttftMs"])
-        self.assertIsNotNone(final["right"]["ttftMs"])
+        for lane in (final["left"], final["right"]):
+            self.assertIsNotNone(lane["ttftMs"])
+            self.assertLessEqual(lane["startedAt"], lane["firstTokenAt"])
+            self.assertLessEqual(lane["firstTokenAt"], lane["finishedAt"])
         self.assertEqual(len(captured_requests), 2)
+        self.assertEqual({req["modelId"]: req["maxNewTokens"] for req in captured_requests}, {"m1": 0, "m2": 48})
         for req in captured_requests:
             self.assertEqual(req["loadOptions"]["draftModelPath"], "draft.gguf")
             self.assertEqual(req["loadOptions"]["draftMax"], 6)

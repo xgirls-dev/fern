@@ -65,8 +65,8 @@ class ArenaManager:
         if not 0.01 <= top_p <= 1.0:
             raise ValueError("Top P must be between 0.01 and 1.0.")
         max_new_tokens = int(req.get("maxNewTokens", 1024))
-        if not 1 <= max_new_tokens <= 32768:
-            raise ValueError("Max new tokens must be between 1 and 32,768.")
+        if not 0 <= max_new_tokens <= 32768:
+            raise ValueError("Max new tokens must be between 0 (automatic) and 32,768.")
         context_size = int(req.get("contextSize", 8192))
         if not 1024 <= context_size <= 2_147_483_647:
             raise ValueError("Context length must be between 1,024 and 2,147,483,647 tokens.")
@@ -197,7 +197,7 @@ class ArenaManager:
             now = time.perf_counter()
             with self._lock:
                 if lane["firstTokenAt"] is None:
-                    lane["firstTokenAt"] = now
+                    lane["firstTokenAt"] = time.time()
                     lane["ttftMs"] = round((now - t0) * 1000, 1)
                 if len(lane["partialText"]) < 262_144:
                     lane["partialText"] += token
@@ -209,7 +209,7 @@ class ArenaManager:
             now = time.perf_counter()
             with self._lock:
                 if lane["firstTokenAt"] is None:
-                    lane["firstTokenAt"] = now
+                    lane["firstTokenAt"] = time.time()
                     lane["ttftMs"] = round((now - t0) * 1000, 1)
                 if len(lane["partialReasoning"]) < 262_144:
                     lane["partialReasoning"] += token

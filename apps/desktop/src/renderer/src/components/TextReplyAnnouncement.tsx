@@ -19,28 +19,38 @@ function messageForOutcome(reply: TextMessage, inspection: boolean) {
   return "";
 }
 
-export function TextReplyAnnouncement({ jobId, inspectionMessageId, messages, conversation, root, paneName }: {
+export function TextReplyAnnouncement({ jobId, inspectionMessageId, comparisonReplyId, messages, conversation, root, paneName }: {
   jobId: string | null;
   inspectionMessageId?: string;
+  comparisonReplyId?: string;
   messages: TextMessage[];
   conversation: RefObject<HTMLDivElement | null>;
   root: HTMLDivElement | null;
   paneName?: string;
 }) {
   const active = useRef<{ jobId: string; inspectionMessageId?: string } | undefined>(undefined);
+  const comparison = useRef<{ id: string; announced: boolean } | undefined>(undefined);
   const [announcement, setAnnouncement] = useState("");
 
   useEffect(() => {
     const previous = active.current;
+    if (comparison.current?.id !== comparisonReplyId) {
+      comparison.current = comparisonReplyId ? { id: comparisonReplyId, announced: false } : undefined;
+      setAnnouncement("");
+    }
     if (jobId) {
       if (previous?.jobId !== jobId) setAnnouncement("");
       active.current = { jobId, inspectionMessageId };
       return;
     }
-    if (!previous) return;
-    const inspection = previous.inspectionMessageId;
-    const reply = inspection ? messages.find((message) => message.id === inspection) : messages.find((message) => message.jobId === previous.jobId);
+    const pendingComparison = !previous && comparison.current && !comparison.current.announced ? comparison.current : undefined;
+    if (!previous && !pendingComparison) return;
+    const inspection = previous?.inspectionMessageId;
+    const replyId = inspection ?? pendingComparison?.id;
+    const reply = replyId ? messages.find(message => message.id === replyId)
+      : messages.find(message => message.jobId === previous?.jobId);
     if (!reply) { active.current = undefined; return; }
+    if (pendingComparison && !reply.status) return;
     const feed = conversation.current;
     const rowSelector = `[data-chat-message="${CSS.escape(reply.id)}"]`;
     // Reasoning is the only readable output if generation stopped before an answer.
@@ -49,6 +59,7 @@ export function TextReplyAnnouncement({ jobId, inspectionMessageId, messages, co
     const announce = () => {
       if (feed?.querySelector(`${rowSelector} ${pendingSection} [data-chat-markdown-formatting]`)) return false;
       active.current = undefined;
+      if (pendingComparison) pendingComparison.announced = true;
       const outcome = messageForOutcome(reply, !!inspection);
       setAnnouncement(outcome && paneName ? `${paneName}. ${outcome}` : outcome);
       return true;
@@ -59,7 +70,7 @@ export function TextReplyAnnouncement({ jobId, inspectionMessageId, messages, co
     });
     observer.observe(feed, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [conversation, inspectionMessageId, jobId, messages, paneName]);
+  }, [comparisonReplyId, conversation, inspectionMessageId, jobId, messages, paneName]);
 
   // Compact split chat hides the inactive pane, including its accessibility tree.
   return root && createPortal(<span role="status" aria-label="Reply status" aria-atomic="true">{announcement}</span>, root);

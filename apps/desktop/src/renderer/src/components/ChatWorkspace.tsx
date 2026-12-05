@@ -48,6 +48,21 @@ function readyComparisonModel(status: TextRuntimeStatus, thread: TextThread) {
   return model && textModelReadiness(status, model).usable ? model.id : undefined;
 }
 
+function comparisonReplyId(runId: string, pane: ChatPane) {
+  return `arena-asst-${pane === "primary" ? "l" : "r"}-${runId}`;
+}
+
+function comparisonReplyFields(lane: ArenaLaneState) {
+  return {
+    content: lane.partialText,
+    reasoning: lane.partialReasoning || undefined,
+    modelName: lane.modelName,
+    status: lane.status === "running" ? undefined : lane.status,
+    error: lane.error ?? undefined,
+    metrics: lane.metrics ?? undefined,
+  };
+}
+
 export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: WorkspaceProps & { active?: boolean }) {
   const { studio } = props;
   const { primaryThread, secondaryThread, activePane } = studio;
@@ -68,10 +83,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
   const [arenaRun, setArenaRun] = useState<ArenaRunSnapshot | null>(null);
   const pendingSecondaryBroadcast = useRef<{ threadId: string; prompt: string } | null>(null);
   const arenaPollTimer = useRef<number | null>(null);
-  const arenaPollInFlight = useRef(false);
   const activeArenaIdRef = useRef<string | null>(null);
-  const arenaPollFailures = useRef(0);
-  const lastArenaCommitAt = useRef(0);
   const arenaThreadIds = useRef<{ leftId: string; rightId: string; leftMsgId: string; rightMsgId: string } | null>(null);
 
   const [arenaStarting, setArenaStarting] = useState(false);
@@ -96,19 +108,9 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
     const snap = studio.workspaceSnapshot();
     const target = snap.threads.find((t) => t.id === threadId);
     if (!target) return;
-    const messages = target.messages.map((m) =>
-      m.id === msgId
-        ? {
-            ...m,
-            content: lane.partialText,
-            reasoning: lane.partialReasoning || undefined,
-            modelName: lane.modelName,
-            status: lane.status === "running" ? undefined : lane.status,
-            error: lane.error ?? undefined,
-            metrics: lane.metrics ?? undefined,
-          }
-        : m,
-    );
+    const messages = target.messages.map(message => message.id === msgId
+      ? { ...message, ...comparisonReplyFields(lane) }
+      : message);
     studio.updateThread(threadId, { messages });
   };
 
@@ -139,7 +141,6 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
     }
     const runId = activeArenaIdRef.current;
     activeArenaIdRef.current = null;
-    arenaPollFailures.current = 0;
     if (runId) {
       void stopParallelArena(runId).catch(() => {});
       finalizeAbandonedArenaMessages("stopped");
@@ -174,6 +175,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
     const prompt = arenaDraft.trim();
     if (!prompt || !secondaryThread || !leftModelId || !rightModelId || arenaBusy || arenaStarting) return;
     setArenaDraft("");
+    setArenaRun(null);
     setArenaStarting(true);
     try {
       const toApiMessages = (msgs: TextMessage[], nextPrompt: string) => [
@@ -206,48 +208,48 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           buildLaneReq(secondaryThread, rightModelId),
         );
         const now = Date.now();
-        const leftMsgId = `arena-asst-l-${arena.id}`;
-        const rightMsgId = `arena-asst-r-${arena.id}`;
-        activeArenaIdRef.current = arena.id;
-        arenaPollFailures.current = 0;
-        lastArenaCommitAt.current = now;
-        arenaThreadIds.current = {
-          leftId: primaryThread.id,
-          rightId: secondaryThread.id,
-          leftMsgId,
-          rightMsgId,
-        };
+        const leftMsgId = comparisonReplyId(arena.id, "primary");
+        const rightMsgId = comparisonReplyId(arena.id, "secondary");
         studio.updateThread(primaryThread.id, {
           messages: [
             ...primaryThread.messages,
             { id: `arena-user-l-${arena.id}`, role: "user", content: prompt, createdAt: now },
-            { id: leftMsgId, role: "assistant", content: "", modelName: arena.left.modelName, createdAt: now + 1 },
+            { id: leftMsgId, role: "assistant", createdAt: now + 1, ...comparisonReplyFields(arena.left) },
           ],
         });
         studio.updateThread(secondaryThread.id, {
           messages: [
             ...secondaryThread.messages,
             { id: `arena-user-r-${arena.id}`, role: "user", content: prompt, createdAt: now },
-            { id: rightMsgId, role: "assistant", content: "", modelName: arena.right.modelName, createdAt: now + 1 },
+            { id: rightMsgId, role: "assistant", createdAt: now + 1, ...comparisonReplyFields(arena.right) },
           ],
         });
         setArenaRun(arena);
+        if (arena.status !== "running") return;
         notify("Streaming Left & Right models in parallel.");
 
+        activeArenaIdRef.current = arena.id;
+        arenaThreadIds.current = { leftId: primaryThread.id, rightId: secondaryThread.id, leftMsgId, rightMsgId };
         if (arenaPollTimer.current !== null) window.clearInterval(arenaPollTimer.current);
-        arenaPollInFlight.current = false;
+        let pollInFlight = false;
+        let failures = 0;
+        let lastCommitAt = now;
+        let previous = arena;
         arenaPollTimer.current = window.setInterval(async () => {
-          if (document.hidden || activeArenaIdRef.current !== arena.id || arenaPollInFlight.current) return;
-          arenaPollInFlight.current = true;
+          if (document.hidden || activeArenaIdRef.current !== arena.id || pollInFlight) return;
+          pollInFlight = true;
           try {
             const { arena: next } = await fetchArenaSnapshot(arena.id);
-            arenaPollFailures.current = 0;
+            if (activeArenaIdRef.current !== arena.id) return;
+            failures = 0;
             setArenaRun(next);
             const refs = arenaThreadIds.current;
             const settled = next.status !== "running";
+            const laneFinished = next.left.status !== previous.left.status || next.right.status !== previous.right.status;
+            previous = next;
             const nowMs = Date.now();
-            if (refs && (settled || nowMs - lastArenaCommitAt.current >= 450)) {
-              lastArenaCommitAt.current = nowMs;
+            if (refs && (settled || laneFinished || nowMs - lastCommitAt >= 450)) {
+              lastCommitAt = nowMs;
               applyArenaLaneToThread(refs.leftId, refs.leftMsgId, next.left);
               applyArenaLaneToThread(refs.rightId, refs.rightMsgId, next.right);
             }
@@ -260,8 +262,9 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
               }
             }
           } catch {
-            arenaPollFailures.current += 1;
-            if (arenaPollFailures.current >= 4) {
+            if (activeArenaIdRef.current !== arena.id) return;
+            failures += 1;
+            if (failures >= 4) {
               if (arenaPollTimer.current !== null) {
                 window.clearInterval(arenaPollTimer.current);
                 arenaPollTimer.current = null;
@@ -272,7 +275,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
               notify("Arena stream disconnected.", "error");
             }
           } finally {
-            arenaPollInFlight.current = false;
+            pollInFlight = false;
           }
         }, 200);
         return;
@@ -284,6 +287,15 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
       notify("Broadcasting prompt to Left & Right chat panes.");
     } finally {
       setArenaStarting(false);
+    }
+  };
+
+  const stopArenaBroadcast = () => {
+    pendingSecondaryBroadcast.current = null;
+    if (arenaRunning) {
+      stopActiveArena();
+    } else {
+      void studio.stop(studio.status.job.threadId ?? primaryThread.id);
     }
   };
 
@@ -398,6 +410,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
         onPointerDownCapture={() => studio.focusPane("primary")} onFocusCapture={() => studio.focusPane("primary")}>
         <TextWorkspace {...props} active={active} thread={primaryThread} pane="primary" focused={active && activePane === "primary"} split={split}
           arenaActive={showArena} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+          arenaReplyId={arenaRun ? comparisonReplyId(arenaRun.id, "primary") : undefined}
+          arenaReplyPhase={arenaRun?.left.phase}
           onToggleArena={split ? toggleArena : undefined}
           replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
           onChooseChat={() => setPicker(split ? "primary" : "secondary")}
@@ -413,6 +427,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           onPointerDownCapture={() => studio.focusPane("secondary")} onFocusCapture={() => studio.focusPane("secondary")}>
           <TextWorkspace {...props} active={active} thread={secondaryThread} pane="secondary" focused={active && activePane === "secondary"} split
             arenaActive={showArena} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+            arenaReplyId={arenaRun ? comparisonReplyId(arenaRun.id, "secondary") : undefined}
+            arenaReplyPhase={arenaRun?.right.phase}
             onToggleArena={toggleArena}
             replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
             onChooseChat={() => setPicker("secondary")}
@@ -439,7 +455,12 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
             rows={1}
             onChange={(event) => setArenaDraft(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape" && arenaBusy && !arenaStarting && !event.repeat
+                && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+                event.preventDefault();
+                stopArenaBroadcast();
+              } else if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 sendArenaBroadcast();
               }
@@ -461,14 +482,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
                 disabled={arenaStarting || (!arenaBusy && (Boolean(arenaSetup) || !arenaDraft.trim()))}
                 ariaLabel={arenaBusy ? "Stop arena run" : "Broadcast prompt to both panes"}
                 tooltip={arenaBusy ? "Stop arena run" : "Broadcast to both panes · Enter"}
-                onStop={() => {
-                  pendingSecondaryBroadcast.current = null;
-                  if (arenaRun && arenaRunning) {
-                    stopActiveArena();
-                    return;
-                  }
-                  void studio.stop(studio.status.job.threadId ?? primaryThread.id);
-                }}
+                onStop={stopArenaBroadcast}
               />
             }
           />

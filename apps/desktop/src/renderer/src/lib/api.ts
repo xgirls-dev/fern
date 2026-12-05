@@ -1150,7 +1150,7 @@ export interface ArenaLaneState {
 
 export interface ArenaRunSnapshot {
   id: string;
-  status: "running" | "complete" | "stopped";
+  status: "running" | "complete" | "failed" | "stopped";
   startedAt: number;
   left: ArenaLaneState;
   right: ArenaLaneState;
