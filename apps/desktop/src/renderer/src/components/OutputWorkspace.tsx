@@ -26,6 +26,8 @@ interface Props {
   onSetupModel?: () => void;
   onCreateImage?: () => void;
   referenceImage?: string;
+  revealImage?: string;
+  onImageRevealed?: () => void;
 }
 interface View {
   query: string;
@@ -52,6 +54,8 @@ export function OutputWorkspace({
   onSetupModel,
   onCreateImage,
   referenceImage,
+  revealImage,
+  onImageRevealed,
 }: Props) {
   const [view, setView] = useState<View>(
     () =>
@@ -80,6 +84,7 @@ export function OutputWorkspace({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const revealButton = useRef<HTMLButtonElement>(null);
   const galleryFocus = useRef<HTMLElement>(null);
   const createTrigger = useRef<HTMLButtonElement>(null);
   const deleteTrigger = useRef<HTMLButtonElement>(null);
@@ -110,6 +115,17 @@ export function OutputWorkspace({
     resetScroll.current = true;
   };
   const gallery = mode === "library" || view.gallery;
+  useLayoutEffect(() => {
+    if (!revealImage || revealImage !== preview?.name) return;
+    if (view.gallery) {
+      setView((current) => ({ ...current, gallery: false }));
+    } else if (comparing) {
+      setComparing(false);
+    } else if (revealButton.current) {
+      revealButton.current.focus({ preventScroll: true });
+      onImageRevealed?.();
+    }
+  }, [comparing, onImageRevealed, preview?.name, revealImage, view.gallery]);
   const sorted = useMemo(() => gallery ? [...images].sort((a, b) =>
     view.sort === "newest" ? b.mtime - a.mtime : a.mtime - b.mtime,
   ) : [], [gallery, images, view.sort]);
@@ -183,6 +199,7 @@ export function OutputWorkspace({
                 />
               ) : (
                 <button
+                  ref={revealButton}
                   className="stage-image-button"
                   type="button"
                   onClick={onOpenLightbox}
@@ -203,6 +220,7 @@ export function OutputWorkspace({
                 <strong>Preview unavailable</strong>
                 <span>Retry, or open the output folder from Image actions.</span>
                 <Button
+                  ref={revealButton}
                   variant="secondary"
                   onClick={() => {
                     setFailed(false);

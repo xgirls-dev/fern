@@ -208,6 +208,8 @@ export function App() {
   const clearChatFocusRequest = useCallback(() => setChatFocusRequested(false), []);
   const [chatFindRequest, setChatFindRequest] = useState<{ threadId: string; query: string } | null>(null);
   const clearChatFindRequest = useCallback(() => setChatFindRequest(null), []);
+  const [imageReveal, setImageReveal] = useState<{ threadId: string; name: string } | null>(null);
+  const clearImageReveal = useCallback(() => setImageReveal(null), []);
   const [computeFocusRequest, setComputeFocusRequest] = useState(0);
   const [computeReturnSection, setComputeReturnSection] = useState<"text" | "video">("text");
   useEffect(() => { saveLastWorkspace(activeSection); }, [activeSection]);
@@ -364,6 +366,14 @@ export function App() {
     setSelectedClipId(clipId);
     selectVideoThread(threadId);
   }, [selectVideoThread, setSelectedClipId]);
+  const imageThreadIds = useMemo(() => new Set(studio.threads.map((thread) => thread.id)), [studio.threads]);
+  const openImageThread = useCallback((image: ImageRecord) => {
+    const { threadId } = image;
+    if (!threadId || !imageThreadIds.has(threadId)) return;
+    studio.selectThread(threadId, image);
+    setImageReveal({ threadId, name: image.name });
+    setActiveSection("create");
+  }, [imageThreadIds, studio.selectThread]);
   const openVideoModels = useCallback(() => { setModelCategory("video"); setActiveSection("models"); }, []);
   const openTextModels = useCallback(() => { setModelCategory("text"); setActiveSection("models"); }, []);
   const animateImage = async (image: ImageRecord) => {
@@ -1293,6 +1303,8 @@ export function App() {
                         onDelete={deleteImage}
                         onOpenImage={openImage}
                         mode="create"
+                        revealImage={activeSection === "create" && imageReveal?.threadId === studio.activeThread.id ? imageReveal.name : undefined}
+                        onImageRevealed={clearImageReveal}
                         onSetupModel={imageSetupNeeded ? () => openModelSetup("image") : undefined}
                         preview={studio.preview}
                         referenceImage={studio.referenceImage || undefined}
@@ -1454,10 +1466,12 @@ export function App() {
                 filter={libraryFilter}
                 onFilterChange={setLibraryFilter}
                 images={studio.status?.images ?? []}
+                imageThreadIds={imageThreadIds}
                 videos={video.clips ?? []}
                 videoThreadIds={videoThreadIds}
                 audioTakes={libraryAudioTakes}
                 onOpenImage={openImage}
+                onOpenImageThread={openImageThread}
                 onOpenVideoClip={openVideoClip}
                 onOpenAudioTake={openAudioTake}
                 onRecheckAudio={tts.retryStatus}

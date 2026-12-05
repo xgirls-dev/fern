@@ -203,7 +203,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [referenceLoading, setReferenceLoading] = useState(true);
   const referenceRevision = useRef(0);
   const [preview, setPreviewState] = useState<ImageRecord | null>(null);
-  const [previewedJobId, setPreviewedJobId] = useState("");
+  const previewedJobIdRef = useRef("");
+  const receivedImageStatus = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [pendingImage, setPendingImage] = useState(loadPendingImageRequest);
   const pendingImageRef = useRef(pendingImage);
@@ -218,7 +219,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [resetRevision, setResetRevision] = useState(0);
   const settingsRef = useRef(settings);
   const previewRef = useRef(preview);
-  const previewedJobIdRef = useRef(previewedJobId);
   const previousJobStatusRef = useRef<string>("idle");
   const refreshingRef = useRef(false);
   const refreshQueuedRef = useRef(false);
@@ -227,7 +227,6 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   const [imagePollingActive, setImagePollingActiveState] = useState(true);
   settingsRef.current = settings;
   previewRef.current = preview;
-  previewedJobIdRef.current = previewedJobId;
 
   const commitWorkspace = useCallback(
     (update: (current: ThreadWorkspace) => ThreadWorkspace) => {
@@ -412,13 +411,22 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
   );
 
   const selectThread = useCallback(
-    (id: string) => {
+    (id: string, image?: ImageRecord) => {
       const thread = workspaceRef.current.threads.find(
         (candidate) => candidate.id === id,
       );
-      if (!thread || id === workspaceRef.current.activeId) return;
-      commitWorkspace((current) => ({ ...current, activeId: id }));
-      setPreviewState(null);
+      if (!thread) return;
+      const switching = id !== workspaceRef.current.activeId;
+      if (!switching && !image) return;
+      commitWorkspace((current) => ({
+        ...current,
+        activeId: id,
+        threads: image ? current.threads.map((candidate) =>
+          candidate === thread ? { ...candidate, previewName: image.name } : candidate,
+        ) : current.threads,
+      }));
+      setPreviewState(image ?? null);
+      if (!switching) return;
       setReferenceImageState("");
       setReferenceLoading(true);
       setError(null);
@@ -570,6 +578,8 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       }
       setStatus((current) => reuseUnchangedStatus(current, data));
       setConnectionError(null);
+      const firstStatus = !receivedImageStatus.current;
+      receivedImageStatus.current = true;
 
       let recovered = null;
       if (waiting && waiting === pendingImageRef.current) {
@@ -600,18 +610,21 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       const output = recovered?.output ?? data.job.output;
       const outputJobId = recovered?.output ? recovered.id : data.job.id;
       if (output && outputJobId !== previewedJobIdRef.current) {
-        if (output.threadId) {
+        previewedJobIdRef.current = outputJobId ?? "";
+        const owner = workspaceRef.current.threads.find((thread) => thread.id === output.threadId);
+        // A completed job can remain in the service snapshot after a renderer reload.
+        const keepSavedPreview = firstStatus && !recovered && data.job.status !== "running" && owner?.previewName;
+        if (owner && !keepSavedPreview) {
           commitWorkspace((current) => ({
             ...current,
             threads: current.threads.map((thread) =>
-              thread.id === output.threadId
+              thread.id === owner.id
                 ? { ...thread, previewName: output.name, updatedAt: Date.now() }
                 : thread,
             ),
           }));
         }
-        setPreviewedJobId(outputJobId ?? "");
-        if (output.threadId === selected.id) {
+        if (!keepSavedPreview && output.threadId === selected.id) {
           setPreviewState(output);
           return true;
         }
@@ -623,10 +636,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
       if (refreshed && currentPreview) {
         if (imageRecordChanged(currentPreview, refreshed))
           setPreviewState(refreshed);
-      } else if (
-        output?.threadId !== selected.id ||
-        outputJobId === previewedJobIdRef.current
-      ) {
+      } else {
         setPreviewState(
           images.find((image) => image.name === selected.previewName) ??
             images[0] ??
@@ -1166,7 +1176,7 @@ export function useStudio(computeDevice: "GPU" | "CPU" = "GPU") {
     commitWorkspace(() => ({ activeId: thread.id, threads: [thread] }));
     setReferenceImageState("");
     setPreviewState(null);
-    setPreviewedJobId("");
+    previewedJobIdRef.current = "";
     setError(null);
     setNotice(null);
     setRequestIssue(null);

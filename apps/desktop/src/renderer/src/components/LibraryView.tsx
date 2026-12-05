@@ -37,10 +37,12 @@ interface LibraryViewProps {
   filter: LibraryFilter;
   onFilterChange: (filter: LibraryFilter) => void;
   images: ImageRecord[];
+  imageThreadIds: ReadonlySet<string>;
   videos: VideoClip[];
   videoThreadIds: ReadonlySet<string>;
   audioTakes: LibraryAudioTake[];
   onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
+  onOpenImageThread: (image: ImageRecord) => void;
   onOpenVideoClip: (threadId: string, clipId: string) => void;
   onOpenAudioTake: (threadId: string, name: string) => void;
   onRecheckAudio: () => Promise<boolean>;
@@ -77,6 +79,7 @@ function LibraryImageTile({
   selected,
   onToggleSelect,
   onOpen,
+  onOpenThread,
 }: {
   image: ImageRecord;
   ordinal: number;
@@ -84,6 +87,7 @@ function LibraryImageTile({
   selected: boolean;
   onToggleSelect: () => void;
   onOpen: () => void;
+  onOpenThread?: () => void;
 }) {
   const [failedUrl, setFailedUrl] = useState<string>();
   const [failedThumbnail, setFailedThumbnail] = useState<string>();
@@ -94,6 +98,7 @@ function LibraryImageTile({
   const source = thumbnail ? resolveAssetUrl(thumbnail) : original;
   const failed = !thumbnail && failedUrl === original;
   const subject = image.prompt?.trim().replace(/\s+/g, " ").slice(0, 140);
+  const label = subject ? `${subject} · ${image.name}` : image.name;
   const copyTimer = useRef<number | null>(null);
   useEffect(() => () => { if (copyTimer.current !== null) window.clearTimeout(copyTimer.current); }, []);
 
@@ -103,7 +108,7 @@ function LibraryImageTile({
         type="button"
         className="library-card-media thumb"
         onClick={selecting ? onToggleSelect : onOpen}
-        aria-label={`${selecting ? "Select" : "Review"} image ${ordinal}: ${subject ? `${subject} · ` : ""}${image.name}`}
+        aria-label={`${selecting ? "Select" : "Review"} image ${ordinal}: ${label}`}
         aria-pressed={selecting ? selected : undefined}
       >
         {selecting ? (
@@ -141,6 +146,11 @@ function LibraryImageTile({
           </span>
         </div>
         <div className="library-card-actions">
+          {!selecting && onOpenThread ? <IconButton
+            aria-label={`Open Image thread for ${label}`}
+            title="Open original thread"
+            onClick={onOpenThread}
+          ><OpenThread size={14} aria-hidden="true" /></IconButton> : null}
           <IconButton
             className={`prompt-copy${copied ? " is-copied" : ""}`}
             onClick={async (event) => {
@@ -508,10 +518,12 @@ export function LibraryView({
   filter,
   onFilterChange,
   images,
+  imageThreadIds,
   videos,
   videoThreadIds,
   audioTakes,
   onOpenImage,
+  onOpenImageThread,
   onOpenVideoClip,
   onOpenAudioTake,
   onRecheckAudio,
@@ -832,6 +844,8 @@ export function LibraryView({
                         selected={selected.has(item.key)}
                         onToggleSelect={() => toggleSelection(item.key)}
                         onOpen={() => onOpenImage(item.image, visibleImages)}
+                        onOpenThread={item.image.threadId && imageThreadIds.has(item.image.threadId)
+                          ? () => onOpenImageThread(item.image) : undefined}
                       />
                     );
                   }

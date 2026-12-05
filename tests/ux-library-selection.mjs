@@ -4,6 +4,7 @@ import { fixture } from './ui-fixture.mjs';
 
 const { page, state, errors, close } = await fixture({ imageCount: 4 });
 try {
+  const sampleImage = state.images[0];
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'Select', exact: true }).click();
   await page.getByRole('button', { name: /^Select.*audit-1\.png$/, exact: true }).click();
@@ -46,6 +47,50 @@ try {
   assert.equal(state.images.length, 0, 'confirming the remaining images empties the library');
 
   const button = (name) => page.getByRole('button', { name, exact: true });
+  const imagePrompt = page.getByRole('textbox', { name: 'Image prompt' });
+  const sourceImageDraft = 'Unsent draft from the original Image thread';
+  const createImage = async () => {
+    await button('Create').click();
+    await page.getByRole('menuitem', { name: 'Image', exact: true }).click();
+    await expect(imagePrompt).toBeVisible();
+  };
+  await createImage();
+  await imagePrompt.fill(sourceImageDraft);
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem('fern-threads:v1'));
+    return saved?.threads.find((item) => item.id === saved.activeId)?.settings.prompt;
+  })).toBe(sourceImageDraft);
+  const imageThreadId = await page.evaluate(() => JSON.parse(localStorage.getItem('fern-threads:v1')).activeId);
+  state.images = [
+    { ...sampleImage, name: 'newer.png', prompt: 'Newer Image render', threadId: imageThreadId, mtime: 100 },
+    { ...sampleImage, name: 'older.png', prompt: 'Older Image render', threadId: imageThreadId, mtime: 90 },
+    { ...sampleImage, name: 'orphan.png', prompt: 'Orphan Image render', threadId: 'removed-thread', mtime: 80 },
+    { ...sampleImage, name: 'import.png', prompt: 'Imported Image', threadId: undefined, mtime: 70 },
+  ];
+  await button('Thread images 2').click();
+  state.job = { id: 'previous-image-job', threadId: imageThreadId, status: 'complete', logs: [], output: state.images[0] };
+  await createImage();
+  await imagePrompt.fill('Unrelated Image draft');
+  await button('Library').click();
+  await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
+  await page.reload();
+  await button('Images 4').click();
+  await expect(page.getByRole('button', { name: /^Review image.*Orphan Image render/ })).toBeVisible();
+  await expect(button('Open Image thread for Orphan Image render · orphan.png')).toHaveCount(0);
+  await expect(button('Open Image thread for Imported Image · import.png')).toHaveCount(0);
+  await button('Open Image thread for Older Image render · older.png').press('Enter');
+  await expect(imagePrompt).toHaveValue(sourceImageDraft);
+  const olderPreview = button('Open preview of Older Image render');
+  await expect(olderPreview).toBeFocused();
+  await page.reload();
+  await expect(olderPreview).toBeVisible();
+  await expect(imagePrompt).toHaveValue(sourceImageDraft);
+  await button('Library').click();
+  await button('Images 4').click();
+  await button('Open Image thread for Newer Image render · newer.png').press('Enter');
+  await expect(button('Open preview of Newer Image render')).toBeFocused();
+  await expect(imagePrompt).toHaveValue(sourceImageDraft);
+
   const motion = page.getByRole('textbox', { name: 'Motion prompt' });
   const createVideo = async () => {
     await button('Create').click();
@@ -97,5 +142,5 @@ try {
   await expect(missingCard.getByText('Video file unavailable', { exact: true })).toHaveCount(0);
   await expect(missingCard.locator('video')).toHaveCount(1);
   assert.deepEqual(errors, []);
-  console.log('Library restores focus after deletion and opens the exact saved video in its original thread.');
+  console.log('Library restores focus after deletion and opens exact images and video clips in their original threads.');
 } finally { await close(); }
