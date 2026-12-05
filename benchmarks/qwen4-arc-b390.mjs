@@ -98,7 +98,10 @@ try {
   assert(/\bb390\b/i.test(report.system.gpu ?? ""), "The Arc B390 benchmark requires an Arc B390 as the primary GPU.");
   const before = await api("text/status");
   const entry = before.recommendedModels.find(model => model.id === modelId);
-  assert(entry && !entry.installed && entry.bytes === model.files.reduce((total, file) => total + file.size, 0));
+  assert(entry, `Fern ${report.version} does not list ${model.name}. Use a package built from the same revision as this benchmark.`);
+  assert(!entry.installed, "The benchmark requires a fresh Fern profile.");
+  assert.equal(entry.bytes, model.files.reduce((total, file) => total + file.size, 0),
+    "The packaged and benchmark model catalogs disagree about the pinned download size.");
   const installStart = performance.now();
   await api("text/models/install", { modelId });
   const installation = await until(async () => {

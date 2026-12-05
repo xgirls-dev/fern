@@ -56,6 +56,8 @@ First loads can take longer while Fern downloads an engine or compiles a model f
 
 Use a local OpenVINO text model or a compatible instruction-tuned GGUF. Attach an image to ask about it. When importing a GGUF through **Models → Text → Import GGUF**, select the matching `mmproj` file alongside the language model to enable vision. **Instant** and **Reasoning** are available on models that support both modes.
 
+Current Windows and Linux x86-64 builds from `main` include **Qwen4-35B-A3B · OpenVINO INT4** in **Models → Text**. This experimental text and vision model uses OpenVINO’s official day-zero export. Fern verifies the 40.44 GB download and installs a dedicated runtime. The published v0.1.54 installer includes the earlier Vulkan integration. [OpenVINO model card](https://huggingface.co/OpenVINO/Qwen4-35B-A3B-int4-ov) · [Arc B390 benchmark](benchmarks/qwen4-arc-b390.md)
+
 With a compatible tool-capable vision model, Chat can call Fern's image generator. Fern adds the results to the thread and **Images**, then sends the first image back to the chat model for inspection. **Image checked** appears once the inspection succeeds. Recent images can be used on follow-up turns. Choose **Include this image again** to bring an older image back into context.
 
 Set the context length in tokens for GGUF chats. Fern starts at **8,192 tokens** or the model's declared maximum, whichever is lower. The prompt and response share that window. When a conversation outgrows the available context, Fern summarizes earlier turns for the model and keeps the original transcript in the thread. Response details show the backend, device, and context usage. Image generation in Chat needs GPU memory for both the language and image models.
