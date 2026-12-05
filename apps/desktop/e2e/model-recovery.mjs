@@ -116,17 +116,22 @@ async function launch() {
   });
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), Boolean(packaged));
   await expect.poll(async () => {
-    for (const window of app.windows()) {
-      if (await window.evaluate(() => typeof window.studio?.getApiBaseUrl === "function").catch(() => false)) {
-        page = window;
+    const count = await app.evaluate(({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows();
+      for (const window of windows) window.webContents.setBackgroundThrottling(false);
+      return windows.length;
+    }).catch(() => 0);
+    if (!count) return false;
+    for (const candidate of app.windows()) {
+      const base = await candidate.evaluate(() => window.studio?.getApiBaseUrl?.() ?? null).catch(() => null);
+      if (base) {
+        page = candidate;
+        api = base;
         return true;
       }
     }
     return false;
   }, { timeout: 180_000 }).toBe(true);
-  const window = await app.browserWindow(page);
-  await window.evaluate(browser => browser.webContents.setBackgroundThrottling(false));
-  api = await page.evaluate(() => window.studio.getApiBaseUrl());
 }
 
 try {
