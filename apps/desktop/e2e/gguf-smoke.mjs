@@ -2,7 +2,8 @@ import { chooseSelectOption } from "../../../tests/select-option.mjs";
 import { chooseMessageAction, savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +50,107 @@ async function makeImage(page, color) {
     return canvas.toDataURL("image/png").split(",")[1];
   }, color);
   return { name: "shapes.png", mimeType: "image/png", buffer: Buffer.from(data, "base64") };
+}
+
+async function verifyAttachmentContext(page, { api, status, modelId, backend, captureWindow, artifacts }) {
+  const call = (route, body) => chatApi(page, api, `/api/text/${route}`, body);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const threadId = `text-thread-context-${randomUUID()}`;
+  const title = "Harbor references";
+  const selected = { name: `shapes-${randomUUID()}.png`, prompt: "Two colored shapes on a plain background.",
+    modelLabel: "Context test image", width: 384, height: 384 };
+  const png = (await makeImage(page, "#2255ee")).buffer;
+  const { image: missing } = await call("images", { image: `data:image/png;base64,${png.toString("base64")}` });
+  const data = path.join(dataRoot, "data");
+  await rm(path.join(data, "references", missing));
+  const outputs = path.join(dataRoot, "outputs");
+  await mkdir(outputs, { recursive: true });
+  await writeFile(path.join(outputs, selected.name), png);
+  const galleryPath = path.join(data, "flux2_gallery.json");
+  const gallery = JSON.parse(await readFile(galleryPath, "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return '{"images":{}}';
+  }));
+  gallery.images[selected.name] = { ...selected, threadId, source: "chat" };
+  await writeFile(galleryPath, JSON.stringify(gallery));
+
+  const passage = "The harbor call sign is ORCHID-42.";
+  const { document } = await call("documents", {
+    name: "Harbor notes.txt", content: Buffer.from(passage).toString("base64"),
+  });
+  const workspace = await savedTextWorkspace(page);
+  const createdAt = Date.now();
+  const contextSize = workspace.threads.find(thread => thread.id === workspace.activeId)?.contextSize;
+  await savedTextWorkspace(page, { ...workspace, activeId: threadId, activePane: "primary", threads: [...workspace.threads, {
+    id: threadId, title, updatedAt: createdAt, modelId, temperature: 0, mode: "instant", maxNewTokens: 48,
+    contextSize, draft: "", documents: [document], messages: [
+      { id: "missing-upload", role: "user", image: missing, content: "Keep the older attachment in this conversation.", createdAt },
+      { id: "missing-reply", role: "assistant", status: "complete", content: "Understood.", createdAt },
+      { id: "shape-prompt", role: "user", content: "Draw two colored shapes.", createdAt },
+      { id: "shape-reply", role: "assistant", status: "complete", content: "Here are two shapes.", generatedImage: selected, createdAt },
+    ],
+  }] });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await button("Duplicate chat").click();
+  const copiedTitle = page.getByRole("heading", { name: `${title} (copy)`, exact: true });
+  await expect(copiedTitle).toBeVisible();
+  await page.locator(`[data-chat-image="${selected.name}"]`)
+    .getByRole("button", { name: "Include this image again", exact: true }).click();
+  await page.getByRole("textbox", { name: "Message", exact: true }).fill(
+    "What color is the circle, and what is the harbor call sign? Use the image for the color and the document for the call sign.",
+  );
+  const posted = page.waitForResponse(response => response.request().method() === "POST" && response.url() === `${api}/api/text/generate`);
+  await button("Send message").press("Enter");
+  const response = await posted;
+  assert.equal(response.status(), 202, await response.text());
+  const request = response.request().postDataJSON();
+  assert.notEqual(request.threadId, threadId);
+  assert.deepEqual(request.documentIds, [document.id]);
+  assert.equal(request.messages.at(-1).includedImage, selected.name);
+  assert.equal(request.messages.at(-1).imageThreadId, threadId);
+  let job;
+  await expect.poll(async () => {
+    job = (await status()).job;
+    if (job.id !== request.requestId) return false;
+    if (job.status === "failed") throw Error(job.error);
+    return job.status === "complete";
+  }, { timeout: 180_000, intervals: [250, 500, 1000] }).toBe(true);
+  const { result } = job;
+  assert.equal(result.backend, backend);
+  assert.equal(result.device, "GPU");
+  assert.match(result.text, /\bblue\b/i);
+  assert.match(result.text, /\bORCHID-42\b/i);
+  assert.equal(result.context.images, 1);
+  assert.deepEqual(result.context.imageNames, [selected.name]);
+  assert.equal(result.context.reusedImageName, selected.name);
+  assert.equal(result.context.unavailableImages, 1);
+  const source = result.documentSources?.[0];
+  assert.equal(source?.reference.documentId, document.id);
+  assert.match(source.excerpt, /ORCHID-42/);
+  await expect.poll(async () => {
+    const saved = (await savedTextWorkspace(page)).threads.find(thread => thread.id === request.threadId);
+    return saved?.messages.at(-1)?.metrics?.context;
+  }).toEqual(result.context);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(copiedTitle).toBeVisible();
+  const reply = page.locator(`[data-chat-message="response-${job.id}"]`);
+  await reply.getByRole("button", { name: "Context details", exact: true }).click();
+  const details = reply.getByRole("region", { name: "Response details", exact: true });
+  await expect(details).toContainText(`Selected image used for this reply · ${selected.prompt}`);
+  await expect(details).toContainText("1 earlier image was unavailable when this reply ran.");
+  await reply.getByText("Document sources", { exact: true }).click();
+  await reply.getByRole("button", { name: `Open source [${source.number}], ${source.name}, ${source.location}`, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: document.name, exact: true });
+  await expect(dialog.locator("mark")).toContainText(passage);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await writeFile(path.join(artifacts, "gemma-4-e4b-attachment-context.png"), await captureWindow());
+  await writeFile(path.join(artifacts, "gemma-4-e4b-attachment-context.json"), JSON.stringify({
+    sourceRevision: process.env.GITHUB_SHA ?? null, backend, device: result.device,
+    answer: result.text, context: result.context, source: { name: source.name, excerpt: source.excerpt },
+    copiedFrom: threadId, sameContextAfterReload: true, openedSourceAfterReload: true,
+  }, null, 2) + "\n");
+  console.log(`Copied chat kept its image and source details on ${backend}.`);
 }
 
 let app;
@@ -223,6 +325,8 @@ try {
   await expect(page.locator(".text-message--streaming")).toHaveCount(0);
   const screenshot = await captureWindow();
 
+  await verifyAttachmentContext(page, { api, status, modelId: installed.id,
+    backend: mac ? textBackend : "Vulkan", captureWindow, artifacts });
   await chatApi(page, api, "/api/text/models/unload", { modelId: installed.id });
   await openThread();
   await measureCachedConversation(page, async () => (await status()).job, {
