@@ -79,13 +79,15 @@ try {
   const document = async (name, content) => (await call("documents", {
     name, content: Buffer.from(content).toString("base64"),
   })).document;
-  const notes = await document("Harbor.txt", "The harbor lighthouse signal is two green flashes. ".repeat(80));
+  // The OpenVINO request uses its default document budget. Fill it with
+  // matching excerpts so the unrelated attachment is left out of the reply.
+  const notes = await document("Harbor.txt", "The harbor lighthouse signal is two green flashes. ".repeat(340));
   const archive = await document("Archive.txt", "Preserved fruit varieties include quince, plum, and apricot.");
 
   const createdAt = Date.now() - 60_000;
   await savedTextWorkspace(page, { activeId: threadId, activePane: "primary", threads: [{
     id: threadId, title, draft: "", modelId: model.id, updatedAt: createdAt,
-    systemPrompt: "", temperature: 0, contextSize: 1024, maxNewTokens: 8, documents: [notes, archive],
+    systemPrompt: "", temperature: 0, maxNewTokens: 8, documents: [notes, archive],
     messages: [
       ...uploaded.flatMap((image, index) => [
         { id: `upload-${index}`, role: "user", image, content: "Look at this image.", createdAt },
@@ -133,12 +135,13 @@ try {
     omittedImages: 1, unavailableImages: 2, reusedImageName: selected.name };
   report.context = result.context;
   assert.deepEqual(result.context, expected, `Unexpected image context (oldest upload ${blue}).`);
-  assert.deepEqual(result.omittedDocumentNames, [archive.name]);
-  const source = result.documentSources[0];
+  const source = result.documentSources?.[0];
+  report.documents = { included: source?.name, omitted: result.omittedDocumentNames ?? [] };
+  assert.deepEqual(report.documents.omitted, [archive.name]);
+  assert(source, "Expected the selected document passage in the response.");
   assert.equal(source.reference.documentId, notes.id);
   assert.match(source.excerpt, /two green flashes/);
   report.runtime = residentModel.openvinoTarget;
-  report.documents = { included: source.name, omitted: result.omittedDocumentNames };
   console.log("The native worker returned four distinct images and verified document sources.");
 
   const reply = page.getByRole("log", { name: "Conversation" }).getByRole("article", { name: "Model response" }).last();
