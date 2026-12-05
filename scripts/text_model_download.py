@@ -33,6 +33,9 @@ REQUIRED_MODEL_FILES = (
 MINIMUM_FREE_BYTES = 512 * 1024 * 1024
 INSTALL_MARKER = ".fern-text-model.json"
 PREPARING_MODEL_FILES = "Preparing downloaded model files…"
+WAITING_FOR_MODEL_FILES = "Waiting for Windows to release model files…"
+# MoveFileEx can report access denied, a sharing or lock violation, or an open memory mapping.
+_WINDOWS_REPLACE_RETRY_ERRORS = frozenset({5, 32, 33, 1224})
 
 
 class TextModelDownloadPaused(Exception):
@@ -72,6 +75,29 @@ def _measure(timings: ModelInstallTimings | None, stage: str):
 def check_download_pause(pause: Event | None) -> None:
     if pause is not None and pause.is_set():
         raise TextModelDownloadPaused()
+
+
+def _publish_repaired_files(
+    stage: Path, folder: Path, files: set[str], progress: Callable[[str], None],
+) -> None:
+    delays = iter((0.05, 0.1, 0.2, 0.4, 0.8, 1.0))
+    waiting = False
+    # Share one retry budget across all files and publish the marker last.
+    for name in (*sorted(files), INSTALL_MARKER):
+        while True:
+            try:
+                os.replace(stage / name, folder / name)
+                break
+            except OSError as error:
+                if getattr(error, "winerror", None) not in _WINDOWS_REPLACE_RETRY_ERRORS:
+                    raise
+                delay = next(delays, None)
+                if delay is None:
+                    raise
+                if not waiting:
+                    progress(WAITING_FOR_MODEL_FILES)
+                    waiting = True
+                time.sleep(delay)
 
 
 def catalog() -> dict:
@@ -468,9 +494,7 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
     if repair:
         try:
             with _measure(timings, "publishMs"):
-                for name in sorted(model_package_files(spec) - reused):
-                    os.replace(stage / name, folder / name)
-                os.replace(stage / INSTALL_MARKER, marker)
+                _publish_repaired_files(stage, folder, model_package_files(spec) - reused, progress)
         except OSError as error:
             raise RuntimeError("Fern could not replace the files. Close any other app using the model and retry.") from error
         for name in reused | {f"{item['path']}.part" for item in files}:

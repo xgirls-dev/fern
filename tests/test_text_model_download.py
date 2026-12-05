@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -159,6 +160,82 @@ class TextModelDownloadTests(unittest.TestCase):
             self.assertEqual(model.read_bytes(), content)
             self.assertTrue(download.installed_model(model_id, root))
             convert.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows file sharing semantics")
+    def test_repair_retries_a_real_windows_file_lock_without_redownloading(self):
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_file = kernel32.CreateFileW
+        open_file.argtypes = (
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        )
+        open_file.restype = wintypes.HANDLE
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+        model_id = "qwen2.5-0.5b-instruct-gguf"
+        spec = download.model_spec(model_id)
+        content = b"verified content"
+        spec["files"] = [{**spec["files"][0], "size": len(content), "digest": hashlib.sha256(content).hexdigest()}]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(download, "model_spec", return_value=spec),
+            patch.object(download.urllib.request, "urlopen", return_value=FakeResponse(content, 200)) as fetch,
+            patch.object(download, "inspect_model"),
+        ):
+            root = Path(directory).resolve()
+            folder = download.install_model(model_id, root, lambda _: None)
+            model = folder / spec["modelFile"]
+            marker = folder / download.INSTALL_MARKER
+            metadata = marker.read_bytes()
+            model.write_bytes(b"damaged")
+            staged = root / (spec["folder"] + ".download") / model.name
+            staged.parent.mkdir()
+            staged.write_bytes(content)
+            fetch.reset_mock()
+
+            # GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
+            # Omitting FILE_SHARE_DELETE prevents replacing the destination.
+            handle = open_file(str(model), 0x80000000, 0x3, None, 3, 0x80, None)
+            if handle == ctypes.c_void_p(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+
+            def release_file() -> None:
+                nonlocal handle
+                if handle is not None:
+                    self.assertTrue(close_handle(handle))
+                    handle = None
+
+            phases = []
+
+            def release_on_retry(phase: str) -> None:
+                phases.append(phase)
+                if phase == download.WAITING_FOR_MODEL_FILES:
+                    release_file()
+
+            try:
+                with self.assertRaises(OSError) as blocked:
+                    os.replace(staged, model)
+                self.assertIn(blocked.exception.winerror, {5, 32, 33, 1224})
+                with patch.object(download.time, "sleep") as delay:
+                    with self.assertRaisesRegex(RuntimeError, "Close any other app using the model"):
+                        download.install_model(model_id, root, lambda _: None, repair=True)
+                    self.assertEqual(delay.call_count, 6)
+                self.assertEqual(model.read_bytes(), b"damaged")
+                self.assertEqual(staged.read_bytes(), content)
+                self.assertEqual(marker.read_bytes(), metadata)
+
+                self.assertEqual(download.install_model(model_id, root, release_on_retry, repair=True), folder)
+                self.assertEqual(phases.count(download.WAITING_FOR_MODEL_FILES), 1)
+                self.assertEqual(model.read_bytes(), content)
+                self.assertFalse(staged.exists())
+                self.assertEqual(marker.read_bytes(), metadata)
+                fetch.assert_not_called()
+            finally:
+                release_file()
 
     def test_repair_reuses_verified_gguf_and_replaces_same_length_corruption(self):
         model_id = "gemma-4-e4b-gguf"
