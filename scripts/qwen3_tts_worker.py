@@ -46,7 +46,7 @@ def load_pipeline(model_dir: Path, device: str):
     global _PIPELINE_KEY, _PIPELINE
     if device.upper() == "AUTO":
         if not speech_devices()["GPU"]:
-            raise RuntimeError("No Intel GPU was detected by the OpenVINO speech runtime. Check the Intel graphics driver or select CPU in Preferences.")
+            raise RuntimeError("No supported Intel GPU is available. Check the Intel graphics driver or select CPU in Preferences.")
         device = "GPU"
         progress("Auto selected Intel GPU.")
     key = (str(model_dir.resolve()), device.upper())
