@@ -22,6 +22,16 @@ STORAGE_LOCK = threading.Lock()
 _ACTIVE_CACHE_WORKSPACES: set[Path] = set()
 
 
+def reserve_request(path: Path) -> bool:
+    """Record a request ID before work starts, including across service restarts."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("xb"):
+            return True
+    except FileExistsError:
+        return False
+
+
 @contextmanager
 def active_cache_workspace(cache_dir: Path, *, prefix: str) -> Iterator[Path]:
     """Protect temporary files from cache eviction until their owner exits."""

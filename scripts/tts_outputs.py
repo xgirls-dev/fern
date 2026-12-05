@@ -8,6 +8,8 @@ import wave
 from contextlib import suppress
 from pathlib import Path
 
+from storage_manager import reserve_request
+
 
 def valid_job_id(value: object) -> bool:
     # Existing sessions can have a millisecond timestamp instead of a UUID.
@@ -48,14 +50,7 @@ def publish_staged_take(outputs: Path, job_id: str) -> dict[str, str | int | flo
 
 
 def record_admission(data_dir: Path, job_id: str) -> bool:
-    directory = data_dir / "speech-requests"
-    directory.mkdir(parents=True, exist_ok=True)
-    try:
-        # Reserve the ID before starting inference so a restart cannot replay it.
-        with (directory / job_id).open("xb"):
-            return True
-    except FileExistsError:
-        return False
+    return reserve_request(data_dir / "speech-requests" / job_id)
 
 
 def read_take(path: Path, *, published_name: str | None = None) -> dict[str, str | int | float] | None:

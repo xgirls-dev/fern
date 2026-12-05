@@ -1,5 +1,6 @@
 """Regression coverage for text admission, cancellation and external model safety."""
 import base64
+import errno
 import hashlib
 import io
 import json
@@ -1161,7 +1162,7 @@ for line in sys.stdin:
         server = ThreadingHTTPServer(('127.0.0.1', 0), api.Handler)
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
-        def post(messages, request_id, path='/api/text/generate', *, expected_error=None, **extra):
+        def post(messages, request_id, path='/api/text/generate', *, expected_error=None, expected_code=None, **extra):
             data = {'requestId': request_id, 'threadId': 'text-thread-test', 'modelId': self.model['id'], 'messages': messages}
             data.update(extra)
             request = urllib.request.Request(f'http://127.0.0.1:{server.server_port}{path}', data=json.dumps(data).encode(), headers={'Content-Type': 'application/json'})
@@ -1169,11 +1170,15 @@ for line in sys.stdin:
                 with urllib.request.urlopen(request) as response:
                     return response.status
             except urllib.error.HTTPError as error:
-                if expected_error is not None:
-                    self.assertEqual(json.load(error)["error"], expected_error)
+                if expected_error is not None or expected_code is not None:
+                    receipt = json.load(error)
+                    if expected_error is not None:
+                        self.assertEqual(receipt["error"], expected_error)
+                    if expected_code is not None:
+                        self.assertEqual(receipt["errorCode"], expected_code)
                 return error.code
         try:
-            with patch.object(api, 'TEXT_MODEL_REGISTRY', self.registry), patch.object(api, 'run_text_generation'), patch.object(api, 'text_runtime_snapshot', return_value={}), patch.object(api, 'start_qwen_turbo_setup') as start_qwen_setup, patch.dict(api.TEXT_JOB, {'status': 'idle'}, clear=True), patch.dict(api.TTS_JOB, {'status': 'idle'}), patch.dict(api.FLUX_JOB, {'status': 'idle', 'output': None}), patch.dict(api.QWEN_JOB, {'status': 'idle'}):
+            with patch.object(api, 'DATA_DIR', self.root), patch.object(api, 'TEXT_MODEL_REGISTRY', self.registry), patch.object(api, 'run_text_generation') as generate, patch.object(api, 'text_runtime_snapshot', return_value={}), patch.object(api, 'start_qwen_turbo_setup') as start_qwen_setup, patch.dict(api.TEXT_JOB, {'status': 'idle'}, clear=True), patch.dict(api.TTS_JOB, {'status': 'idle'}), patch.dict(api.FLUX_JOB, {'status': 'idle', 'output': None}), patch.dict(api.QWEN_JOB, {'status': 'idle'}):
                 gguf_model = {**self.model, "format": "gguf", "maxContextSize": 65_536, "installed": True,
                               "supportsTools": True, "supportsVision": True}
                 long_turn = {"role": "user", "content": "long input " * 2_000}
@@ -1211,9 +1216,22 @@ for line in sys.stdin:
                 with ThreadPoolExecutor(2) as pool:
                     results = list(pool.map(lambda i: post([{'role': 'user', 'content': 'hello'}], str(i)), range(2)))
                 self.assertEqual(sorted(results), [202, 400])
+                accepted = api.text_job_snapshot()["id"]
+                self.assertEqual(post([{"role": "user", "content": "hello"}], accepted, jobOnly=True), 202)
+                generate.assert_called_once()
                 self.assertEqual(post([], 'image', '/api/flux2/generate'), 409)
                 self.assertEqual(post([], 'audio', '/api/tts/generate'), 400)
                 self.assertEqual(post([], 'remove', '/api/text/models/remove'), 400)
+                # Reset process-local state while keeping the original admission receipt.
+                with patch.dict(api.TEXT_JOB, {"status": "idle"}, clear=True):
+                    for thread in ("text-thread-test", "text-thread-different"):
+                        self.assertEqual(post([{"role": "user", "content": "hello"}], accepted,
+                                              threadId=thread, expected_code="chat-request-replayed"), 409)
+                    with patch.object(api.storage_manager, "reserve_request", side_effect=OSError(errno.ENOSPC, "disk full")):
+                        self.assertEqual(post([{"role": "user", "content": "hello"}], "disk-full",
+                                              expected_code="chat-request-storage"), 503)
+                    self.assertEqual(api.text_job_snapshot(), {"status": "idle"})
+                    generate.assert_called_once()
                 api.TEXT_JOB['status'] = 'idle'
                 api.QWEN_JOB['status'] = 'setting_up'
                 self.assertEqual(post([{'role':'user','content':'hi'}], 'qwen-busy'), 400)
@@ -1291,7 +1309,8 @@ for line in sys.stdin:
             return urllib.request.urlopen(request)
 
         try:
-            with patch.object(api, "OUTPUTS", self.root), \
+            with patch.object(api, "DATA_DIR", self.root), \
+                 patch.object(api, "OUTPUTS", self.root), \
                  patch.object(self.registry, "snapshot", return_value=[model]), \
                  patch.object(api, "TEXT_MODEL_REGISTRY", self.registry), \
                  patch.object(api.gallery_store, "metadata_snapshot", return_value=library), \
