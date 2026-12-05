@@ -165,6 +165,7 @@ try {
   await expect(feed.getByRole("article", { name: "Your message" })).toHaveText(/^A prior prompt/);
 
   await button("Chat: OpenVINO vision").click();
+  await expect(page.getByTitle(/^Estimated context usage:/)).toHaveCount(0);
   const qwenDetails = reply.getByRole("region", { name: "Response details" });
   const imageCounts = [[], ["red.png"]];
   for (const [index, imageNames] of imageCounts.entries()) {
@@ -184,6 +185,7 @@ try {
     await expect(qwenDetails).toContainText("85 in / 8 out");
     await expect(qwenDetails).toContainText("Prompt processing 30 ms");
     await expect(qwenDetails).not.toContainText("token context");
+    await expect(page.getByTitle(/^Estimated context usage:/)).toHaveCount(0);
   }
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(reply).toContainText("Qwen4 reply 2");

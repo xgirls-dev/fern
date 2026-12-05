@@ -223,6 +223,7 @@ try {
     return saved?.messages.at(-1)?.metrics?.context;
   }).toEqual(expected);
   async function checkDetails() {
+    await expect(page.getByTitle(/^Estimated context usage:/)).toHaveCount(0);
     await reply.getByRole("button", { name: "Context details", exact: true }).click();
     const details = reply.getByRole("region", { name: "Response details", exact: true });
     await expect(details).toContainText(`OpenVINO · CPU · ${result.inputTokens} in / ${result.outputTokens} out`);

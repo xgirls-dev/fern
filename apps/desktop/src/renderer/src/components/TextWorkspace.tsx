@@ -1870,7 +1870,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
             <TextComposerMeter jobId={runningHere ? displayJobId ?? null : null}
               liveCharacters={replyContent.length + (replyReasoning?.length ?? 0)}
               messages={messages} draftCharacters={activeThread.draft.length}
-              systemCharacters={activeThread.systemPrompt.length} contextSize={tokenLimits.contextSize} />
+              systemCharacters={activeThread.systemPrompt.length} contextSize={selected?.format === "gguf" ? tokenLimits.contextSize : undefined} />
           </div>
           {showScrollButton && <TooltipIconButton ref={bindScrollLatestControl} shape="circle" className="text-scroll-latest"
             aria-label="Jump to latest message" tooltip="Jump to latest message" onClick={() => {

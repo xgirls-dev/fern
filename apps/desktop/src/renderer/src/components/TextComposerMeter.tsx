@@ -11,13 +11,15 @@ export function TextComposerMeter({ jobId, liveCharacters, messages, draftCharac
   messages: readonly TextMessage[];
   draftCharacters: number;
   systemCharacters: number;
-  contextSize: number;
+  contextSize?: number;
 }) {
   const timing = useRef<{ jobId: string; startedAt: number; firstTokenAt: number | null }>(null);
   const [live, setLive] = useState<{ jobId: string; ttft: string; tps: string; tokens: number } | null>(null);
+  const hasBudget = contextSize !== undefined && contextSize > 0;
   const { historyCharacters, lastMeasuredTokens } = useMemo(() => {
     let historyCharacters = 0;
     let lastMeasuredTokens = 0;
+    if (!hasBudget) return { historyCharacters, lastMeasuredTokens };
     for (const message of messages) {
       historyCharacters += message.content.length + (message.reasoning?.length ?? 0) + 16;
       if (message.status === "complete") {
@@ -25,7 +27,7 @@ export function TextComposerMeter({ jobId, liveCharacters, messages, draftCharac
       }
     }
     return { historyCharacters, lastMeasuredTokens };
-  }, [messages]);
+  }, [hasBudget, messages]);
 
   useEffect(() => {
     if (!jobId) {
@@ -52,7 +54,7 @@ export function TextComposerMeter({ jobId, liveCharacters, messages, draftCharac
       <span>TTFT {live.ttft} · {live.tps} tok/s · ~{live.tokens} tok</span>
     </span>;
   }
-  if (contextSize <= 0 || (!messages.length && !draftCharacters)) return null;
+  if (!hasBudget || (!messages.length && !draftCharacters)) return null;
   const estimate = Math.ceil((historyCharacters + draftCharacters + systemCharacters) / 4);
   const contextTokens = lastMeasuredTokens > 0
     ? Math.max(estimate, lastMeasuredTokens + Math.ceil(draftCharacters / 4))
