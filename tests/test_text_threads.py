@@ -329,6 +329,7 @@ os._exit(0)
         self.assertEqual(b.kwargs["images"], [])
         self.assertEqual(b.args[0].turns[-1]["content"], "Fresh conversation.")
         results = [call.args[0] for call in emit.call_args_list if call.args[0]["type"] == "result"]
+        self.assertEqual([reply.get("backend") for reply in results], ["OpenVINO", "OpenVINO"])
         self.assertEqual(results[0]["context"], {"images": 1, "imageNames": ["red.png"]})
         self.assertEqual(results[1]["context"], {"images": 0, "imageNames": []})
         self.assertNotIn("modelReadyMs", results[1]["runtimeTiming"])
@@ -378,6 +379,7 @@ os._exit(0)
         self.assertGreaterEqual(load_timing["runtimeSetupMs"], 0)
         self.assertGreaterEqual(load_timing["modelReadyMs"], 0)
         for reply in results[1:]:
+            self.assertEqual(reply.get("backend"), "OpenVINO")
             timing = reply["runtimeTiming"]
             self.assertEqual(timing["prefillMs"], 14)
             self.assertEqual(timing["decodeMs"], 7)

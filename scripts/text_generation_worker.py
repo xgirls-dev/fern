@@ -545,6 +545,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             finish_reason = reasons[0].name.lower() if reasons else None
             emit({
                 "type": "result",
+                "backend": "OpenVINO",
                 "device": device,
                 "text": output,
                 **({"documentSources": sources} if sources else {}),

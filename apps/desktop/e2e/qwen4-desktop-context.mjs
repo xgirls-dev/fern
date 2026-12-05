@@ -128,6 +128,7 @@ try {
   }, { timeout: 150_000, intervals: [250, 500, 1000] }).toBe(true);
   const { result, residentModel } = job;
   assert(result.outputTokens > 0);
+  assert.equal(result.backend, "OpenVINO");
   assert.equal(result.device, "CPU");
   assert.equal(residentModel.backend, "openvino");
   assert.match(residentModel.openvinoTarget.runtimeVersion, /^2027\.0\.0/);
@@ -142,6 +143,7 @@ try {
   assert.equal(source.reference.documentId, notes.id);
   assert.match(source.excerpt, /two green flashes/);
   report.runtime = residentModel.openvinoTarget;
+  report.backend = result.backend;
   console.log("The native worker returned four distinct images and verified document sources.");
 
   const reply = page.getByRole("log", { name: "Conversation" }).getByRole("article", { name: "Model response" }).last();
@@ -152,7 +154,7 @@ try {
   async function checkDetails() {
     await reply.getByRole("button", { name: "Context details", exact: true }).click();
     const details = reply.getByRole("region", { name: "Response details", exact: true });
-    await expect(details).toContainText(`${result.inputTokens} in / ${result.outputTokens} out`);
+    await expect(details).toContainText(`OpenVINO · CPU · ${result.inputTokens} in / ${result.outputTokens} out`);
     await expect(details).toContainText("4 images");
     await expect(details).toContainText("1 earlier image was left out of the model context.");
     await expect(details).toContainText("2 earlier images were unavailable when this reply ran.");
