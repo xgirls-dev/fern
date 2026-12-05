@@ -5,13 +5,13 @@ import { chooseMessageAction, fixture } from "./ui-fixture.mjs";
 const id = "text-thread-long-history";
 const otherId = "text-thread-short-history";
 const thresholdId = "text-thread-window-threshold";
-const messages = Array.from({ length: 384 }, (_, index) => ({
+const messages = Array.from({ length: 1152 }, (_, index) => ({
   id: `row-${index}`, role: index % 2 ? "assistant" : "user", createdAt: index + 1,
   content: index % 2
     ? `## Reply ${index}\n\n${"A self-contained paragraph to test a long conversation. ".repeat(14)}\n\n- Save the result.\n- Keep the notes.`
     : `Prompt ${index}`,
 }));
-messages[211].alternatives = [{ id: "old-211", role: "assistant", content: "The earlier revision mentions a silver lantern.", createdAt: 211 }];
+messages[595].alternatives = [{ id: "old-595", role: "assistant", content: "The earlier revision mentions a silver lantern.", createdAt: 595 }];
 
 const { page, state, errors, close } = await fixture({ builtRenderer: process.env.FERN_SCALE_BUILT === "1", firstRun: true, legacyTextWorkspace: { activeId: id, threads: [
   { id, title: "Long transcript", modelId: "local", messages },
@@ -42,12 +42,36 @@ async function find(query) {
 }
 
 try {
-  const previousTail = row("row-383");
+  const previousTail = row(`row-${messages.length - 1}`);
   await expect(previousTail).toBeVisible();
   await expect.poll(() => visiblePosition(previousTail)).toBe(true);
   const settledMountCount = await rows.count();
   assert(settledMountCount <= 96, `The latest view mounted ${settledMountCount} of ${messages.length} messages`);
-  assert.equal(await row("row-211").count(), 0);
+  assert.equal(await row("row-595").count(), 0);
+  const deferredGroups = feed.locator(".text-transcript-page-group[data-deferred]");
+  await expect(deferredGroups).toHaveCount(1);
+  await expect(deferredGroups.first()).toBeEmpty();
+  await expect(feed.locator("[data-chat-page]")).toHaveCount(64);
+  const heightError = await deferredGroups.first().evaluate((group) => {
+    const style = getComputedStyle(group);
+    const gap = Number.parseFloat(style.rowGap);
+    const pageHeight = Number.parseFloat(style.getPropertyValue("--chat-group-page-height"));
+    const gapCount = Number.parseFloat(style.getPropertyValue("--chat-group-gap-count"));
+    return Math.abs(group.getBoundingClientRect().height - pageHeight - gap * gapCount);
+  });
+  assert(heightError < 1, "A deferred group must reserve the full height of its pages and gaps");
+  await deferredGroups.first().evaluate((group) => {
+    const viewport = group.closest(".text-conversation");
+    viewport.scrollTop += group.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+  });
+  const middleGroup = feed.locator('[data-chat-group="1"]');
+  await expect.poll(() => middleGroup.evaluate((group) => {
+    const viewport = group.closest(".text-conversation").getBoundingClientRect();
+    return [...group.querySelectorAll("[data-chat-message]")].some((message) => {
+      const bounds = message.getBoundingClientRect();
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    });
+  })).toBe(true);
 
   await feed.focus();
   await feed.press("Home");
@@ -55,11 +79,12 @@ try {
   await expect.poll(() => visiblePosition(row("row-0"))).toBe(true);
   assert((await rows.count()) <= 96);
 
+  await expect(deferredGroups).toHaveCount(1);
   const comparison = await find("silver lantern");
   await expect(comparison).toContainText("The earlier revision mentions a silver lantern.");
   await expect(comparison).toContainText("Chat uses version 2");
   await page.keyboard.press("Escape");
-  await expect(row("row-211")).toContainText("Reply 211");
+  await expect(row("row-595")).toContainText("Reply 595");
 
   const watchedPages = await page.evaluateHandle(() => {
     const observe = IntersectionObserver.prototype.observe;
@@ -78,7 +103,7 @@ try {
   await button("Send message").click();
   const stream = feed.locator(".text-message--streaming");
   await expect(stream).toBeVisible();
-  assert.deepEqual(await watchedPages.evaluate((stopWatching) => stopWatching()), [32],
+  assert.deepEqual(await watchedPages.evaluate((stopWatching) => stopWatching()), [96],
     "Sending at a page group boundary should observe only the new transcript page");
   await expect(previousTail).toHaveAttribute("data-previous-tail-node", "true");
   await watchedPages.dispose();

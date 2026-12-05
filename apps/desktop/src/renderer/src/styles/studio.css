@@ -147,9 +147,12 @@ body {
 
 .text-conversation { display: flex; flex: 1 1 0; flex-direction: column; overflow: auto; min-height: 0; padding: 28px max(28px, calc((100% - 760px) / 2)) 18px; overscroll-behavior: contain; }
 .text-conversation[data-following] { overflow-anchor: none; }
-.text-transcript { display: flex; flex: 0 0 auto; flex-direction: column; gap: 20px; min-width: 0; }
+.text-transcript { --chat-message-gap: 20px; display: flex; flex: 0 0 auto; flex-direction: column; gap: var(--chat-message-gap); min-width: 0; }
 .text-transcript-pages, .text-transcript-page-group, .text-transcript-page { display: flex; flex: 0 0 auto; flex-direction: column; gap: inherit; min-width: 0; }
 .text-transcript-page-group { contain: layout; }
+.text-transcript-page-group[data-deferred] {
+  block-size: calc(var(--chat-group-page-height) + var(--chat-group-gap-count) * var(--chat-message-gap));
+}
 .text-transcript-page[data-deferred] { overflow-anchor: none; }
 .text-empty-state { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; }
 .text-empty-state h3 { margin: 0; font-size: clamp(24px, 3vw, 30px); font-weight: 600; letter-spacing: -0.03em; text-wrap: balance; }
