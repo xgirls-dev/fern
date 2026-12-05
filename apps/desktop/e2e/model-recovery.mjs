@@ -486,11 +486,12 @@ try {
     const fresh = await status();
     assert.deepEqual(fresh.models, []);
     await newChat();
-    await expect(starter).toContainText(spec.name, { timeout: 60_000 });
+    const photoStarter = page.getByRole("region", { name: "Starter chat model" });
+    await expect(photoStarter).toContainText(spec.name, { timeout: 60_000 });
     await composer().fill(visionDraft);
     await attachSquare("red");
-    await expect(starter).toContainText(photoSpec.name);
-    const setup = starter.getByRole("button", { name: "Download & start chatting", exact: true });
+    await expect(photoStarter).toContainText(photoSpec.name);
+    const setup = photoStarter.getByRole("button", { name: "Download & start chatting", exact: true });
     await expect(setup).toHaveAccessibleDescription(/1\.55 GB.*CPU.*2\.09 GB.*Vision projector.*445 MB/);
     await page.screenshot({ path: path.join(artifacts, "first-photo-starter.png") });
     const previousJob = (await status()).job.id;
