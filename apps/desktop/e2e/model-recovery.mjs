@@ -507,6 +507,7 @@ try {
     assert(installed.projectorPath, "Fern registered the managed projector with the language weights.");
     report.steps.firstPhoto = { modelId: installed.id, threadId: photo.threadId, answer: photo.partialText.trim(),
       device: photo.result.device, images: photo.result.context.images, waitedForSend: true };
+    await unload(installed);
   }
   console.log("First chat, switching models, restart, projector recovery, and managed and linked model ownership passed.");
 } catch (error) {
@@ -523,6 +524,6 @@ try {
     await app?.close();
   } finally {
     await writeFile(path.join(artifacts, "model-recovery.json"), JSON.stringify(report, null, 2) + "\n");
-    await rm(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
