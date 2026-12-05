@@ -625,6 +625,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
 
   const refresh = useCallback(() => pollStatus(useJobPoll), [pollStatus, useJobPoll]);
   const refreshModels = useCallback(() => pollStatus(false), [pollStatus]);
+  const checkingStarterGpu = computeDevice === "GPU" && status.checkingStarterGpu;
   useEffect(() => { void pollStatus(false); }, [pollStatus, refreshKey]);
   useEffect(() => {
     if (!ready) return;
@@ -637,9 +638,9 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
         // A connection can stay open without delivering the final job update.
         void watch.checkTerminal();
       }
-    }, useJobPoll ? 150 : busy ? 500 : 4000);
+    }, useJobPoll ? 150 : busy || checkingStarterGpu ? 500 : 4000);
     return () => window.clearInterval(timer);
-  }, [ready, busy, refresh, stoppingId, useJobPoll]);
+  }, [ready, busy, checkingStarterGpu, refresh, stoppingId, useJobPoll]);
 
   const watchTextJob = useCallback((jobId: string, threadId: string, jobOnly: boolean) => {
     const existing = jobWatch.current;

@@ -289,11 +289,14 @@ class IntelMedia:
             self._device_checked.set()
 
     def device_status(self, model, *, wait=False):
-        if not supported():
-            return "unsupported", PLATFORM_NOTE
-        if model == "sana-sprint":
+        if model == "sana-sprint" and supported():
             # This model uses the OpenVINO plugin checked by its setup and worker.
             return "available", None
+        return self.vulkan_device_status(wait=wait)
+
+    def vulkan_device_status(self, *, wait=False):
+        if not supported():
+            return "unsupported", PLATFORM_NOTE
         with self._device_lock:
             if not self._device_probe_started:
                 self._device_probe_started = True

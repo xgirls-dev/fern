@@ -36,6 +36,31 @@ flux2 = api_server.flux2
 
 
 class BrutalAuditRegressionTests(unittest.TestCase):
+    def test_recommends_compact_gpu_starter_only_on_verified_arc_b390(self) -> None:
+        model_id = "qwen2.5-0.5b-instruct-gguf"
+        with (
+            mock.patch.object(api_server, "gguf_runtime_supported", return_value=True),
+            mock.patch.object(api_server, "arc_b390_starter_host") as host,
+            mock.patch.object(api_server.INTEL_MEDIA, "vulkan_device_status") as driver,
+            mock.patch.object(api_server, "chat_image_catalog", return_value=([], {})),
+        ):
+            for adapter, state in (
+                (False, "available"), (True, "checking"), (True, "unavailable"), (True, "failed"), (True, "available"),
+            ):
+                with self.subTest(adapter=adapter, state=state):
+                    host.return_value = adapter
+                    driver.return_value = state, None
+                    driver.reset_mock()
+                    snapshot = api_server.text_runtime_snapshot()
+                    model = next(model for model in snapshot["recommendedModels"] if model["id"] == model_id)
+                    verified = adapter and state == "available"
+                    self.assertEqual(snapshot["checkingStarterGpu"], adapter and state == "checking")
+                    self.assertEqual(model["recommendedDevices"], ["CPU", "GPU"] if verified else ["CPU"])
+                    self.assertEqual(model.get("verifiedGpuName"), "Intel Arc B390" if verified else None)
+                    self.assertEqual(model["bytes"], 491_400_032)
+                    self.assertEqual(model["minimumFreeBytes"], 1_028_270_944)
+                    self.assertEqual(driver.call_count, int(adapter))
+
     def test_flux2_klein_models_keep_warm_worker(self) -> None:
         """FLUX.2 Klein 4b/9b must be in KLEIN_MODEL_KEYS so run_flux_job does not close warm GENERATION_WORKER."""
         source = (SCRIPTS / "api_server.py").read_text(encoding="utf-8")

@@ -480,10 +480,12 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     (!!inspectionMessageId || runningHere && (/^Checking (the (generated )?)?image\b/.test(phase) || !!liveJob?.inspection || !!replyImage));
   const inspectionCaption = reconnecting ? (stopping ? "Reconnecting to stop…" : "Reconnecting to check the image…")
     : stopping ? "Stopping image check…" : restoringReply ? restorationLabel : imageReleaseLabel ?? "Checking image…";
+  const checkingStarterGpu = studio.computeDevice === "GPU" && status.checkingStarterGpu && !hasDraftImage;
   const starterModel = useMemo(() => {
-    if (modelAvailable || !studio.statusLoaded) return undefined;
+    if (modelAvailable || !studio.statusLoaded || checkingStarterGpu) return undefined;
     return smallestRecommendedTextDownload(textSetupDownloads(status, hasDraftImage), studio.computeDevice, status.defaultModelId);
-  }, [hasDraftImage, modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
+  }, [checkingStarterGpu, hasDraftImage, modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
+  const starterDeviceName = studio.computeDevice === "CPU" ? "CPU" : starterModel?.verifiedGpuName ?? "local GPU";
   const starterInstall = starterModel && install?.modelId === starterModel.id ? install : undefined;
   const starterRequirements = starterModel && [
     starterModel.minimumFreeBytes === undefined ? null : `${formatTextModelFreeSpace(starterModel.minimumFreeBytes)} free for a fresh install`,
@@ -522,6 +524,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
         detail: modelRecord?.error, tone: "error", action: unavailableModelAction }
     : incompatibleImages && !runtimeIssue ? { label: "Choose a vision model or remove the attachment",
         action: { label: "Choose a vision model", run: openModels } }
+    : checkingStarterGpu && !modelAvailable ? { label: "Checking GPU compatibility…", tone: "pending" }
     : !modelAvailable ? { label: "Download a local model to start chatting.", action: { label: "Browse models", run: openModels } }
     : runtimeIssue ? { label: "The selected model can’t run right now.", detail: runtimeIssue, tone: "error", action: modelSetupAction }
     : null;
@@ -1502,7 +1505,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                         ? "Download paused — resume whenever you are ready."
                         : starterInstall?.status === "failed"
                           ? (starterInstall.error || "Download interrupted. Retry to continue.")
-                          : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes || starterModel.supportsVision ? "Chat & vision" : "Fast local chat"} · Matched to your ${studio.computeDevice === "CPU" ? "CPU" : "local GPU"}`}
+                          : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes || starterModel.supportsVision ? "Chat & vision" : "Fast local chat"} · Matched to your ${starterDeviceName}`}
                   </p>
                   {!installing && starterRequirements ? <p id={starterRequirementsId}>{starterRequirements}</p> : null}
                   {installing ? (

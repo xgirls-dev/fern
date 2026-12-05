@@ -60,8 +60,10 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
   const install = text.status.modelInstall;
   const unfinishedDownload = compatibleDownloads.find((model) =>
     model.id === install?.modelId && install.status !== "idle" && install.status !== "complete");
+  const checkingStarterGpu = text.computeDevice === "GPU" && text.status.checkingStarterGpu && !needsVision;
   const recommendedText = repairTarget ?? (!installedText
-    ? unfinishedDownload ?? smallestRecommendedTextDownload(compatibleDownloads, text.computeDevice, text.status.defaultModelId)
+    ? unfinishedDownload ?? (checkingStarterGpu ? undefined
+      : smallestRecommendedTextDownload(compatibleDownloads, text.computeDevice, text.status.defaultModelId))
     : undefined);
   const installedTool = text.status.imageToolModels?.[0];
   const installedImage = needsImageTools ? installedTool : imageCatalog.find((model) => model.installed &&
@@ -118,6 +120,7 @@ export function ModelsView({ active = true, category: tab, onCategoryChange, tex
             repairTarget ? `${repairTarget.name} · Needs repair` :
             recommendedText ? `${recommendedText.name} · ${formatTextModelDownloadSize(recommendedText.bytes)} download` :
             !text.statusLoaded ? "Checking chat models…" :
+            checkingStarterGpu ? "Checking GPU compatibility…" :
             needsVision ? "Choose a chat model with vision." : "Choose a compatible chat model."}</span>}
         </div>}
         {needsImage && <div className="model-setup-requirement">

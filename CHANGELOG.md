@@ -12,6 +12,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Improved
 
+- Recommend the 491 MB Qwen2.5 0.5B chat starter on Windows when the Intel Arc B390 is the only display adapter and Vulkan is available.
 - Update Electron and the YAML and math libraries used by the updater and chat renderer.
 
 ### Fixed

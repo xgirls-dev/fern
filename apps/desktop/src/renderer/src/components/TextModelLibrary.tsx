@@ -110,7 +110,8 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           {isExpanded && showRequirements && <dl className="model-download-requirements" id={requirementsId}>
             <dt>{canResume || needsRepair ? "Full download" : "Download"}</dt><dd>{formatTextModelDownloadSize(model.bytes)}</dd>
             {model.recommendedDevices?.length
-              ? <><dt>{model.experimental ? "Target device" : "Verified on"}</dt><dd>{model.recommendedDevices.join(", ")}</dd></>
+              ? <><dt>{model.experimental ? "Target device" : "Verified on"}</dt>
+                <dd>{model.recommendedDevices.map(item => item === "GPU" ? model.verifiedGpuName ?? item : item).join(", ")}</dd></>
               : <><dt>Device</dt><dd>{device}</dd></>}
             {model.minimumFreeBytes !== undefined && <><dt>Free space</dt>
               <dd>{formatTextModelFreeSpace(model.minimumFreeBytes)} for a fresh install</dd></>}

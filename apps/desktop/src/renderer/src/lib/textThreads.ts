@@ -313,6 +313,7 @@ export interface RecommendedTextModel {
   minimumFreeBytes?: number; projectorBytes?: number; supportsTools?: boolean;
   supportsVision?: boolean; experimental?: boolean;
   recommendedDevices?: ("CPU" | "GPU")[];
+  verifiedGpuName?: string;
   hasPartialDownload?: boolean; repairModelId?: string | null; registeredModelId?: string | null;
 }
 
@@ -321,6 +322,7 @@ export interface TextRuntimeStatus {
   models: TextModel[];
   recommendedModels?: RecommendedTextModel[];
   defaultModelId?: string;
+  checkingStarterGpu?: boolean;
   imageToolModels?: ChatImageModel[];
   imageToolUnavailableReasons?: Record<string, string>;
   modelInstall?: TextModelInstall;

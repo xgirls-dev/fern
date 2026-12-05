@@ -99,7 +99,7 @@ from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, Text
 from text_model_download import managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
-from gguf_runtime import RUNTIME_PLATFORM_ERROR, apple_silicon, runtime_supported as gguf_runtime_supported
+from gguf_runtime import RUNTIME_PLATFORM_ERROR, apple_silicon, runtime_supported as gguf_runtime_supported, windows_arc_b390
 from chat_image_tools import (
     CHAT_IMAGE_SIZE,
     IMAGE_MODEL_PRIORITY,
@@ -1059,6 +1059,12 @@ def text_job_receipt(payload: dict[str, Any], job: dict[str, Any] | None = None)
     return {"job": runtime}
 
 
+@lru_cache(maxsize=1)
+def arc_b390_starter_host() -> bool:
+    # Keep the PCI probe out of chat's recurring status requests.
+    return windows_arc_b390()
+
+
 def text_runtime_snapshot() -> dict[str, Any]:
     try:
         # Keep native GenAI libraries in the worker. Importing them from
@@ -1085,6 +1091,8 @@ def text_runtime_snapshot() -> dict[str, Any]:
         registry_error = str(error)
     with TEXT_MODEL_INSTALL_LOCK:
         model_install = dict(TEXT_MODEL_INSTALL)
+    gguf_available = gguf_runtime_supported()
+    starter_gpu_state = INTEL_MEDIA.vulkan_device_status()[0] if gguf_available and arc_b390_starter_host() else None
     recommended = []
     for model_id, spec in specs.items():
         if not available_on_platform(spec) or (apple_silicon() and spec["format"] != "gguf"):
@@ -1094,11 +1102,13 @@ def text_runtime_snapshot() -> dict[str, Any]:
         entry = next((model for model in models if Path(model.get("path", "")).resolve() == model_path), None)
         installed = bool(entry and entry.get("installed"))
         repair_model_id = entry["id"] if entry and entry.get("ownership") == "managed" else None
+        verified_arc_starter = model_id == "qwen2.5-0.5b-instruct-gguf" and starter_gpu_state == "available"
         recommended.append({
             "id": model_id,
             "name": spec["name"],
             "repo": spec["repo"],
             **text_model_download_details(spec),
+            **({"recommendedDevices": ["CPU", "GPU"], "verifiedGpuName": "Intel Arc B390"} if verified_arc_starter else {}),
             "supportsTools": spec.get("supportsTools") is True,
             **{key: True for key in ("supportsVision", "experimental") if spec.get(key) is True},
             "installed": installed,
@@ -1107,7 +1117,6 @@ def text_runtime_snapshot() -> dict[str, Any]:
             "repairModelId": repair_model_id,
             "format": spec["format"],
         })
-    gguf_available = gguf_runtime_supported()
     resident_models = MODEL_DECK.resident_models()
     image_models, unavailable_image_models = chat_image_catalog()
     return {
@@ -1123,6 +1132,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
         "imageToolModels": image_models,
         "imageToolUnavailableReasons": unavailable_image_models,
         "defaultModelId": "gemma-4-e4b-gguf" if apple_silicon() else DEFAULT_TEXT_MODEL_ID,
+        "checkingStarterGpu": starter_gpu_state == "checking",
         "modelInstall": model_install,
         "residentModel": primary_text_resident(resident_models),
         "residentModels": resident_models,
