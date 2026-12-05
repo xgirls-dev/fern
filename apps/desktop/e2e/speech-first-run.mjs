@@ -14,8 +14,16 @@ assert(process.platform === "win32" && process.arch === "x64", "Speech setup req
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
 const artifacts = path.resolve(process.env.FERN_E2E_ARTIFACTS ?? path.join(repo, "artifacts/native-speech"));
-const modelId = "custom-0.6b";
+const modelId = process.env.FERN_E2E_SPEECH_MODEL ?? "custom-0.6b";
 const catalog = JSON.parse(await readFile(path.join(repo, "scripts/tts_model_catalog.json"), "utf8"))[modelId];
+assert(catalog, `Unknown Speech model ${modelId}.`);
+const clone = modelId.startsWith("base-");
+const design = modelId === "voice-design-1.7b";
+const referencePath = process.env.FERN_E2E_SPEECH_REFERENCE;
+assert(!clone || referencePath, "Voice clone tests need a Fern-generated reference take.");
+const referenceBytes = clone ? await readFile(referencePath) : null;
+const voiceDescription = "A friendly adult voice speaking clearly at a relaxed pace.";
+const referenceText = "Hello from Fern. Your local voice is ready.";
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-speech-first-run-"));
 const root = path.join(scratch, "workspace");
 const profile = path.join(scratch, "profile");
@@ -23,13 +31,16 @@ const env = { ...process.env, FERN_ROOT: root, FERN_E2E_HEADLESS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const executable = process.env.FERN_E2E_EXECUTABLE;
 const packageFile = process.env.FERN_E2E_PACKAGE_FILE;
-const draft = "Hello from Fern. Your local voice is ready.";
+const draft = referenceText;
 const report = { sourceRevision: process.env.FERN_E2E_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? null,
   host: { platform: process.platform, os: os.release(), cpu: os.cpus()[0]?.model, ramBytes: os.totalmem() },
   packaged: Boolean(executable), modelId, modelRevision: catalog.revision, phases: {} };
 let app;
 let page;
 let step = "launch";
+
+if (referenceBytes) report.reference = { sha256: createHash("sha256").update(referenceBytes).digest("hex"),
+  format: inspectWave(referenceBytes), transcript: referenceText };
 
 async function sha256(file) {
   const hash = createHash("sha256");
@@ -65,6 +76,21 @@ function inspectWave(bytes) {
   for (let offset = 0; offset < samples.length; offset += 2) peak = Math.max(peak, Math.abs(samples.readInt16LE(offset)));
   assert(peak > 100, "The synthesized take should contain audible samples.");
   return { bytes: bytes.length, duration, sampleRate, peak };
+}
+
+function synthesisTiming(logs) {
+  const elapsed = (pattern) => {
+    const line = logs.find((message) => pattern.test(message));
+    const seconds = line?.match(/\+([\d.]+)s\]/)?.[1];
+    assert(seconds !== undefined, `Missing timing for ${pattern} in ${JSON.stringify(logs)}.`);
+    return Number(seconds);
+  };
+  const generationStarts = elapsed(/Generating speech tokens on CPU/);
+  const decoderStarts = elapsed(/Decoding the audio waveform/);
+  const decoderEnds = elapsed(/Audio waveform decoded/);
+  assert(generationStarts <= decoderStarts && decoderStarts <= decoderEnds);
+  return { generationStartsSeconds: generationStarts, codesSeconds: decoderStarts - generationStarts,
+    waveformSeconds: decoderEnds - decoderStarts };
 }
 
 try {
@@ -128,11 +154,28 @@ try {
   await button("Create").click();
   await page.getByRole("menuitem", { name: "Speech", exact: true }).click();
   await composer.fill(draft);
+  const source = speech.getByRole("group", { name: "Voice source", exact: true });
+  if (design) {
+    await source.getByRole("button", { name: /^Design a voice/ }).click();
+    await speech.getByRole("textbox", { name: "Voice description" }).fill(voiceDescription);
+  } else if (clone) {
+    await source.getByRole("button", { name: /^Clone a voice/ }).click();
+    await speech.locator("#tts-reference-file").setInputFiles(referencePath);
+    await speech.getByRole("textbox", { name: /^Words spoken in the clip/ }).fill(referenceText);
+  }
+  if (modelId.endsWith("1.7b") && !design) {
+    await speech.getByRole("group", { name: "Model size", exact: true }).getByRole("button", { name: /^1\.7B/ }).click();
+  }
+  await chooseSelectOption(speech.getByRole("combobox", { name: "Language", exact: true }), "English");
   const before = await status();
   assert.equal(before.environmentReady, false);
   assert.equal(model(before).installed, false);
+  const expectedDownload = (catalog.bytes / 1e9).toFixed(2);
+  const expectedFree = (Math.ceil((catalog.bytes + 512 * 1024 ** 2) / 1e7) / 100).toFixed(2);
+  const includes = clone ? "Speech tokenizer, Speaker encoder" : "Speech tokenizer";
   const setup = speech.getByRole("button", { name: "Set up model", exact: true });
-  await expect(setup).toHaveAccessibleDescription(/2\.17 GB.*CPU.*2\.72 GB.*Speech tokenizer/is);
+  const requirementPattern = new RegExp(`${expectedDownload.replace(".", "\\.")} GB.*CPU.*${expectedFree.replace(".", "\\.")} GB.*${includes}`, "is");
+  await expect(setup).toHaveAccessibleDescription(requirementPattern);
   await page.screenshot({ path: path.join(artifacts, "speech-setup.png") });
   await setup.press("Enter");
   const installed = await waitForJob("setup", "setup", before.id, 1_350_000);
@@ -156,8 +199,15 @@ try {
     await generate.press("Enter");
     const payload = (await posted).postDataJSON();
     assert.equal(payload.device, "CPU");
+    assert.equal(payload.model, modelId);
     assert.equal(payload.text, draft);
+    assert.equal(payload.language, "English");
     assert.equal(payload.threadId, installed.threadId);
+    if (design) assert.equal(payload.instruction, voiceDescription);
+    if (clone) {
+      assert.equal(payload.referenceText, referenceText);
+      assert(Buffer.from(payload.referenceAudio, "base64").equals(referenceBytes), "Expected the exact reference take bytes.");
+    }
     const job = await waitForJob(name, "generate", after, 360_000);
     assert.equal(job.id, payload.requestId);
     assert.match(job.output.name, /^qwen3-tts-[a-f0-9-]+\.wav$/);
@@ -165,6 +215,8 @@ try {
     const wav = inspectWave(await readFile(original));
     assert.equal(wav.duration, job.output.duration);
     report.phases[name].wav = { ...wav, sha256: await sha256(original) };
+    report.phases[name].timing = synthesisTiming(job.logs);
+    if (name === "warm") await copyFile(original, path.join(artifacts, "speech-warm.wav"));
     const take = page.locator(`[data-output-name="${job.output.name}"]`);
     await expect(take).toBeVisible({ timeout: 30_000 });
     return { job, take };
