@@ -20,6 +20,8 @@ const catalogId = "qwen2.5-0.5b-instruct-gguf";
 const catalog = JSON.parse(await readFile(path.join(repo, "scripts/text_model_catalog.json"), "utf8"));
 const spec = catalog[catalogId];
 const weights = spec.files.find(file => file.path === spec.modelFile);
+const photoStarterId = "qwen3-vl-2b-instruct-gguf";
+const photoSpec = catalog[photoStarterId];
 const visionRevision = "b9e4379657e1450d04d02eec8e345667265b0a00";
 const visionAssets = [
   {
@@ -200,25 +202,31 @@ try {
       await page.getByRole("menuitem", { name: "Import GGUF file (.gguf)", exact: true }).click();
     }
   };
-  const waitForInstall = async (operation) => {
+  const waitForInstall = async (operation, id = catalogId) => {
     const started = performance.now();
     let snapshot;
+    let catalogEntry;
     await expect.poll(async () => {
       snapshot = await status();
       const install = snapshot.modelInstall;
-      if (install.operation === operation && install.status === "failed") throw Error(install.error);
-      return install.operation === operation && install.status === "complete";
+      catalogEntry = snapshot.recommendedModels.find(model => model.id === id);
+      if (install.operation !== operation || (install.modelId !== id && install.modelId !== catalogEntry?.registeredModelId)) return false;
+      if (install.status === "failed") throw Error(install.error);
+      return install.status === "complete";
     }, { timeout: 720_000, intervals: [1_000, 2_000, 5_000] }).toBe(true);
     const elapsedMs = Math.round(performance.now() - started);
     const timings = snapshot.modelInstall.timings;
     assert(timings?.elapsedMs > 0, "The completed install should include backend timings");
-    assert.equal(timings.downloadedBytes, operation === "install" && !seed ? weights.size : 0);
-    const catalogEntry = snapshot.recommendedModels.find(model => model.id === catalogId);
+    const files = catalog[id].files;
+    const staged = operation === "repair" || (id === catalogId && seed);
+    assert.equal(timings.downloadedBytes, staged ? 0 : files.reduce((bytes, file) => bytes + file.size, 0));
     const model = snapshot.models.find(model => model.id === catalogEntry?.registeredModelId);
     assert.equal(model?.ownership, "managed");
     assert(model.installed);
-    assert.equal(await digest(model.path), weights.digest, "Installed GGUF checksum");
-    report.steps[operation] = { elapsedMs, timings, checksum: weights.digest };
+    for (const file of files) {
+      assert.equal(await digest(path.join(path.dirname(model.path), file.path)), file.digest, `Installed checksum of ${file.path}`);
+    }
+    report.steps[id === catalogId ? operation : "firstPhotoInstall"] = { elapsedMs, timings, checksum: files[0].digest };
     console.log(`${operation} backend timings ${JSON.stringify(timings)}`);
     return model;
   };
@@ -465,6 +473,41 @@ try {
   assert.equal(await digest(relocatedPath), weights.digest);
   report.steps.removal = { managedWeightsRemoved: true, linkedWeightsPreserved: true };
   report.replies = [first.partialText.trim(), repairedReply.partialText.trim(), linkedReply.partialText.trim(), resumed.partialText.trim()];
+
+  if (photoSpec.platforms.includes(process.platform)) {
+    traceStep("First photo with the managed vision starter");
+    await app.close();
+    // Use a fresh desktop profile and an empty model library for the first photo.
+    await rm(path.join(scratch, "profile"), { recursive: true, force: true });
+    await launch();
+    await page.evaluate(() => {
+      localStorage.setItem("fern-compute-preference:v1", JSON.stringify({ allowCpu: true, device: "CPU" }));
+      localStorage.setItem("fern-last-workspace:v1", "text");
+    });
+    await page.reload();
+    const fresh = await status();
+    assert.deepEqual(fresh.models, []);
+    await expect(starter).toContainText(spec.name, { timeout: 60_000 });
+    await composer().fill(visionDraft);
+    await attachSquare("red");
+    await expect(starter).toContainText(photoSpec.name);
+    const setup = starter.getByRole("button", { name: "Download & start chatting", exact: true });
+    await expect(setup).toHaveAccessibleDescription(/1\.55 GB.*CPU.*2\.09 GB.*Vision projector.*445 MB/);
+    await page.screenshot({ path: path.join(artifacts, "first-photo-starter.png") });
+    const previousJob = (await status()).job.id;
+    await setup.press("Enter");
+    const installed = await waitForInstall("install", photoStarterId);
+    await expect(send()).toBeEnabled();
+    await expect(composer()).toHaveValue(visionDraft);
+    await expect(composer()).toBeFocused();
+    await expect(page.getByAltText("Image to send")).toBeVisible();
+    assert.equal((await status()).job.id, previousJob, "Starting model setup must never send the draft.");
+    const photo = await reply(/^\s*Red\.?\s*$/i, installed.id);
+    assert.equal(photo.result.context.images, 1);
+    assert(installed.projectorPath, "Fern registered the managed projector with the language weights.");
+    report.steps.firstPhoto = { modelId: installed.id, threadId: photo.threadId, answer: photo.partialText.trim(),
+      device: photo.result.device, images: photo.result.context.images, waitedForSend: true };
+  }
   console.log("First chat, switching models, restart, projector recovery, and managed and linked model ownership passed.");
 } catch (error) {
   report.failure = { step, message: error.message };

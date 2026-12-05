@@ -27,6 +27,22 @@
       {"path":"qwen2.5-0.5b-instruct-q4_k_m.gguf","size":491400032,"algorithm":"sha256","digest":"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"}
     ]
   },
+  "qwen3-vl-2b-instruct-gguf": {
+    "name": "Qwen3-VL 2B Instruct",
+    "repo": "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+    "revision": "52d6c8ffea26cc873ac5ad116f8631268d7eb503",
+    "folder": "qwen3-vl-2b-instruct-gguf",
+    "format": "gguf",
+    "platforms": ["win32", "linux"],
+    "recommendedDevices": ["CPU"],
+    "supportsVision": true,
+    "modelFile": "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+    "projectorFile": "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+    "files": [
+      {"path":"Qwen3VL-2B-Instruct-Q4_K_M.gguf","size":1107409952,"algorithm":"sha256","digest":"089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"},
+      {"path":"mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf","size":445053216,"algorithm":"sha256","digest":"f9a68fabba69c3b81e153367b2c7521030b0fa8bb0de400c9599c8e6725f9c82"}
+    ]
+  },
   "qwen4-35b-a3b-openvino": {
     "name": "Qwen4-35B-A3B · OpenVINO INT4",
     "repo": "OpenVINO/Qwen4-35B-A3B-int4-ov",
