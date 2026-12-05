@@ -38,6 +38,7 @@ export function dimensionsForAspect(ratioW: number, ratioH: number, targetPixels
 export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO" | "GPU" | "CPU" = "AUTO") {
   const [snapshot, setSnapshot] = useState<VideoSnapshot>();
   const [workspace, setWorkspace] = useState(loadVideoThreads);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const { activeId, threads } = workspace;
   const draft = threads.find((thread) => thread.id === activeId) ?? threads[0];
   const { prompt, seed, selectedModelId, selectedFrames, stepOverride, qualityPreset, enableAudio, aspectPreset, width, height } = draft;
@@ -341,6 +342,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
     setStatusConfirmed(false);
     setInterruptedThreadId(null);
     setSnapshot(undefined);
+    setSelectedClipId(null);
     referenceRevision.current += 1;
     removedThreadIds.current.clear();
     for (const thread of threads) void writeThreadReference(thread.id, []).catch(() => undefined);
@@ -353,7 +355,7 @@ export function useVideo(ready: boolean, visible: boolean, computeDevice: "AUTO"
   return {
     workspace, activeThread, threads: namedThreads,
     newThread, selectThread, renameThread, deleteThread, hasPreviousClips,
-    clips: snapshot?.clips, activeClips, model: activeModel, models, modelId, job, running, available,
+    clips: snapshot?.clips, activeClips, selectedClipId, setSelectedClipId, model: activeModel, models, modelId, job, running, available,
     activeJob, jobThreadId, activeRunning: running && jobThreadId === activeId,
     starting: mutating && checkingReceipt,
     recovering: ready && ((!mutating && checkingReceipt) || (!available && !!snapshot)),

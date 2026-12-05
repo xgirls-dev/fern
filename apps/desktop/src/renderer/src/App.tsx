@@ -349,7 +349,8 @@ export function App() {
   }, []);
   const openStorage = useCallback(() => openSettings("storage"), [openSettings]);
   const openVideo = useCallback(() => setActiveSection("video"), []);
-  const { newThread: createVideoThread, selectThread: selectVideoDraft } = video;
+  const { newThread: createVideoThread, selectThread: selectVideoDraft, setSelectedClipId } = video;
+  const videoThreadIds = useMemo(() => new Set(video.workspace.threads.map((thread) => thread.id)), [video.workspace.threads]);
   const newVideoThread = useCallback(() => {
     createVideoThread();
     openVideo();
@@ -358,6 +359,10 @@ export function App() {
     selectVideoDraft(id);
     openVideo();
   }, [selectVideoDraft, openVideo]);
+  const openVideoClip = useCallback((threadId: string, clipId: string) => {
+    setSelectedClipId(clipId);
+    selectVideoThread(threadId);
+  }, [selectVideoThread, setSelectedClipId]);
   const openVideoModels = useCallback(() => { setModelCategory("video"); setActiveSection("models"); }, []);
   const openTextModels = useCallback(() => { setModelCategory("text"); setActiveSection("models"); }, []);
   const animateImage = async (image: ImageRecord) => {
@@ -1445,8 +1450,10 @@ export function App() {
                 onFilterChange={setLibraryFilter}
                 images={studio.status?.images ?? []}
                 videos={video.clips ?? []}
+                videoThreadIds={videoThreadIds}
                 audioTakes={libraryAudioTakes}
                 onOpenImage={openImage}
+                onOpenVideoClip={openVideoClip}
                 onRemixImage={remixImage}
                 onRemixImageInNewThread={remixInNewThread}
                 onDeleteImage={deleteImage}

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowSquareOutIcon as OpenThread } from "@phosphor-icons/react/dist/csr/ArrowSquareOut";
 import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
 import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
@@ -14,6 +15,7 @@ import { notify } from "../lib/notifications";
 import { trashName } from "../lib/trash";
 import type { AudioOutput } from "../lib/ttsThreads";
 import type { ImageRecord } from "../lib/types";
+import { PREVIOUS_VIDEO_THREAD } from "../lib/videoThreads";
 import { AudioWaveform } from "./AudioWaveform";
 import { ClipVideo } from "./ClipVideo";
 import { GalleryImageActions, GalleryImageActionTrigger } from "./ImageActions";
@@ -36,8 +38,10 @@ interface LibraryViewProps {
   onFilterChange: (filter: LibraryFilter) => void;
   images: ImageRecord[];
   videos: VideoClip[];
+  videoThreadIds: ReadonlySet<string>;
   audioTakes: LibraryAudioTake[];
   onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
+  onOpenVideoClip: (threadId: string, clipId: string) => void;
   onRemixImage: (image: ImageRecord) => void;
   onRemixImageInNewThread: (image: ImageRecord) => void;
   onDeleteImage: (image: ImageRecord) => Promise<void>;
@@ -177,12 +181,14 @@ function LibraryVideoTile({
   selecting,
   selected,
   onToggleSelect,
+  onOpenThread,
   onDelete,
 }: {
   clip: VideoClip;
   selecting: boolean;
   selected: boolean;
   onToggleSelect: () => void;
+  onOpenThread?: () => void;
   onDelete: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -205,14 +211,14 @@ function LibraryVideoTile({
             </span>
           </button>
         ) : null}
-        <ClipVideo
+        {clip.unavailable ? <span className="library-card-fallback">Video file unavailable</span> : <ClipVideo
           controls={!selecting}
           playsInline
           preload="metadata"
           src={resolveAssetUrl(clip.url)}
           poster={resolveAssetUrl(clip.posterUrl)}
           aria-label={clip.prompt || clip.name}
-        />
+        />}
         <span className="library-card-badge" aria-hidden="true">
           <Clapperboard size={12} /> {clip.duration.toFixed(1)}s
         </span>
@@ -228,7 +234,12 @@ function LibraryVideoTile({
         </div>
         {!selecting && !confirming ? (
           <div className="library-card-actions">
-            <IconButton
+            {onOpenThread ? <IconButton
+              aria-label={`Open video thread for ${clip.prompt || clip.name}`}
+              title="Open original thread"
+              onClick={onOpenThread}
+            ><OpenThread size={14} aria-hidden="true" /></IconButton> : null}
+            {!clip.unavailable ? <IconButton
               aria-label={`Save video ${clip.prompt || clip.name}`}
               title="Save video"
               loading={saving}
@@ -243,7 +254,7 @@ function LibraryVideoTile({
               }}
             >
               <Download size={14} aria-hidden="true" />
-            </IconButton>
+            </IconButton> : null}
             <IconButton
               aria-label={`Delete video ${clip.prompt || clip.name}`}
               title="Delete video"
@@ -464,8 +475,10 @@ export function LibraryView({
   onFilterChange,
   images,
   videos,
+  videoThreadIds,
   audioTakes,
   onOpenImage,
+  onOpenVideoClip,
   onRemixImage,
   onRemixImageInNewThread,
   onDeleteImage,
@@ -785,6 +798,7 @@ export function LibraryView({
                     );
                   }
                   if (item.kind === "video") {
+                    const threadId = item.clip.threadId ?? PREVIOUS_VIDEO_THREAD;
                     return (
                       <LibraryVideoTile
                         key={item.key}
@@ -792,6 +806,7 @@ export function LibraryView({
                         selecting={selecting}
                         selected={selected.has(item.key)}
                         onToggleSelect={() => toggleSelection(item.key)}
+                        onOpenThread={videoThreadIds.has(threadId) ? () => onOpenVideoClip(threadId, item.clip.id) : undefined}
                         onDelete={() => onDeleteVideo(item.clip.id)}
                       />
                     );

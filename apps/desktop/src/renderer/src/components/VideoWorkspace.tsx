@@ -62,7 +62,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   activity: ReactNode;
 }) {
   const { activeClips: clips, activeJob: job, activeRunning: running, activeThread, model, models, modelId,
-    setSelectedModelId, available, recovering, pending, interrupted, error, connectionError, reference, frames, jobThreadId } = video;
+    selectedClipId, setSelectedClipId, setSelectedModelId, available, recovering, pending, interrupted, error, connectionError, reference, frames, jobThreadId } = video;
   const format = model?.videoFormat;
   const requiresReference = format?.requiresReferenceImage !== false;
   const referenceLabel = reference?.label ?? activeThread.referenceLabel;
@@ -73,7 +73,6 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const canDownload = !needsGpu && !model?.installed && model?.platformSupported && !model.setupUnavailableReason &&
     download?.state !== "repair-needed" && download?.state !== "removing";
   const downloadDetailsId = useId();
-  const [selected, setSelected] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [loadingImage, setLoadingImage] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -115,7 +114,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   }
   const allClips = job?.output && !clips?.some((clip) => clip.id === job.output?.id)
     ? [job.output, ...(clips ?? [])] : clips ?? [];
-  const clip = allClips.find((item) => item.id === selected) ?? allClips[0];
+  const clip = allClips.find((item) => item.id === selectedClipId) ?? allClips[0];
   const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
     && !pending && !video.loadingReference && !video.referenceUnavailable && video.stepsValid;
   const stepSummary = video.stepsValid && video.steps !== undefined ? ` · ${video.steps} steps` : "";
@@ -139,7 +138,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   function submit(event: FormEvent) {
     event.preventDefault();
     if (canGenerate && !connectionError && !loadingImage) {
-      setSelected(null);
+      setSelectedClipId(null);
       video.generate();
     }
   }
@@ -265,7 +264,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                       if (isComposingKey(event.nativeEvent)) return;
                       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && canGenerate && !connectionError && !loadingImage && (!requiresReference || reference) && video.prompt.trim()) {
                         event.preventDefault();
-                        setSelected(null);
+                        setSelectedClipId(null);
                         video.generate();
                       }
                     }}
@@ -598,7 +597,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
             <div className="video-history-list">
               {allClips.map((item) => <button key={item.id} type="button" className="video-history-clip"
                 aria-label={item.unavailable ? `${item.prompt} · file unavailable` : item.prompt} aria-pressed={clip?.id === item.id}
-                onClick={() => { setSelected(item.id); setRemoving(null); }}>
+                onClick={() => { setSelectedClipId(item.id); setRemoving(null); }}>
                 {item.unavailable ? <span className="video-history-thumbnail" aria-hidden="true">
                   <img src={resolveAssetUrl(item.posterUrl)} alt="" loading="lazy" />
                 </span> : <ClipThumbnail src={resolveAssetUrl(item.url)} poster={resolveAssetUrl(item.posterUrl)} />}
