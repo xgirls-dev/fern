@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
 import { chatApi } from "./chat-reply-timing.mjs";
 import { savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
+import { chooseSelectOption } from "../../../tests/select-option.mjs";
 
 const [modelFolder, outputFolder] = process.argv.slice(2).map(value => path.resolve(value));
 assert(modelFolder && outputFolder, "Pass the native Qwen4 IR folder and the receipt folder.");
@@ -54,6 +55,62 @@ try {
   assert.equal(model.format, "openvino-vlm");
   assert.equal(model.supportsVision, true);
   console.log("Imported the Qwen4 OpenVINO fixture through Fern.");
+
+  if (process.env.FERN_TEST_QWEN4_GPU_UNAVAILABLE === "1") {
+    const recoveryId = "text-thread-no-gpu";
+    const unsent = "Keep this draft while changing the device.";
+    await savedTextWorkspace(page, { activeId: recoveryId, activePane: "primary", threads: [{
+      id: recoveryId, title: "Device recovery", modelId: model.id, temperature: 0, maxNewTokens: 8,
+      draft: "Reply briefly.", messages: [],
+    }] });
+    await page.evaluate(() => {
+      localStorage.setItem("fern-compute-preference:v1", JSON.stringify({ allowCpu: false, device: "GPU" }));
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+    const composer = page.getByRole("textbox", { name: "Message", exact: true });
+    const nextRequest = () => page.waitForRequest(request =>
+      request.method() === "POST" && request.url() === `${base}/api/text/generate`);
+    const firstSent = nextRequest();
+    await button("Send message").press("Enter");
+    const firstRequest = (await firstSent).postDataJSON();
+    assert.equal(firstRequest.device, "AUTO");
+    await composer.fill(unsent);
+    const failedReply = page.getByRole("article", { name: "Model response", exact: true }).last();
+    const recovery = button("Open compute settings", failedReply);
+    await expect(recovery).toBeVisible({ timeout: 90_000 });
+    const failed = await call("job");
+    assert.equal(failed.id, firstRequest.requestId);
+    assert.equal(failed.errorCode, "gpu-unavailable");
+    assert.equal(failed.failureDiagnostics?.stage, "selecting-device");
+    await page.screenshot({ path: path.join(outputFolder, "gpu-unavailable.png") });
+    await recovery.press("Enter");
+    const device = page.getByRole("combobox", { name: "Generation device", exact: true });
+    await expect(device).toBeFocused();
+    await chooseSelectOption(device, "CPU");
+    await button("Return to chat").press("Enter");
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveValue(unsent);
+    assert.equal((await call("job")).id, failed.id, "Switching devices must wait for an explicit retry.");
+    const retried = nextRequest();
+    await button("Retry response", failedReply).press("Enter");
+    const retryRequest = (await retried).postDataJSON();
+    assert.equal(retryRequest.threadId, recoveryId);
+    assert.equal(retryRequest.device, "CPU");
+    assert.deepEqual(retryRequest.messages, firstRequest.messages);
+    let completed;
+    await expect.poll(async () => {
+      completed = await call("job");
+      return completed.id === retryRequest.requestId && completed.status === "complete";
+    }, { timeout: 90_000 }).toBe(true);
+    assert.equal(completed.result.device, "CPU");
+    assert(completed.result.outputTokens > 0);
+    await expect(composer).toHaveValue(unsent);
+    report.computeRecovery = { code: failed.errorCode, stage: failed.failureDiagnostics.stage,
+      originalDevice: firstRequest.device, retryDevice: completed.result.device, outputTokens: completed.result.outputTokens,
+      sameThreadAndPrompt: true, draftRetained: true, retryExplicit: true };
+    console.log("Recovered a native OpenVINO GPU error on CPU from the same chat.");
+  }
 
   const png = color => page.evaluate(color => {
     const canvas = document.createElement("canvas");

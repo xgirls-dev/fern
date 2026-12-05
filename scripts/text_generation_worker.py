@@ -14,7 +14,7 @@ from typing import Any
 
 from chat_documents import add_document_context
 from chat_context import MAX_CHAT_IMAGE_PIXELS
-from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, has_memory_failure, text_runtime_error_code
+from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavailable, has_memory_failure, text_runtime_error_code
 
 
 PREFIX = "FERN_TEXT_EVENT:"
@@ -27,10 +27,13 @@ def resolve_text_device(requested: str) -> str:
     devices = {str(item).split(".", 1)[0] for item in ov.Core().available_devices}
     if requested == "AUTO":
         if "GPU" not in devices:
-            raise ValueError("Auto requires a supported GPU. Choose CPU explicitly if you want CPU inference.")
+            raise TextGpuUnavailable("Auto requires a supported GPU. Choose CPU explicitly if you want CPU inference.")
         return "GPU"
     if requested not in devices:
-        raise ValueError(f"The OpenVINO {requested} device is not available.")
+        message = f"The OpenVINO {requested} device is not available."
+        if requested == "GPU":
+            raise TextGpuUnavailable(message)
+        raise ValueError(message)
     return requested
 
 

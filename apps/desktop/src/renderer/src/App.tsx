@@ -434,11 +434,12 @@ export function App() {
   }, [failedLoadModelId, loadModelId, loadThreadId, openChatModelLoader, text.threads]);
   const openDeveloper = useCallback(() => openSettings("developer"), [openSettings]);
   const openPreferences = useCallback(() => openSettings("general"), [openSettings]);
-  const openComputePreferences = (returnSection: "text" | "video" | "tts") => {
+  const openComputePreferences = useCallback((returnSection: "text" | "video" | "tts") => {
     setComputeReturnSection(returnSection);
     setComputeFocusRequest((value) => value + 1);
     openSettings("general");
-  };
+  }, [openSettings]);
+  const openChatCompute = useCallback(() => openComputePreferences("text"), [openComputePreferences]);
   const [, startImagesNavigation] = useTransition();
   const openLibrary = useCallback(() => {
     startImagesNavigation(() => setActiveSection("library"));
@@ -1234,7 +1235,7 @@ export function App() {
                     onOpenDeveloper={openDeveloper}
                     onCreateImage={newThread}
                     onCreateSpeech={newAudioThread}
-                    onOpenCompute={() => openComputePreferences("text")}
+                    onOpenCompute={openChatCompute}
                   />
                 </Suspense>
               </ErrorBoundary>
@@ -1687,6 +1688,7 @@ export function App() {
         anchored={modelLoader.anchored}
         busyElsewhere={studio.running || studio.submitting || audioBusy || video.running}
         onClose={() => setModelLoader(undefined)}
+        onOpenCompute={() => { text.selectThread(modelLoaderThread.id); openChatCompute(); }}
         onBrowse={() => {
           setModelLoader(undefined);
           openModelSetup(modelLoaderThread.draftImage || modelLoaderThread.draftContextImage ? "chat-vision" : "chat", modelLoaderThread.id);

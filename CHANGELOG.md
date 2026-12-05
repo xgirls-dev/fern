@@ -17,6 +17,7 @@ lands directly on `main` instead of through labeled pull requests.
 
 ### Fixed
 
+- Open Compute settings from a Chat reply or model load that fails because the GPU is unavailable. Returning to Chat preserves the draft for an explicit retry.
 - Check for an Intel Vulkan device before offering setup or generation for Windows Vulkan image and video models.
 - Show when Intel Vulkan image renders are preparing, sampling, decoding, or saving in Chat and the image workspace.
 - Keep MCP environment values out of workspace backups. Restored servers start disabled and require review before connecting.

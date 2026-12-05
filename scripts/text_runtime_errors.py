@@ -4,6 +4,7 @@ import re
 
 OUT_OF_MEMORY = "out-of-memory"
 INVALID_CHAT_IMAGE = "invalid-chat-image"
+GPU_UNAVAILABLE = "gpu-unavailable"
 _MEMORY_FAILURE = re.compile(
     r"\bout of (?:(?:gpu|host|device) )?memory\b"
     r"|\b(?:ggml_aligned_malloc:\s*insufficient memory|cannot allocate memory)\b"
@@ -16,6 +17,10 @@ _MEMORY_FAILURE = re.compile(
 
 class TextRuntimeMemoryError(RuntimeError):
     code = OUT_OF_MEMORY
+
+
+class TextGpuUnavailable(RuntimeError):
+    code = GPU_UNAVAILABLE
 
 
 class ChatImageReadError(ValueError):

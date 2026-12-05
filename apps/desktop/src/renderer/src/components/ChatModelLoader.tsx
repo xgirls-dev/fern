@@ -9,6 +9,7 @@ import type { DeckSlotId } from "../lib/api";
 import { isComposingKey } from "../lib/keyboard";
 import { notify } from "../lib/notifications";
 import { commandSearchRank, normalizeCommandSearch } from "../lib/commandSearch";
+import { isTextGpuUnavailable } from "../lib/textFailure";
 import {
   chatTokenLimits, formatTextModelDownloadSize, ggufLoadOptions, ggufLoadSettingsIssue, metalChatDeviceLabel, modelDefaultsFromThread,
   residentTextModel, resolveTextModel, sameGgufLoadOptions, textModelReadiness, type ChatModelLoadSettings, type TextModel,
@@ -84,7 +85,7 @@ function matchesResidentProfile(
 }
 
 export function ChatModelLoader({ studio, thread, initialModelId, focusContext, returnFocus, editDefaults = false, anchored = false,
-  busyElsewhere, deckTarget, onBrowse, onOpenDeck, onClose }: {
+  busyElsewhere, deckTarget, onBrowse, onOpenDeck, onOpenCompute, onClose }: {
   studio: TextStudio;
   thread: TextThread;
   initialModelId?: string;
@@ -102,6 +103,7 @@ export function ChatModelLoader({ studio, thread, initialModelId, focusContext, 
   };
   onBrowse: () => void;
   onOpenDeck?: () => void;
+  onOpenCompute?: () => void;
   onClose: () => void;
 }) {
   const { status, statusError, statusLoaded } = studio;
@@ -315,8 +317,11 @@ export function ChatModelLoader({ studio, thread, initialModelId, focusContext, 
   const invalidSettings = invalidNumbers || !!settingsIssue;
   const cannotApply = busy || !ready || invalidSettings;
   const cannotLoad = cannotApply || !!secondaryConflict;
-  const canRetryOnCpu = failure?.code === "out-of-memory" && failure.device !== "CPU" && selected?.format === "gguf"
+  const gpuUnavailable = isTextGpuUnavailable(failure?.code);
+  const canRetryOnCpu = (failure?.code === "out-of-memory" || gpuUnavailable) && failure?.device !== "CPU" && selected?.format === "gguf"
     && !cpuOnly && attempt?.settings.loadOptions?.gpuLayers !== 0 && settings?.loadOptions?.gpuLayers !== 0;
+  const openComputeRecovery = gpuUnavailable && !cpuOnly && !editDefaults && !deckTarget && selected?.format !== "gguf"
+    ? onOpenCompute : undefined;
   const primaryDisabled = editDefaults ? !canEditDefaults || invalidSettings : loadHere ? stopping : cannotLoad;
   const primaryLabel = editDefaults ? "Save defaults" : deckTarget ? slotSubmitting ? "Starting load…" : `Load in ${deckTarget.label}`
     : loadHere ? stopping ? "Cancelling…" : "Cancel load"
@@ -394,6 +399,10 @@ export function ChatModelLoader({ studio, thread, initialModelId, focusContext, 
           setSettings(profile);
           void studio.loadModel(thread.id, profile, destination);
         }}>Retry on CPU</Button>}
+        {openComputeRecovery && <Button disabled={busy} onClick={() => {
+          onClose();
+          openComputeRecovery();
+        }}>Open compute settings</Button>}
       </div>
       <div className="chat-model-loader-footer">
         {invalidNumbers && <p className="chat-model-validation" id={validationId} role="status">Correct the highlighted load settings to continue.</p>}

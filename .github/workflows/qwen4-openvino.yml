@@ -59,6 +59,8 @@ jobs:
 
   native-worker:
     needs: export-fixture
+    env:
+      FERN_TEST_QWEN4_GPU_UNAVAILABLE: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -108,5 +110,6 @@ jobs:
             artifacts/qwen4-test/verification.json
             artifacts/qwen4-test/desktop-context.json
             artifacts/qwen4-test/response-details.png
+            artifacts/qwen4-test/gpu-unavailable.png
           if-no-files-found: warn
           retention-days: 7

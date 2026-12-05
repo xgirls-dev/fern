@@ -31,6 +31,7 @@ import text_model_download as download
 from text_model_registry import TextModelRegistry, REQUIRED_FILES
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_generation_worker import qwen4_chat_history, resolve_text_device, run as run_text_worker
+from text_runtime_errors import GPU_UNAVAILABLE, TextGpuUnavailable, text_runtime_error_code
 from text_model_download import INSTALL_MARKER, MINIMUM_FREE_BYTES, model_spec
 from text_model_download import PREPARING_MODEL_FILES, check_download_pause
 
@@ -995,8 +996,11 @@ for line in sys.stdin:
     def test_auto_never_falls_back_to_cpu(self):
         import types
         with patch.dict(sys.modules, {'openvino': types.SimpleNamespace(Core=lambda: types.SimpleNamespace(available_devices=['CPU']))}):
-            with self.assertRaisesRegex(ValueError, "Choose CPU explicitly"):
+            with self.assertRaisesRegex(TextGpuUnavailable, "Choose CPU explicitly") as automatic:
                 resolve_text_device('AUTO')
+            self.assertEqual(text_runtime_error_code(automatic.exception), GPU_UNAVAILABLE)
+            with self.assertRaisesRegex(TextGpuUnavailable, "OpenVINO GPU device is not available"):
+                resolve_text_device('GPU')
             self.assertEqual(resolve_text_device('CPU'), 'CPU')
 
     def test_unavailable_documents_fail_the_reply_before_starting_inference(self):

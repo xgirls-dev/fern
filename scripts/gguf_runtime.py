@@ -34,7 +34,7 @@ from chat_context import (
 )
 from text_model_download import download_file
 from text_runtime_errors import (
-    ChatImageReadError, OUT_OF_MEMORY, TextRuntimeMemoryError, has_memory_failure, text_runtime_error_code,
+    ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavailable, TextRuntimeMemoryError, has_memory_failure, text_runtime_error_code,
 )
 from chat_documents import add_document_context
 
@@ -592,7 +592,7 @@ class GGUFServer:
         elif self.backend == "cuda":
             match = re.search(r"\b(CUDA\d+):", devices)
             if not match:
-                raise RuntimeError("The CUDA GGUF runtime did not detect a compatible NVIDIA GPU.")
+                raise TextGpuUnavailable("The CUDA GGUF runtime did not detect a compatible NVIDIA GPU.")
         else:
             if self.device == "NVIDIA_GPU":
                 match = re.search(r"\b(Vulkan\d+):\s+.*NVIDIA", devices, re.IGNORECASE)
@@ -609,7 +609,10 @@ class GGUFServer:
                      "Update your Intel graphics driver or select CPU in Preferences.")
                 )
         if not match:
-            raise RuntimeError(f"The {self.backend} GGUF runtime did not detect the selected {self.device} device.")
+            message = f"The {self.backend} GGUF runtime did not detect the selected {self.device} device."
+            if self.device == "GPU":
+                raise TextGpuUnavailable(message)
+            raise RuntimeError(message)
         result.check_returncode()
         selected = match[1]
         if cache_key is not None:
@@ -626,7 +629,7 @@ class GGUFServer:
                 detail = self.runtime_log_tail()
                 if self.backend == "metal" and f"invalid device: {_METAL_DEVICE}" in detail:
                     accelerator = "a compatible GPU" if _intel_mac_gguf_server() else "an Apple GPU"
-                    raise RuntimeError(f"Metal could not find {accelerator} for local chat.")
+                    raise TextGpuUnavailable(f"Metal could not find {accelerator} for local chat.")
                 message = f"Could not load the GGUF model on {self.backend} {self.device}. {detail[-1400:]}"
                 if has_memory_failure(detail):
                     raise TextRuntimeMemoryError(message)

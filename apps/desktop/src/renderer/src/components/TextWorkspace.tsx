@@ -17,6 +17,7 @@ import { BroadcastIcon as Broadcast } from "@phosphor-icons/react/dist/csr/Broad
 import { isComposingKey } from "../lib/keyboard";
 import { chatUndoShortcut, matchesShortcut, shortcutAriaLabel, shortcutLabel } from "../lib/workspaceNavigation";
 import { MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
+import { isTextGpuUnavailable } from "../lib/textFailure";
 import { TextChatMessage, type TextReplyProgress } from "./TextChatMessage";
 import { TextComposerControls } from "./TextComposerControls";
 import { TextComposerMeter } from "./TextComposerMeter";
@@ -532,8 +533,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const loadAttempt = studio.modelLoadAttempts.get(threadId);
   const failedLoad = loadAttempt?.failure;
   const localError = actionErrorHere ?? (failedLoad && {
-    message: failedLoad.message, recovery: "model-load" as const, modelId: loadAttempt.settings.modelId,
+    message: failedLoad.message, recovery: "model-load" as const, modelId: loadAttempt.settings.modelId, code: failedLoad.code,
   });
+  const gpuSelected = studio.computeDevice === "GPU";
+  const loadNeedsCompute = gpuSelected && localError?.recovery === "model-load" && isTextGpuUnavailable(localError.code);
   const catalogNotice = reconnecting || modelNotice?.tone === "error" ? null : catalogError;
   const undoBlocked = responseHere;
   const startingLabel = replyPaused ? "Still starting the response…" : "Starting response…";
@@ -1280,6 +1283,17 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       : runtimeIssue || !studio.attachmentReady ? "The text runtime is unavailable."
       : hasImage && !selected?.supportsVision ? "Choose a vision model to send this image."
       : revisionTooLong ? PROMPT_LIMIT_MESSAGE : "";
+    const recoverable = latest && !preview && !live && !user && !busy && message.status === "failed";
+    const failureRecovery = !recoverable ? undefined
+      : gpuSelected && isTextGpuUnavailable(message.errorCode)
+        ? { label: "Open compute settings", run: onOpenCompute }
+        : message.errorCode === "out-of-memory"
+          ? canReduceContext && !message.generatedImage
+            ? { label: "Adjust context", run: () => openRecoverySetting("context") }
+            : (promptNeedsVision || message.generatedImage ? hasAlternativeVisionModel : hasAlternativeModel)
+              ? { label: "Choose model", run: () => openRecoverySetting("model") }
+              : { label: "Browse models", run: openModels }
+          : undefined;
     return <TextChatMessage
       key={row.key}
       selectionId={row.key}
@@ -1320,21 +1334,15 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       deleteTurn={user && messages[index + 1]?.role === "assistant"}
       onRetry={latest && !preview && !live && !user && !busy && (!message.generatedImage || message.status === "complete") ? retry : undefined}
       canRetry={latest && canRetry}
-      memoryRecovery={latest && !preview && !live && !user && !busy && message.errorCode === "out-of-memory"
-        ? canReduceContext && !message.generatedImage
-          ? { label: "Adjust context", run: () => openRecoverySetting("context") }
-          : (promptNeedsVision || message.generatedImage ? hasAlternativeVisionModel : hasAlternativeModel)
-            ? { label: "Choose model", run: () => openRecoverySetting("model") }
-            : { label: "Browse models", run: openModels }
-        : undefined}
+      failureRecovery={failureRecovery}
       onContinue={latest && !preview && !live && canContinueTextReply(message) ? continueReply : undefined}
       canContinue={studio.attachmentReady && latest && !busy && modelAvailable && !runtimeIssue}
       onSelectVersion={!user && !live && message.alternatives?.length ? selectVersion : undefined}
       busy={(latest && busy) || !!match}
     />;
   }, [activeMatch, applyRevision, branchReply, busy, canDeleteMessages, canForkReplies, canReduceContext, canRetry, clearEditFocus, closeFind, continueReply,
-    deleteMessage, deleteTarget, editMessage, forkReply, hasAlternativeModel, hasAlternativeVisionModel, lastMessage, messages,
-    modelAvailable, openModels, openRecoverySetting, promptEdit, promptNeedsVision, revisionTooLong, renderChatImage,
+    deleteMessage, deleteTarget, editMessage, forkReply, gpuSelected, hasAlternativeModel, hasAlternativeVisionModel, lastMessage, messages,
+    modelAvailable, onOpenCompute, openModels, openRecoverySetting, promptEdit, promptNeedsVision, revisionTooLong, renderChatImage,
     replaceablePrompt?.id, requestDelete, requestedEdit, resendRevision, restoreReasoningId, retry, runtimeIssue, selectVersion, selected?.supportsVision,
     studio.attachmentReady, studio.restorePromptVersion, studio.updateThread, threadId]);
   const renderStoredRow = useCallback((index: number) => {
@@ -1394,8 +1402,9 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       panelRef.current?.focus({ preventScroll: true });
       studio.dismissActionError(localError);
     }}>Open image settings</Button>}
+    {!failedStop && loadNeedsCompute && <Button variant="secondary" onClick={onOpenCompute}>Open compute settings</Button>}
     {!failedStop && (localError?.recovery === "model-settings" || localError?.recovery === "model-load") &&
-      <Button variant="secondary" onClick={() => {
+      <Button variant={loadNeedsCompute ? "ghost" : "secondary"} onClick={() => {
         onOpenModelLoader(threadId, {
           modelId: localError.recovery === "model-load" ? localError.modelId : selected?.id,
           returnFocus: inputRef.current,

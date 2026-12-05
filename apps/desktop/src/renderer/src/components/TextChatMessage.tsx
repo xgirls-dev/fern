@@ -86,7 +86,7 @@ function useReplySelection(id: string, content: string, reasoning: string | unde
     shown: holding ? committed.current : { content, reasoning, streaming: renderAsStream } };
 }
 
-export const TextChatMessage = memo(function TextChatMessage({ message, selectionId, initialReasoningOpen, contextVersionId, findMatch, progress, previewWhileStreaming = false, generatedImage, includedImageLabel, contextChanged, editor, promptVersions, editingAnother, onEdit, onBranch, onFork, canFork, onDelete, onDeleteRequested, canDelete, confirmDelete, deleteTurn, onRetry, canRetry, memoryRecovery, onContinue, canContinue, onSelectVersion, busy, latest }: {
+export const TextChatMessage = memo(function TextChatMessage({ message, selectionId, initialReasoningOpen, contextVersionId, findMatch, progress, previewWhileStreaming = false, generatedImage, includedImageLabel, contextChanged, editor, promptVersions, editingAnother, onEdit, onBranch, onFork, canFork, onDelete, onDeleteRequested, canDelete, confirmDelete, deleteTurn, onRetry, canRetry, failureRecovery, onContinue, canContinue, onSelectVersion, busy, latest }: {
   message: TextMessage;
   selectionId?: string;
   initialReasoningOpen?: boolean;
@@ -111,7 +111,7 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   deleteTurn?: boolean;
   onRetry?: () => void;
   canRetry?: boolean;
-  memoryRecovery?: { label: string; run: (trigger: HTMLButtonElement) => void };
+  failureRecovery?: { label: string; run: () => void };
   onContinue?: (id: string) => void;
   canContinue?: boolean;
   onSelectVersion?: (messageId: string, versionId: string) => void;
@@ -353,10 +353,10 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
       {documentPreview?.replyId === message.id && <ChatDocumentSourcePreview source={documentPreview.source} trigger={documentPreview.trigger}
         onClose={() => setDocumentPreview(undefined)} />}
       {!streaming && recoveryNote && <InlineNotice className="text-reply-recovery" tone={failed ? "error" : "neutral"}
-        actions={(memoryRecovery || onContinue || showRetry) && <>
-          {memoryRecovery && <Button variant="secondary" onClick={(event) => memoryRecovery.run(event.currentTarget)}>{memoryRecovery.label}</Button>}
-          {onContinue && <Button variant={memoryRecovery ? "ghost" : "secondary"} disabled={!canContinue} onClick={() => onContinue(message.id)}>Continue response</Button>}
-          {showRetry && <Button variant={memoryRecovery || onContinue ? "ghost" : "secondary"} disabled={!canRetry} onClick={onRetry}>Retry response</Button>}
+        actions={(failureRecovery || onContinue || showRetry) && <>
+          {failureRecovery && <Button variant="secondary" onClick={failureRecovery.run}>{failureRecovery.label}</Button>}
+          {onContinue && <Button variant={failureRecovery ? "ghost" : "secondary"} disabled={!canContinue} onClick={() => onContinue(message.id)}>Continue response</Button>}
+          {showRetry && <Button variant={failureRecovery || onContinue ? "ghost" : "secondary"} disabled={!canRetry} onClick={onRetry}>Retry response</Button>}
         </>}>
         <span>{recoveryNote}</span>
         {memoryFailure && <span> Close other apps or try a smaller model.</span>}

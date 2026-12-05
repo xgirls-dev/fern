@@ -406,9 +406,11 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   const modelActionRef = useRef(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const replyPaused = useTextReplyPause(status.job);
-  const [actionError, setError] = useState<{ message: string; threadId?: string; recovery?: TextErrorRecovery; modelId?: string } | null>(null);
-  const setActionError = useCallback((message: string | null, threadId?: string, recovery?: TextErrorRecovery, modelId?: string) => {
-    setError(message ? { message, threadId, recovery, modelId } : null);
+  const [actionError, setError] = useState<{
+    message: string; threadId?: string; recovery?: TextErrorRecovery; modelId?: string; code?: string | null;
+  } | null>(null);
+  const setActionError = useCallback((message: string | null, threadId?: string, recovery?: TextErrorRecovery, modelId?: string, code?: string | null) => {
+    setError(message ? { message, threadId, recovery, modelId, code } : null);
   }, []);
   const dismissActionError = useCallback((shown: NonNullable<typeof actionError>) => {
     setError((current) => current === shown ? null : current);
@@ -1317,7 +1319,8 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     if (!job.modelLoad || job.status !== "failed" || !job.id || reportedLoadFailure.current === job.id) return;
     reportedLoadFailure.current = job.id;
     if (job.threadId && modelLoadAttempts.get(job.threadId)?.id === job.id) return;
-    setActionError(job.error || "Could not load this model.", job.threadId ?? undefined, "model-load", job.modelId ?? undefined);
+    setActionError(job.error || "Could not load this model.", job.threadId ?? undefined, "model-load", job.modelId ?? undefined,
+      textFailureCode(job.errorCode, job.error));
   }, [modelLoadAttempts, setActionError, status.job]);
 
   const installRecommendedModel = useCallback(async (id: string, repair = false) => {

@@ -19,13 +19,22 @@ const backends = { openvino: "OpenVINO", vulkan: "Vulkan", metal: "Metal", cpu: 
 const devices = { AUTO: "Auto", GPU: "GPU", CPU: "CPU" } as const;
 const platforms = { darwin: "macOS", linux: "Linux", win32: "Windows" } as const;
 const architectures = { arm64: "arm64", x64: "x64" } as const;
-const failureCodes = new Set(["intel-vulkan-driver", "empty-response", "backend-restarted", "out-of-memory"]);
+const failureCodes = new Set(["intel-vulkan-driver", "empty-response", "backend-restarted", "out-of-memory", "gpu-unavailable"]);
 const memoryFailure = /\bout of (?:(?:gpu|host|device) )?memory\b|\b(?:ggml_aligned_malloc:\s*insufficient memory|cannot allocate memory)\b|\b(?:VK_ERROR_OUT_OF_(?:DEVICE|HOST)_MEMORY|ErrorOutOf(?:Device|Host)Memory|CL_MEM_OBJECT_ALLOCATION_FAILURE|CL_OUT_OF_HOST_MEMORY|std::bad_alloc)\b|\bexceeded max size of memory object allocation\b/i;
+const previousGpuFailures = new Set([
+  "Auto requires a supported GPU. Choose CPU explicitly if you want CPU inference.",
+  "The OpenVINO GPU device is not available.",
+]);
 
 export function textFailureCode(code: unknown, error?: unknown): string | null {
   if (typeof code === "string" && code) return code;
   // Older replies can contain the runtime error without its structured code.
+  if (typeof error === "string" && previousGpuFailures.has(error.trim())) return "gpu-unavailable";
   return typeof error === "string" && memoryFailure.test(error) ? "out-of-memory" : null;
+}
+
+export function isTextGpuUnavailable(code?: string | null) {
+  return code === "gpu-unavailable" || code === "intel-vulkan-driver";
 }
 
 export interface TextFailureDiagnostics {
