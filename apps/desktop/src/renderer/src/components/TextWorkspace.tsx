@@ -13,6 +13,7 @@ import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/Ma
 import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
 import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { DownloadSimpleIcon as Download } from "@phosphor-icons/react/dist/csr/DownloadSimple";
+import { BroadcastIcon as Broadcast } from "@phosphor-icons/react/dist/csr/Broadcast";
 import { isComposingKey } from "../lib/keyboard";
 import { chatUndoShortcut, matchesShortcut, shortcutAriaLabel, shortcutLabel } from "../lib/workspaceNavigation";
 import { MAX_CHAT_DOCUMENTS } from "../lib/chatDocuments";
@@ -201,13 +202,14 @@ export interface TextWorkspaceProps {
   onOpenDeveloper?: () => void;
   arenaActive?: boolean;
   arenaRunning?: boolean;
+  onToggleArena?: () => void;
 }
 
 export function TextWorkspace({ active = true, studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
   sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, onOpenModelLoader, focusRequested, onFocusRequestHandled,
   findRequest, onFindRequestHandled, imageSourceRequest, onImageSourceRequestHandled, imageGpuAvailable,
   onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper,
-  arenaActive = false, arenaRunning = false }: TextWorkspaceProps) {
+  arenaActive = false, arenaRunning = false, onToggleArena }: TextWorkspaceProps) {
   const { status, statusError, actionError } = studio;
   const busy = studio.busy || arenaRunning;
   const { id: threadId, messages, draftImage, draftContextImage: draftContextName } = activeThread;
@@ -1440,6 +1442,12 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
               {split ? <ArrowLeftRight size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
             </IconButton>
           </Tooltip>
+          {onToggleArena ? <TooltipIconButton aria-label="Compare models" aria-pressed={arenaActive}
+            className="chat-compare-toggle" tooltip={arenaActive ? "Close comparison" : "Compare models"}
+            tooltipSide="bottom" data-inactive={!focused || undefined} disabled={arenaActive && busy}
+            onClick={onToggleArena}>
+            <Broadcast size={16} aria-hidden="true" />
+          </TooltipIconButton> : null}
           {promptEdit && windowed && <TooltipIconButton aria-label="Resume prompt edit" tooltip="Resume prompt edit" tooltipSide="bottom" onClick={() => {
             setPanel(null);
             setFindThreadId(null);

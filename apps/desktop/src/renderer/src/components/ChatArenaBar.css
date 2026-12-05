@@ -12,18 +12,21 @@
   flex-wrap: wrap;
 }
 
-.chat-arena-left,
 .chat-arena-right {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  margin-inline-start: auto;
 }
 
-.chat-arena-bar .ui-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.chat-compare-toggle[aria-pressed="true"] {
+  background: var(--secondary-hover);
+  color: var(--foreground);
+}
+
+.chat-compare-toggle[data-inactive="true"] {
+  visibility: hidden;
 }
 
 .chat-arena-telemetry {
@@ -42,9 +45,6 @@
     padding: 4px 12px;
     gap: 6px 10px;
   }
-  .chat-arena-bar .chat-arena-badge {
-    display: none;
-  }
 }
 
 @media (max-height: 620px) {
@@ -53,11 +53,7 @@
     padding: 2px 12px;
     flex-wrap: nowrap;
   }
-  .chat-arena-bar .chat-arena-badge {
-    display: none;
-  }
-  .chat-arena-bar .ui-button--sm,
-  .chat-arena-bar .ui-chip {
+  .chat-arena-bar .ui-button--sm {
     min-height: 24px;
     height: 24px;
     padding-block: 0;

@@ -103,19 +103,29 @@ try {
   await page.keyboard.press("c");
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeVisible();
 
-  // 7. Split Chat + Dual-Slot Arena Broadcast bar & shared Arena composer
+  // 7. Start model comparison from an ordinary split chat.
   await button("Open split chat").click();
   const newSplitBtn = page.getByRole("button", { name: /New chat/i }).last();
   if (await newSplitBtn.isVisible().catch(() => false)) {
     await newSplitBtn.click();
   }
   const arenaBar = page.getByRole("region", { name: "Split arena controls" });
+  await expect(arenaBar).toHaveCount(0);
+  const compare = button("Compare models");
+  await compare.press("Enter");
   await expect(arenaBar).toBeVisible();
-  const arenaToggle = arenaBar.getByRole("button", { name: "Arena broadcast" });
-  await arenaToggle.click();
-  await expect(page.getByRole("textbox", { name: "Arena broadcast prompt" })).toBeVisible();
+  await expect(compare).toHaveAttribute("aria-pressed", "true");
+  const arenaPrompt = page.getByRole("textbox", { name: "Arena broadcast prompt", exact: true });
+  await expect(arenaPrompt).toBeFocused();
+  await arenaPrompt.fill("Keep this comparison draft.");
+  await compare.press("Enter");
+  await expect(arenaBar).toHaveCount(0);
+  await expect(compare).toBeFocused();
+  await compare.press("Enter");
+  await expect(arenaPrompt).toHaveValue("Keep this comparison draft.");
   await arenaBar.getByRole("button", { name: "Keep Left" }).click();
   await expect(arenaBar).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeFocused();
 
   // 8. G-Chord navigation: G then X -> Developer (1-Click MCP Recipes)
   await page.locator(".text-conversation").click();

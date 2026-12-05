@@ -15,13 +15,13 @@ import { notify } from "../lib/notifications";
 import { TextWorkspace, type TextWorkspaceProps } from "./TextWorkspace";
 import { ThreadBrowser } from "./ThreadBrowser";
 import { ComposerActionButton, ComposerEditor, ComposerSurface, ComposerToolbar } from "./ui/Composer";
-import { Button, SegmentedControl, ToggleChip } from "./ui/controls";
+import { Button, SegmentedControl } from "./ui/controls";
 import { ResizeHandle } from "./ui/ResizeHandle";
 import { TooltipScope } from "./ui/Tooltip";
 import "./ChatArenaBar.css";
 
 type WorkspaceProps = Omit<TextWorkspaceProps,
-  "thread" | "pane" | "focused" | "split" | "replyAnnouncementRoot" | "onChooseChat" | "onClosePane" | "onOpenRunningChat"
+  "thread" | "pane" | "focused" | "split" | "replyAnnouncementRoot" | "onChooseChat" | "onClosePane" | "onOpenRunningChat" | "onToggleArena"
 > & {
   storagePlaceholder: ReactNode;
 };
@@ -55,6 +55,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
   const [dragSize, setDragSize] = useState<number | null>(null);
   const [dropPane, setDropPane] = useState<ChatPane | null>(null);
   const [arenaMode, setArenaMode] = useState(false);
+  const arenaInput = useRef<HTMLTextAreaElement>(null);
+  const toggleArena = () => setArenaMode(mode => !mode);
   const [arenaDraft, setArenaDraft] = useState("");
   const [arenaRun, setArenaRun] = useState<ArenaRunSnapshot | null>(null);
   const pendingSecondaryBroadcast = useRef<{ threadId: string; prompt: string } | null>(null);
@@ -71,6 +73,10 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
   useEffect(() => {
     if (!active) clearAllCodeHighlights();
   }, [active]);
+
+  useLayoutEffect(() => {
+    if (arenaMode) arenaInput.current?.focus({ preventScroll: true });
+  }, [arenaMode]);
 
   const applyArenaLaneToThread = (threadId: string, msgId: string, lane: ArenaLaneState) => {
     const snap = studio.workspaceSnapshot();
@@ -274,10 +280,9 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
     }
   };
 
-  const leftLast = [...primaryThread.messages].reverse().find((m) => m.role === "assistant" && m.metrics);
-  const rightLast = secondaryThread
-    ? [...secondaryThread.messages].reverse().find((m) => m.role === "assistant" && m.metrics)
-    : undefined;
+  const showArena = split && arenaMode;
+  const leftLast = showArena ? primaryThread.messages.findLast(message => message.role === "assistant" && message.metrics) : undefined;
+  const rightLast = showArena ? secondaryThread?.messages.findLast(message => message.role === "assistant" && message.metrics) : undefined;
   const visibleThreadId = activePane === "primary" ? primaryThread.id : secondaryThread?.id;
   useLayoutEffect(() => {
     if (restoreRunningChatFocus.current !== visibleThreadId) return;
@@ -322,22 +327,12 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
 
   return <TooltipScope><div className="chat-split-shell">
     <div className="sr-only" ref={setReplyAnnouncementRoot} />
-    {split && <div className="chat-arena-bar" data-arena-active={arenaMode || undefined} role="region" aria-label="Split arena controls">
-      <div className="chat-arena-left">
-        <ToggleChip selected={arenaMode} onClick={() => setArenaMode((v) => !v)}>
-          <Broadcast size={13} aria-hidden="true" />
-          <span>Arena broadcast</span>
-        </ToggleChip>
-        {(arenaRun || leftLast?.metrics || rightLast?.metrics) ? (
-          <div className="chat-arena-telemetry">
-            <span>Left: {formatArenaTelemetry(arenaRun?.left, leftLast?.metrics)}</span>
-            <span className="chat-arena-telemetry-sep">vs</span>
-            <span>Right: {formatArenaTelemetry(arenaRun?.right, rightLast?.metrics)}</span>
-          </div>
-        ) : (
-          <span className="chat-arena-badge">Send one prompt to compare both models side-by-side</span>
-        )}
-      </div>
+    {showArena ? <div className="chat-arena-bar" role="region" aria-label="Split arena controls">
+      {(arenaRun || leftLast?.metrics || rightLast?.metrics) ? <div className="chat-arena-telemetry">
+        <span>Left: {formatArenaTelemetry(arenaRun?.left, leftLast?.metrics)}</span>
+        <span className="chat-arena-telemetry-sep">vs</span>
+        <span>Right: {formatArenaTelemetry(arenaRun?.right, rightLast?.metrics)}</span>
+      </div> : null}
       <div className="chat-arena-right">
         <Button
           variant="ghost"
@@ -346,6 +341,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
             stopActiveArena();
             studio.closePane("secondary");
             setArenaMode(false);
+            focusComposer("primary");
             notify("Kept Left chat as winner.");
           }}
         >
@@ -359,6 +355,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
             stopActiveArena();
             studio.closePane("primary");
             setArenaMode(false);
+            focusComposer("primary");
             notify("Kept Right chat as winner.");
           }}
         >
@@ -366,7 +363,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           Keep Right
         </Button>
       </div>
-    </div>}
+    </div> : null}
     {split && <div className="chat-pane-switcher">
       <SegmentedControl label="Chat panes" value={activePane} options={[
         { value: "primary", label: "Left chat" },
@@ -394,7 +391,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
       <div id={primaryPaneId} className="chat-pane" data-chat-pane="primary" data-focused={activePane === "primary"}
         onPointerDownCapture={() => studio.focusPane("primary")} onFocusCapture={() => studio.focusPane("primary")}>
         <TextWorkspace {...props} active={active} thread={primaryThread} pane="primary" focused={active && activePane === "primary"} split={split}
-          arenaActive={Boolean(split && arenaMode)} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+          arenaActive={showArena} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+          onToggleArena={split ? toggleArena : undefined}
           replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
           onChooseChat={() => setPicker(split ? "primary" : "secondary")}
           onClosePane={() => { studio.closePane("primary"); focusComposer("primary"); }} />
@@ -408,7 +406,8 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
         <div className="chat-pane" data-chat-pane="secondary" data-focused={activePane === "secondary"}
           onPointerDownCapture={() => studio.focusPane("secondary")} onFocusCapture={() => studio.focusPane("secondary")}>
           <TextWorkspace {...props} active={active} thread={secondaryThread} pane="secondary" focused={active && activePane === "secondary"} split
-            arenaActive={Boolean(split && arenaMode)} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+            arenaActive={showArena} arenaRunning={Boolean(arenaRunning || arenaStarting)}
+            onToggleArena={toggleArena}
             replyAnnouncementRoot={replyAnnouncementRoot} onOpenRunningChat={openRunningChat}
             onChooseChat={() => setPicker("secondary")}
             onClosePane={() => { studio.closePane("secondary"); focusComposer("primary"); }} />
@@ -416,7 +415,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
       </>}
       {dropPane && <div className="chat-drop-preview" data-pane={dropPane} aria-hidden="true" />}
     </div>
-    {split && arenaMode && (
+    {showArena && (
       <div className="chat-arena-composer-dock">
         <ComposerSurface
           variant="dock"
@@ -426,6 +425,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           }}
         >
           <ComposerEditor
+            ref={arenaInput}
             aria-label="Arena broadcast prompt"
             placeholder="Broadcast one prompt to both Left & Right models… (Enter to compare)"
             value={arenaDraft}
