@@ -24,7 +24,7 @@ import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
 import "./LibraryView.css";
 
 export type LibraryFilter = "all" | "images" | "videos" | "audio";
-export type LibraryAudioTake = AudioOutput & { threadId: string; threadTitle: string };
+export type LibraryAudioTake = AudioOutput & { threadId: string; threadTitle: string; unavailable: boolean };
 
 type LibrarySort = "newest" | "oldest";
 
@@ -42,11 +42,13 @@ interface LibraryViewProps {
   audioTakes: LibraryAudioTake[];
   onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
   onOpenVideoClip: (threadId: string, clipId: string) => void;
+  onOpenAudioTake: (threadId: string, name: string) => void;
+  onRecheckAudio: () => Promise<boolean>;
   onRemixImage: (image: ImageRecord) => void;
   onRemixImageInNewThread: (image: ImageRecord) => void;
   onDeleteImage: (image: ImageRecord) => Promise<void>;
   onDeleteVideo: (id: string) => Promise<void>;
-  onDeleteAudio: (threadId: string, name: string) => Promise<void>;
+  onDeleteAudio: (threadId: string, name: string, recordOnly?: boolean) => Promise<void>;
   onCreateImage: () => void;
   onCreateVideo: () => void;
   onCreateAudio: () => void;
@@ -298,6 +300,8 @@ function LibraryAudioTile({
   onToggleSelect,
   onActivate,
   onDeactivate,
+  onOpenThread,
+  onRecheck,
   onDelete,
 }: {
   take: LibraryAudioTake;
@@ -307,22 +311,35 @@ function LibraryAudioTile({
   onToggleSelect: () => void;
   onActivate: () => void;
   onDeactivate: () => void;
-  onDelete: () => Promise<void>;
+  onOpenThread: () => void;
+  onRecheck: () => Promise<boolean>;
+  onDelete: (recordOnly: boolean) => Promise<void>;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const playButton = useRef<HTMLButtonElement>(null);
+  const recheckTrigger = useRef<HTMLButtonElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(take.duration ?? 0);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"file" | "record" | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const src = resolveAssetUrl(take.url);
   const label = take.title || take.prompt || take.name;
 
   useEffect(() => {
+    if (take.unavailable && active) onDeactivate();
     const el = audioRef.current;
-    if (!el) return;
-    if (!active && !el.paused) el.pause();
-  }, [active]);
+    if (!active && el && !el.paused) el.pause();
+  }, [active, onDeactivate, take.unavailable]);
+
+  useLayoutEffect(() => {
+    if (rechecking || !recheckTrigger.current) return;
+    const previous = recheckTrigger.current;
+    recheckTrigger.current = null;
+    if (document.activeElement !== document.body && document.activeElement !== previous) return;
+    (take.unavailable ? previous : playButton.current)?.focus({ preventScroll: true });
+  }, [rechecking, take.unavailable]);
 
   const togglePlay = () => {
     const el = audioRef.current;
@@ -363,12 +380,24 @@ function LibraryAudioTile({
             </span>
           </button>
         ) : null}
+        {take.unavailable ? <div className="library-audio-stage">
+          <span className="library-card-sub" role="status">WAV file unavailable</span>
+          {!selecting ? <Button variant="secondary" className="ui-button--sm" loading={rechecking} onClick={(event) => {
+            if (rechecking) return;
+            recheckTrigger.current = event.currentTarget;
+            setRechecking(true);
+            void onRecheck()
+              .then((checked) => { if (!checked) notify("Could not check the output folder. Try again.", "error"); })
+              .finally(() => setRechecking(false));
+          }}>Check again</Button> : null}
+        </div> : <>
         <audio
           ref={audioRef}
           preload="none"
           src={src}
           aria-label={label}
           onLoadedMetadata={(event) => {
+            setCurrentTime(event.currentTarget.currentTime);
             if (Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0) {
               setDuration(event.currentTarget.duration);
             }
@@ -385,11 +414,9 @@ function LibraryAudioTile({
             if (active) onDeactivate();
           }}
         />
-        <span className="library-card-badge" aria-hidden="true">
-          <AudioLines size={12} /> {duration ? `${duration.toFixed(1)}s` : "WAV"}
-        </span>
         <div className="library-audio-stage">
           <IconButton
+            ref={playButton}
             variant="primary"
             shape="circle"
             className="library-audio-play"
@@ -405,6 +432,10 @@ function LibraryAudioTile({
             {formatClock(currentTime)} / {formatClock(duration)}
           </span>
         </div>
+        </>}
+        <span className="library-card-badge" aria-hidden="true">
+          <AudioLines size={12} /> {duration ? `${duration.toFixed(1)}s` : "WAV"}
+        </span>
       </div>
       <div className="library-card-footer">
         <div className="library-card-copy">
@@ -415,7 +446,10 @@ function LibraryAudioTile({
         </div>
         {!selecting && !confirming ? (
           <div className="library-card-actions">
-            <IconButton
+            <IconButton aria-label={`Open Speech thread for ${label}`} title="Open original thread" onClick={onOpenThread}>
+              <OpenThread size={14} aria-hidden="true" />
+            </IconButton>
+            {!take.unavailable ? <IconButton
               aria-label={`Save audio ${label}`}
               title="Save audio"
               loading={saving}
@@ -430,11 +464,11 @@ function LibraryAudioTile({
               }}
             >
               <Download size={14} aria-hidden="true" />
-            </IconButton>
+            </IconButton> : null}
             <IconButton
-              aria-label={`Delete audio ${label}`}
-              title="Delete audio"
-              onClick={() => setConfirming(true)}
+              aria-label={`${take.unavailable ? "Remove audio entry" : "Delete audio"} ${label}`}
+              title={take.unavailable ? "Remove audio entry" : "Delete audio"}
+              onClick={() => setConfirming(take.unavailable ? "record" : "file")}
             >
               <Trash2 size={14} aria-hidden="true" />
             </IconButton>
@@ -443,15 +477,15 @@ function LibraryAudioTile({
       </div>
       {confirming ? (
         <InlineConfirmation
-          confirmLabel="Delete audio"
+          confirmLabel={confirming === "record" ? "Remove take" : "Delete audio"}
           disabled={busy}
-          onCancel={() => setConfirming(false)}
+          onCancel={() => setConfirming(null)}
           onConfirm={async () => {
             setBusy(true);
             try {
-              await onDelete();
-              setConfirming(false);
-              notify("Audio file deleted.");
+              await onDelete(confirming === "record");
+              notify(confirming === "record" ? "Take removed." : "Audio file deleted.");
+              setConfirming(null);
             } catch (err) {
               notify(err instanceof Error ? err.message : "Could not delete audio.", "error");
             } finally {
@@ -459,7 +493,7 @@ function LibraryAudioTile({
             }
           }}
         >
-          Move this audio file to {trashName}?
+          {confirming === "record" ? "Remove this take’s record from Library and Speech?" : `Move this audio file to ${trashName}?`}
         </InlineConfirmation>
       ) : null}
     </article>
@@ -479,6 +513,8 @@ export function LibraryView({
   audioTakes,
   onOpenImage,
   onOpenVideoClip,
+  onOpenAudioTake,
+  onRecheckAudio,
   onRemixImage,
   onRemixImageInNewThread,
   onDeleteImage,
@@ -493,7 +529,7 @@ export function LibraryView({
   const [limit, setLimit] = useState(48);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [recordOnlyAudio, setRecordOnlyAudio] = useState<Set<string> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [playingAudioKey, setPlayingAudioKey] = useState<string | null>(null);
@@ -693,7 +729,9 @@ export function LibraryView({
                   disabled={!selected.size || deleting}
                   onClick={() => {
                     setDeleteError("");
-                    setConfirmDelete(true);
+                    setRecordOnlyAudio(new Set(allItems.flatMap((item) => (
+                      item.kind === "audio" && item.take.unavailable && selected.has(item.key) ? [item.key] : []
+                    ))));
                   }}
                 >
                   Delete selected
@@ -821,7 +859,9 @@ export function LibraryView({
                       onToggleSelect={() => toggleSelection(item.key)}
                       onActivate={() => setPlayingAudioKey(item.key)}
                       onDeactivate={() => setPlayingAudioKey((cur) => (cur === item.key ? null : cur))}
-                      onDelete={() => onDeleteAudio(item.take.threadId, item.take.name)}
+                      onOpenThread={() => onOpenAudioTake(item.take.threadId, item.take.name)}
+                      onRecheck={onRecheckAudio}
+                      onDelete={(recordOnly) => onDeleteAudio(item.take.threadId, item.take.name, recordOnly)}
                     />
                   );
                 })}
@@ -840,22 +880,24 @@ export function LibraryView({
         </div>
       </section>
 
-      {confirmDelete ? (
+      {recordOnlyAudio ? (
         <Dialog
           alert
           initialFocus={cancelDelete}
           finalFocus={() => (completedBulkDelete.current ? false : deleteTrigger.current)}
-          onClose={() => { if (!deleting) setConfirmDelete(false); }}
+          onClose={() => { if (!deleting) setRecordOnlyAudio(null); }}
         >
           <DialogTitle>
             Delete {selected.size} {selected.size === 1 ? "item" : "items"}?
           </DialogTitle>
           <DialogDescription>
-            Selected files will be removed from Library and their threads. Images and audio move to {trashName}.
+            {recordOnlyAudio.size
+              ? `Missing audio selections remove their take records. Selected image files and other audio files move to ${trashName}.`
+              : `Selected files will be removed from Library and their threads. Images and audio move to ${trashName}.`}
           </DialogDescription>
           {deleteError ? <p role="alert">{deleteError}</p> : null}
           <div className="ui-dialog-actions">
-            <Button ref={cancelDelete} disabled={deleting} onClick={() => setConfirmDelete(false)}>
+            <Button ref={cancelDelete} disabled={deleting} onClick={() => setRecordOnlyAudio(null)}>
               Cancel
             </Button>
             <Button
@@ -872,7 +914,7 @@ export function LibraryView({
                     for (const target of targets) {
                       if (target.kind === "image") await onDeleteImage(target.image);
                       else if (target.kind === "video") await onDeleteVideo(target.clip.id);
-                      else await onDeleteAudio(target.take.threadId, target.take.name);
+                      else await onDeleteAudio(target.take.threadId, target.take.name, recordOnlyAudio.has(target.key) || target.take.unavailable);
                       deletedCount += 1;
                       setSelected((previous) => {
                         const next = new Set(previous);
@@ -881,7 +923,7 @@ export function LibraryView({
                       });
                     }
                     completedBulkDelete.current = true;
-                    setConfirmDelete(false);
+                    setRecordOnlyAudio(null);
                     setSelecting(false);
                     notify(`Removed ${deletedCount} ${deletedCount === 1 ? "item" : "items"}.`);
                   } catch (error) {

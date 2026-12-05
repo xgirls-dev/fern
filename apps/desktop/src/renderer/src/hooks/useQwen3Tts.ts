@@ -84,6 +84,14 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const isCurrentConnection = useCallback((service: AudioConnection) =>
     service.ready && connection.current === service && getApiBaseUrl() === service.url, []);
   const [recoveredTake, setRecoveredTake] = useState<{ jobId: string; threadId: string; name: string } | null>(null);
+  const [takeToReveal, setTakeToReveal] = useState<{ threadId: string; name: string; token: number } | null>(null);
+  const revealToken = useRef(0);
+  const revealTake = useCallback((threadId: string, name: string) => {
+    setTakeToReveal({ threadId, name, token: ++revealToken.current });
+  }, []);
+  const acknowledgeTakeReveal = useCallback((token: number) => {
+    setTakeToReveal((current) => current?.token === token ? null : current);
+  }, []);
   // An absent key still needs a read. A null entry records that the clip is absent or was removed.
   const [referenceFiles, setReferenceFiles] = useState<Partial<Record<string, File | null>>>({});
   const referenceRevisions = useRef(new Map<string, number>());
@@ -333,6 +341,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     pendingJob.current = null;
     setAvailableOutputs(null);
     setRecoveredTake(null);
+    setTakeToReveal(null);
     try { localStorage.removeItem(PENDING_JOB_KEY); } catch { /* The active workspace is still reset. */ }
     void clearTtsReferences().catch(() => setError("Could not clear the saved voice clips."));
     referenceRevisions.current.clear();
@@ -509,5 +518,5 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [isCurrentConnection, jobRunning, status.id, status.status]);
 
   const stopping = jobRunning && (status.status === "stopping" || (stoppingJobId !== null && stoppingJobId === status.id));
-  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, savePending, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
+  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, savePending, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake, revealTake, takeToReveal, acknowledgeTakeReveal };
 }

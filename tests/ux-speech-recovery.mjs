@@ -12,6 +12,7 @@ const savedAt = Date.now() - 60_000;
 const posted = [];
 let savedId;
 let releaseReceipt;
+let releaseLibraryStatus;
 
 try {
   // A status snapshot can predate the WAV that the result endpoint recovers.
@@ -174,9 +175,96 @@ try {
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
   assert.equal(posted.length, 2);
 
+  const olderTitle = "Older Library take";
+  const newerTitle = "Newer Library take";
+  const newerName = `qwen3-tts-${savedId}.wav`;
+  const otherThreadId = "audio-thread-12345678-1234-1234-1234-123456789abc";
+  await page.evaluate(({ threadsKey, sourceId, name, olderTitle, newerTitle, newerName, otherThreadId }) => {
+    const workspace = JSON.parse(localStorage.getItem(threadsKey));
+    const source = workspace.threads.find((thread) => thread.id === sourceId);
+    const older = source.outputs.find((take) => take.name === name);
+    older.title = olderTitle;
+    source.outputs.unshift({ ...older, title: newerTitle, name: newerName, url: `/outputs/${newerName}`, createdAt: older.createdAt + 1000 });
+    workspace.threads.push({ ...source, id: otherThreadId, title: "Unrelated Speech draft", text: "An unrelated script.", outputs: [] });
+    workspace.activeId = otherThreadId;
+    localStorage.setItem(threadsKey, JSON.stringify(workspace));
+  }, { threadsKey, sourceId: receipt.threadId, name, olderTitle, newerTitle, newerName, otherThreadId });
+  Object.assign(state.ttsStatus, { id: null, status: "idle", outputs: [newerName] });
+  await page.reload();
+  await expect(script).toHaveValue("An unrelated script.");
+  const library = page.getByRole("heading", { name: "Library", exact: true });
+  const openLibrary = async (count) => {
+    await button("Library").click();
+    await expect(library).toBeVisible();
+    await button(`Audio ${count}`).click();
+  };
+  await openLibrary(2);
+  const olderCard = page.getByRole("article").filter({ hasText: olderTitle });
+  const newerCard = page.getByRole("article").filter({ hasText: newerTitle });
+  await expect(olderCard.getByText("WAV file unavailable", { exact: true })).toBeVisible();
+  await expect(button(`Save audio ${olderTitle}`)).toHaveCount(0);
+  await expect(button(`Play ${olderTitle}`)).toHaveCount(0);
+  await expect(button(`Play ${newerTitle}`)).toBeVisible();
+  await button(`Open Speech thread for ${olderTitle}`).press("Enter");
+  await expect(script).toHaveValue(nextDraft);
+  await expect(page.getByRole("heading", { name: olderTitle, exact: true })).toBeFocused();
+
+  await openLibrary(2);
+  state.ttsStatus.outputs = [name, newerName];
+  await olderCard.getByRole("button", { name: "Check again" }).press("Enter");
+  await expect(button(`Play ${olderTitle}`)).toBeFocused();
+  await expect(button(`Save audio ${olderTitle}`)).toBeVisible();
+  await expect(olderCard.getByText("WAV file unavailable", { exact: true })).toHaveCount(0);
+
+  const waitForRestoration = async (item, outputs) => {
+    releaseLibraryStatus = undefined;
+    await page.route("**/api/tts/status", async (route) => {
+      await new Promise((resolve) => { releaseLibraryStatus = resolve; });
+      await route.fulfill({ json: { ...state.ttsStatus, outputs } });
+    }, { times: 1 });
+    await item.getByRole("button", { name: "Check again" }).click();
+    await expect.poll(() => !!releaseLibraryStatus).toBe(true);
+  };
+  const reloadWithMissingTakes = async (available, count) => {
+    state.ttsStatus.outputs = available;
+    await page.reload();
+    await expect(library).toBeVisible({ timeout: 30_000 });
+    await button(`Audio ${count}`).click();
+    await page.evaluate(() => {
+      window.trashedWavs = [];
+      window.studio.deleteOutputAudio = async (file) => { window.trashedWavs.push(file); };
+    });
+  };
+
+  await reloadWithMissingTakes([newerName], 2);
+  await waitForRestoration(olderCard, [name, newerName]);
+  await button(`Remove audio entry ${olderTitle}`).click();
+  const removeTake = button("Remove take");
+  await expect(removeTake).toBeVisible();
+  releaseLibraryStatus();
+  await expect(olderCard.getByText("WAV file unavailable", { exact: true })).toHaveCount(0);
+  await removeTake.press("Enter");
+  await expect(olderCard).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => window.trashedWavs), []);
+
+  await reloadWithMissingTakes([], 1);
+  await waitForRestoration(newerCard, [newerName]);
+  await button("Select").click();
+  await button(`Select audio: ${newerTitle}`).click();
+  await button("Delete selected").click();
+  const removeItems = page.getByRole("alertdialog", { name: "Delete 1 item?" }).getByRole("button", { name: "Delete items" });
+  await expect(removeItems).toBeVisible();
+  releaseLibraryStatus();
+  await expect(newerCard.getByText("WAV file unavailable", { exact: true })).toHaveCount(0);
+  await removeItems.press("Enter");
+  await expect(newerCard).toHaveCount(0);
+  assert.deepEqual(await page.evaluate(() => window.trashedWavs), []);
+  assert.equal(posted.length, 2);
+
   assert.deepEqual(errors, []);
-  console.log("Speech preserved the recovered take against a stale listing, retained its script while unavailable, and reopened the WAV without regenerating.");
+  console.log("Speech and Library recover the exact take, restore playback, and remove missing records without touching restored WAVs.");
 } finally {
   releaseReceipt?.();
+  releaseLibraryStatus?.();
   await close();
 }

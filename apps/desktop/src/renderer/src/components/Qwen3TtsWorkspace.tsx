@@ -87,7 +87,6 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     : status.threadId === activeThread.id && status.status === "stopped" ? "Audio stopped"
     : modelReady ? "Ready"
     : setupUnavailable ? "Setup unavailable" : "Setup needed";
-  const [revealTake, setRevealTake] = useState<{ name: string; token: number } | null>(null);
   const { referenceFile, missingReferenceName, referenceSaving } = studio;
   const [referencePreview, setReferencePreview] = useState<{ file: File; url: string }>();
   const [referenceMetadata, setReferenceMetadata] = useState<{ url: string; error: string | null }>();
@@ -141,9 +140,6 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     updateThread(activeThread.id, { model: next.id });
   };
   const focusScript = () => window.setTimeout(() => document.getElementById("tts-script")?.focus(), 0);
-  const viewTake = (name: string) => {
-    setRevealTake((previous) => ({ name, token: (previous?.token ?? 0) + 1 }));
-  };
   const latestTake = activeThread.outputs[0];
   const recovered = studio.recoveredTake?.threadId === activeThread.id ? studio.recoveredTake : null;
   const finished = status.status === "complete" && status.operation === "generate" && status.threadId === activeThread.id
@@ -207,11 +203,12 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
       <AudioFeed
         key={activeThread.id}
         thread={activeThread}
-        revealTake={revealTake}
+        revealTake={studio.takeToReveal?.threadId === activeThread.id ? studio.takeToReveal : null}
+        onRevealTakeHandled={studio.acknowledgeTakeReveal}
         modelLabel={outputLabel}
         completion={showCompletion ? <div className="tts-completion" role="status">
           <div><strong>{finished ? "Your take is ready" : "Recovered your audio take"}</strong></div>
-          <Button variant="secondary" onClick={() => viewTake(completion.name)}>View take</Button>
+          <Button variant="secondary" onClick={() => studio.revealTake(activeThread.id, completion.name)}>View take</Button>
           <IconButton aria-label="Dismiss take notification" onClick={() => setDismissedCompletion(completion.jobId)}><X size={16} /></IconButton>
         </div> : null}
         diagnostics={diagnostics?.length ? <Disclosure className="tts-job-diagnostics" label={`Technical diagnostics (${diagnostics.length})`}>

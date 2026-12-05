@@ -49,6 +49,7 @@ interface AudioFeedProps {
   completion?: ReactNode;
   thread: AudioThread;
   revealTake: { name: string; token: number } | null;
+  onRevealTakeHandled: (token: number) => void;
   modelLabel: (output: AudioOutput) => string;
   generating: boolean;
   onUseText: (output: AudioOutput) => void;
@@ -63,7 +64,7 @@ interface AudioFeedProps {
   onDeleteOutput: (name: string, recordOnly: boolean) => Promise<void>;
 }
 
-export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, audioReady = true, availableOutputs, onRecheckOutputs, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
+export function AudioFeed({ thread, revealTake, onRevealTakeHandled, modelLabel, generating, diagnostics, completion, onUseText, onReuseSetup, onOpenComposer, setupNeeded, setupUnavailable, audioReady = true, availableOutputs, onRecheckOutputs, onUpdateOutput, onDeleteOutput }: AudioFeedProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [sort, setSort] = useState<"newest" | "oldest">("newest");
@@ -96,7 +97,8 @@ export function AudioFeed({ thread, revealTake, modelLabel, generating, diagnost
     handledRevealToken.current = revealTake.token;
     setQuery(""); setFilter("all"); setSort("newest"); setLimit(Math.max(12, thread.outputs.findIndex((output) => output.name === revealTake.name) + 1));
     setPendingReveal(revealTake.name);
-  }, [revealTake, thread.outputs]);
+    onRevealTakeHandled(revealTake.token);
+  }, [onRevealTakeHandled, revealTake, thread.outputs]);
   useEffect(() => {
     if (!pendingReveal || !filtered.slice(0, limit).some(({ output }) => output.name === pendingReveal)) return;
     const frame = requestAnimationFrame(() => {

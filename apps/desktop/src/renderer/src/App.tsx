@@ -193,9 +193,10 @@ export function App() {
     const existing = tts.availableOutputs;
     return tts.threads
       .flatMap((thread) =>
-        thread.outputs
-          .filter((out) => !existing || existing.has(out.name))
-          .map((out) => ({ ...out, threadId: thread.id, threadTitle: thread.title })),
+        thread.outputs.map((out) => ({
+          ...out, threadId: thread.id, threadTitle: thread.title,
+          unavailable: existing !== null && !existing.has(out.name),
+        })),
       )
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   }, [tts.availableOutputs, tts.statusLoaded, tts.threads]);
@@ -443,6 +444,10 @@ export function App() {
     tts.selectThread(id);
     setActiveSection("tts");
   }, [tts.selectThread]);
+  const openAudioTake = useCallback((threadId: string, name: string) => {
+    tts.revealTake(threadId, name);
+    selectAudioThread(threadId);
+  }, [selectAudioThread, tts.revealTake]);
 
   const openThread = useCallback(
     (id: string) => {
@@ -1454,6 +1459,8 @@ export function App() {
                 audioTakes={libraryAudioTakes}
                 onOpenImage={openImage}
                 onOpenVideoClip={openVideoClip}
+                onOpenAudioTake={openAudioTake}
+                onRecheckAudio={tts.retryStatus}
                 onRemixImage={remixImage}
                 onRemixImageInNewThread={remixInNewThread}
                 onDeleteImage={deleteImage}
@@ -1461,7 +1468,7 @@ export function App() {
                   const ok = await video.update("remove", { id });
                   if (!ok) throw new Error("Could not delete video.");
                 }}
-                onDeleteAudio={(threadId, name) => tts.deleteOutput(threadId, name)}
+                onDeleteAudio={tts.deleteOutput}
                 onCreateImage={newThread}
                 onCreateVideo={newVideoThread}
                 onCreateAudio={newAudioThread}
