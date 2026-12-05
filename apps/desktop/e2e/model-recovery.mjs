@@ -106,11 +106,11 @@ function traceStep(name) {
   console.log(name);
 }
 
-async function launch() {
+async function launch(profile = "profile") {
   page = undefined;
   app = await electron.launch({
     executablePath: packaged ?? electronPath,
-    args: [...(packaged ? [] : [desktop]), `--user-data-dir=${path.join(scratch, "profile")}`,
+    args: [...(packaged ? [] : [desktop]), `--user-data-dir=${path.join(scratch, profile)}`,
       "--disable-gpu", "--use-angle=swiftshader", ...(process.platform === "linux" ? ["--no-sandbox"] : [])],
     cwd: repo,
     env,
@@ -477,9 +477,7 @@ try {
   if (photoSpec.platforms.includes(process.platform)) {
     traceStep("First photo with the managed vision starter");
     await app.close();
-    // Use a fresh desktop profile and an empty model library for the first photo.
-    await rm(path.join(scratch, "profile"), { recursive: true, force: true });
-    await launch();
+    await launch("first-photo-profile");
     await page.evaluate(() => {
       localStorage.setItem("fern-compute-preference:v1", JSON.stringify({ allowCpu: true, device: "CPU" }));
       localStorage.setItem("fern-last-workspace:v1", "text");
@@ -487,6 +485,7 @@ try {
     await page.reload();
     const fresh = await status();
     assert.deepEqual(fresh.models, []);
+    await newChat();
     await expect(starter).toContainText(spec.name, { timeout: 60_000 });
     await composer().fill(visionDraft);
     await attachSquare("red");
@@ -512,6 +511,7 @@ try {
 } catch (error) {
   report.failure = { step, message: error.message };
   if (page) {
+    await page.screenshot({ path: path.join(artifacts, "model-recovery-failure.png") }).catch(() => {});
     const workspace = await savedTextWorkspace(page).catch(() => null);
     if (workspace) report.failure.workspace = { activeId: workspace.activeId,
       threads: workspace.threads.map(({ id, title, draft, modelId }) => ({ id, title, draft, modelId })) };
