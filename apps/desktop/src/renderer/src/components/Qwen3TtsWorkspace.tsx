@@ -80,6 +80,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
   const failedHere = status.threadId === activeThread.id && status.status === "failed";
   const availability = backendFailure ? "Audio unavailable"
     : backendConnecting ? "Connecting…"
+    : studio.savePending ? "Take awaiting save"
     : studio.statusError ? "Audio unavailable"
     : !studio.statusLoaded ? "Checking audio"
     : failedHere ? status.operation === "setup" ? "Setup failed" : "Generation failed"
@@ -113,6 +114,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
     : working ? workingHere ? "This take is in progress" : "Another audio thread is busy"
     : backendFailure ? "Audio service unavailable"
     : backendConnecting ? "Connecting to the local service…"
+    : studio.savePending ? "Retry saving the previous take"
     : studio.statusError ? "Audio service unavailable · retry above"
     : !studio.statusLoaded ? "Checking audio models…"
     : setupUnavailable ? setupUnavailable
@@ -367,8 +369,10 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
           </div> : !backendConnecting && (studio.statusError || error || (status.threadId === activeThread.id && status.status === "failed" && status.error)) ? <div className="tts-footer-error" role="alert"><span>{studio.statusError ?? error ?? status.error}</span>{studio.statusError ? <Button variant="secondary" className="tts-retry-status" loading={retryingStatus} onClick={() => {
             if (retryingStatus) return;
             setRetryingStatus(true);
-            void studio.retryStatus().finally(() => setRetryingStatus(false));
-          }}>{retryingStatus ? "Retrying…" : "Retry"}</Button> : null}</div> : null}
+            void studio.retryStatus().then((saved) => {
+              if (saved && studio.savePending) script.current?.focus({ preventScroll: true });
+            }).finally(() => setRetryingStatus(false));
+          }}>{retryingStatus ? "Retrying…" : studio.savePending ? "Retry saving" : "Retry"}</Button> : null}</div> : null}
           {setupNeeded && !working ? <div className="tts-submit tts-submit--setup">
             <SpeechModelRequirements id={setupRequirementsId} model={selectedModel} device={studio.computeDevice}
               environmentReady={status.environmentReady} label={model.label} />

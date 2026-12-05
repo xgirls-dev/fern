@@ -151,6 +151,29 @@ try {
   await expect(script).toHaveValue(nextDraft);
   await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
 
+  // A failed publication has a complete WAV and must keep its pending receipt.
+  let diskFull = true;
+  const pendingSave = { ...receipt, id: posted[1].requestId, text: nextDraft };
+  const name = `qwen3-tts-${pendingSave.id}.wav`;
+  Object.assign(state.ttsStatus, { id: pendingSave.id, threadId: pendingSave.threadId,
+    operation: "generate", status: "failed", output: null, outputs: [] });
+  await page.route(`**/api/tts/result?jobId=${pendingSave.id}`, (route) => diskFull
+    ? route.fulfill({ status: 503, json: { error: "The take is ready to save. Free up disk space and retry saving.", errorCode: "speech-save-pending" } })
+    : route.fulfill({ json: { output: { name, url: `/outputs/${name}`, duration: 1, sampleRate: 24000, createdAt: savedAt } } }));
+  await page.evaluate(([key, value]) => localStorage.setItem(key, JSON.stringify(value)), [receiptKey, pendingSave]);
+  await page.reload();
+  const retrySave = button("Retry saving");
+  await expect(retrySave).toBeVisible({ timeout: 30_000 });
+  await expect(generate).toBeDisabled();
+  assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).id, receiptKey), pendingSave.id);
+  diskFull = false;
+  await retrySave.press("Enter");
+  await expect(card).toHaveCount(1);
+  await expect(script).toBeFocused();
+  await expect(generate).toBeEnabled();
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), receiptKey)).toBeNull();
+  assert.equal(posted.length, 2);
+
   assert.deepEqual(errors, []);
   console.log("Speech preserved the recovered take against a stale listing, retained its script while unavailable, and reopened the WAV without regenerating.");
 } finally {

@@ -1,9 +1,11 @@
 """Locate and validate completed speech takes."""
 from __future__ import annotations
 
+import errno
 import os
 import re
 import wave
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -16,6 +18,33 @@ def valid_job_id(value: object) -> bool:
 
 def take_name(job_id: str) -> str:
     return f"qwen3-tts-{job_id}.wav"
+
+
+class TakeSavePending(RuntimeError):
+    pass
+
+
+def take_stage(outputs: Path, job_id: str) -> Path:
+    return outputs / f".speech-{job_id}"
+
+
+def publish_staged_take(outputs: Path, job_id: str) -> dict[str, str | int | float] | None:
+    stage = take_stage(outputs, job_id)
+    if stage.is_symlink():
+        return None
+    ready = stage / "ready.wav"
+    name = take_name(job_id)
+    take = read_take(ready, published_name=name)
+    if take is None:
+        return None
+    try:
+        ready.replace(outputs / name)
+    except OSError as error:
+        action = "Free up disk space" if error.errno == errno.ENOSPC else "Check the output folder"
+        raise TakeSavePending(f"The take is ready to save. {action} and retry saving.") from error
+    with suppress(OSError):
+        stage.rmdir()
+    return take
 
 
 def record_admission(data_dir: Path, job_id: str) -> bool:

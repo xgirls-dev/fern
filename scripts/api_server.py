@@ -88,6 +88,7 @@ from generation_worker import GenerationWorker, GenerationCancelled, tame_pony_i
 from tts_generation_worker import TtsGenerationWorker
 from tts_outputs import read_take as read_tts_take, record_admission as record_tts_admission
 from tts_outputs import take_name as tts_take_name, valid_job_id as valid_tts_job_id
+from tts_outputs import TakeSavePending, publish_staged_take as publish_staged_tts_take, take_stage as tts_take_stage
 from text_generation_process import TextGenerationProcess, TextWorkerError, build_text_worker_command
 from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
@@ -1922,27 +1923,37 @@ def run_tts_generation(payload: dict[str, Any], job_id: str, cancel_event: threa
             raise TtsJobCancelled()
         append_tts_log("FERN_TTS_PROGRESS:Preparing a new audio take.")
         python = TTS_ENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        output_name = tts_take_name(job_id)
-        with tempfile.TemporaryDirectory(prefix=".speech-", dir=OUTPUTS) as directory:
-            staged = Path(directory) / f"{output_name}.part"
+        stage = tts_take_stage(OUTPUTS, job_id)
+        stage.mkdir()
+        sealed = False
+        try:
+            staged = stage / "take.wav.part"
             request = dict(payload, outputName=str(staged.relative_to(OUTPUTS)))
             TTS_GENERATION_WORKER.generate(key=(payload["model"], payload["device"]), command=[
                 str(python), "-u", str(SCRIPTS / "qwen3_tts_worker.py"), "serve", "--model", payload["model"],
                 "--model-root", str(TTS_MODEL_ROOT), "--outputs", str(OUTPUTS), "--device", payload["device"],
             ], request=request, cwd=ROOT, env=tts_child_env(), log=log)
-            result = read_tts_take(staged, published_name=output_name)
+            take = read_tts_take(staged)
             with TTS_JOB_LOCK:
                 if cancel_event.is_set():
                     raise TtsJobCancelled()
                 if TTS_JOB["id"] != job_id:
                     return
-                if not result:
+                if not take:
                     raise RuntimeError("The speech runtime did not save a complete WAV. Generate the take again.")
-                staged.replace(OUTPUTS / output_name)
+                # The completed WAV survives a failed publication. Stop can only win before sealing.
+                staged.replace(stage / "ready.wav")
+                sealed = True
+                result = publish_staged_tts_take(OUTPUTS, job_id)
+                if result is None:
+                    raise RuntimeError("The completed take is unavailable. Check the output folder and retry.")
                 elapsed = time.time() - (TTS_JOB.get("startedAt") or time.time())
                 result["generationSeconds"] = elapsed
                 TTS_JOB.update(status="complete", finishedAt=time.time(), output=result, error=None)
                 _append_tts_log_locked(f"Take saved · {result['duration']:.1f}s audio · {elapsed:.1f}s total.")
+        finally:
+            if not sealed:
+                shutil.rmtree(stage, ignore_errors=True)
     except Exception as error:
         with TTS_JOB_LOCK:
             cancelled = cancel_event.is_set() or isinstance(error, TtsJobCancelled)
@@ -3252,6 +3263,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, tts_snapshot())
             return
 
+        if parsed.path == "/api/tts/result":
+            job_id = urllib.parse.parse_qs(parsed.query).get("jobId", [""])[0]
+            if not valid_tts_job_id(job_id):
+                self.send_json(400, {"error": "Choose a valid speech job."})
+                return
+            try:
+                with TTS_JOB_LOCK:
+                    output = read_tts_take(OUTPUTS / tts_take_name(job_id))
+                    if output is None:
+                        output = publish_staged_tts_take(OUTPUTS, job_id)
+                        if output and TTS_JOB["id"] == job_id and TTS_JOB["status"] == "failed":
+                            TTS_JOB.update(status="complete", finishedAt=time.time(), output=output, error=None)
+                            _append_tts_log_locked(f"Take saved · {output['duration']:.1f}s audio.")
+            except TakeSavePending as error:
+                self.send_json(503, {"error": str(error), "errorCode": "speech-save-pending"}, no_store=True)
+                return
+            except OSError:
+                self.send_json(503, {"error": "Could not read the saved speech take. Check the output folder and retry."}, no_store=True)
+                return
+            self.send_json(200, {"output": output}, no_store=True)
+            return
+
         if parsed.path == "/api/models":
             self.send_json(200, {"models": model_library_snapshot(), "customImageDownload": CUSTOM_IMAGE_DOWNLOAD.snapshot()})
             return
@@ -4314,7 +4347,7 @@ class Handler(BaseHTTPRequestHandler):
                 stt_runtime.unload_stt_model()
                 flux2.release_pipeline()
                 try:
-                    with VIDEO_JOBS.reset():
+                    with VIDEO_JOBS.reset(), TTS_JOB_LOCK:
                         cache_result = storage_manager.cleanup_cache(ROOT, CACHE_DIR, force=True)
                         output_files, output_bytes = storage_manager.clear_directory(OUTPUTS)
                         CHAT_ATTACHMENT_STORAGE_REVISION += 1

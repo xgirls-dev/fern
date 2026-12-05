@@ -1,5 +1,6 @@
 import sys
 import errno
+import struct
 import time
 import tempfile
 import threading
@@ -274,7 +275,7 @@ class GenerationLifecycleTests(unittest.TestCase):
             with (
                 patch.object(api_server, "OUTPUTS", outputs),
                 patch.dict(api_server.TTS_JOB, id="low-disk", status="running", logs=[], diagnostics=[], output=None),
-                patch.object(api_server.tempfile, "TemporaryDirectory", side_effect=OSError(errno.ENOSPC, "Disk full")),
+                patch.object(Path, "mkdir", side_effect=OSError(errno.ENOSPC, "Disk full")),
                 patch.object(api_server.TTS_GENERATION_WORKER, "generate") as generate,
             ):
                 api_server.run_tts_generation({"model": "custom-0.6b", "device": "CPU", "text": "Hello"}, "low-disk")
@@ -283,6 +284,61 @@ class GenerationLifecycleTests(unittest.TestCase):
                 self.assertIsNone(api_server.TTS_JOB["output"])
                 self.assertEqual(list(outputs.iterdir()), [])
                 generate.assert_not_called()
+
+    def test_tts_retries_publication_after_disk_full_without_running_inference_again(self):
+        job_id = str(uuid.uuid4())
+        server = ThreadingHTTPServer(("127.0.0.1", 0), api_server.Handler)
+        serving = threading.Thread(target=server.serve_forever, daemon=True)
+        serving.start()
+        url = f"http://127.0.0.1:{server.server_port}/api/tts/result?jobId={job_id}"
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                outputs = Path(directory)
+                published = outputs / api_server.tts_take_name(job_id)
+                frames = struct.pack("<hh", 105, -105) * 12_000
+                replace = Path.replace
+
+                def synthesize(**kwargs):
+                    with wave.open(str(outputs / kwargs["request"]["outputName"]), "wb") as audio:
+                        audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                        audio.writeframes(frames)
+
+                def disk_full(path, destination):
+                    if destination == published:
+                        raise OSError(errno.ENOSPC, "Disk full")
+                    return replace(path, destination)
+
+                with (
+                    patch.object(api_server, "OUTPUTS", outputs),
+                    patch.dict(api_server.TTS_JOB, id=job_id, status="running", logs=[], diagnostics=[], output=None),
+                    patch.object(api_server.TTS_GENERATION_WORKER, "generate", side_effect=synthesize) as generate,
+                ):
+                    with patch.object(Path, "replace", disk_full):
+                        api_server.run_tts_generation({"model": "custom-0.6b", "device": "CPU", "text": "Hello"}, job_id)
+                        stage = api_server.tts_take_stage(outputs, job_id)
+                        original = (stage / "ready.wav").read_bytes()
+                        self.assertFalse(published.exists())
+                        self.assertEqual(api_server.TTS_JOB["status"], "failed")
+                        self.assertIn("retry saving", api_server.TTS_JOB["error"])
+                        # Simulate a service restart while the output location remains full.
+                        api_server.TTS_JOB.update(id=None, status="idle", output=None)
+                        with self.assertRaises(urllib.error.HTTPError) as blocked:
+                            urllib.request.urlopen(url)
+                        with blocked.exception as response:
+                            self.assertEqual(response.code, 503)
+                            self.assertEqual(json.load(response)["errorCode"], "speech-save-pending")
+                        self.assertEqual((stage / "ready.wav").read_bytes(), original)
+                    for _ in range(2):
+                        with urllib.request.urlopen(url) as response:
+                            take = json.load(response)["output"]
+                            self.assertEqual(take["name"], published.name)
+                            self.assertEqual(take["duration"], 1)
+                    self.assertEqual(published.read_bytes(), original)
+                    self.assertFalse(stage.exists())
+                    generate.assert_called_once()
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_cancelled_result_is_not_published_to_gallery(self):
         with tempfile.TemporaryDirectory() as directory:

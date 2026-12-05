@@ -74,8 +74,10 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   const stopRequest = useRef<string | null>(null);
   const [stoppingJobId, setStoppingJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [statusFailure, setStatusFailure] = useState<{ service: AudioConnection; message: string } | null>(null);
-  const statusError = statusFailure?.service === connection.current ? statusFailure.message : null;
+  const [statusFailure, setStatusFailure] = useState<{ service: AudioConnection; message: string; code?: string } | null>(null);
+  const currentFailure = statusFailure?.service === connection.current ? statusFailure : null;
+  const statusError = currentFailure?.message ?? null;
+  const savePending = currentFailure?.code === "speech-save-pending";
   const [statusConnection, setStatusConnection] = useState<AudioConnection | null>(null);
   const hasLoadedStatus = useRef(false);
   const statusLoaded = apiReady && statusConnection === connection.current;
@@ -149,7 +151,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
     if (matching && (next.status === "setting_up" || next.status === "running" || next.status === "stopping")) return null;
 
     let take = matching && next.status === "complete" ? next.output : null;
-    if (!matching || (next.status === "complete" && (!take || (Array.isArray(next.outputs) && !next.outputs.includes(take.name))))) {
+    if (!matching || next.status === "failed" || (next.status === "complete" && (!take || (Array.isArray(next.outputs) && !next.outputs.includes(take.name))))) {
       const result = await request<{ output: TtsStatus["output"] }>(`/api/tts/result?jobId=${encodeURIComponent(pending.id)}`);
       if (result.output === undefined) throw new Error("The audio service could not verify the saved take. Try again.");
       take = result.output;
@@ -174,7 +176,7 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
         outputs: [output, ...thread.outputs],
         updatedAt: Date.now(),
       } : thread) }));
-      if (!matching && !alreadySaved) {
+      if ((!matching || next.status === "failed") && !alreadySaved) {
         setError(null);
         setRecoveredTake({ jobId: pending.id, threadId: pending.threadId, name: output.name });
       }
@@ -215,14 +217,16 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
         if (take) existing.add(take.name);
         setAvailableOutputs(existing);
       }
-      setStatus(next);
+      setStatus(take && next.id === pending?.id && next.status === "failed"
+        ? { ...next, status: "complete", error: null, output: take } : next);
       hasLoadedStatus.current = true;
       setStatusConnection(service);
       setStatusFailure(null);
       return true;
     } catch (caught) {
       if (isCurrentConnection(service))
-        setStatusFailure({ service, message: caught instanceof Error ? caught.message : "Could not reach the audio service." });
+        setStatusFailure({ service, message: caught instanceof Error ? caught.message : "Could not reach the audio service.",
+          code: caught instanceof TtsRequestError ? caught.code : undefined });
       return false;
     }
   }, [isCurrentConnection, reconcileJob]);
@@ -390,9 +394,10 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
       if (!isCurrentConnection(service)) return null;
       if (recovered) {
         setAvailableOutputs((current) => current && !current.has(recovered.name) ? new Set([...current, recovered.name]) : current);
+        return next;
       }
       if (next.id !== jobId) {
-        if (recovered || (operation === "generate" && !pending)) return next;
+        if (operation === "generate" && !pending) return next;
         throw new Error(operation === "setup" ? "Audio setup was interrupted. Try setup again." : INTERRUPTED_TAKE);
       }
       if (next.status === "complete") return next;
@@ -504,5 +509,5 @@ export function useQwen3Tts(apiReady: boolean, computeDevice: "GPU" | "CPU" = "G
   }, [isCurrentConnection, jobRunning, status.id, status.status]);
 
   const stopping = jobRunning && (status.status === "stopping" || (stoppingJobId !== null && stoppingJobId === status.id));
-  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
+  return { workspace, threads: workspace.threads, activeThread, status, statusLoaded, statusError, savePending, availableOutputs, computeDevice, retryStatus: refresh, busy, jobRunning, error, clearError: () => setError(null), referenceFile, missingReferenceName, referenceLoading, referenceSaving, referenceError: referenceIssue?.threadId === activeThread.id ? referenceIssue.message : null, setReferenceFile, updateThread, updateOutput, deleteOutput, newThread, selectThread, renameThread, archiveThread, deleteThread, resetWorkspace, setupModel, generate, stopJob, stopping, recoveredTake };
 }

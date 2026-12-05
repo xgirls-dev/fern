@@ -1,4 +1,4 @@
-"""Modular static media streaming, thumbnail caching, health, storage, video & TTS result GET router."""
+"""Modular static media streaming, thumbnail caching, health, storage, and video GET router."""
 from __future__ import annotations
 
 import mimetypes
@@ -11,7 +11,6 @@ from PIL import Image
 import gallery_store
 import storage_manager
 from media_http import byte_range
-from tts_outputs import read_take as read_tts_take, take_name as tts_take_name, valid_job_id as valid_tts_job_id
 
 
 def handle_media_get(
@@ -50,23 +49,6 @@ def handle_media_get(
             "models": models,
             "clips": video_jobs.history() if include_history else None,
         })
-        return True
-
-    if path == "/api/tts/result":
-        job_id = urllib.parse.parse_qs(parsed.query).get("jobId", [""])[0]
-        if not valid_tts_job_id(job_id):
-            handler.send_json(400, {"error": "Choose a valid speech job."})
-            return True
-        try:
-            output = read_tts_take(outputs_dir / tts_take_name(job_id))
-        except OSError:
-            handler.send_json(
-                503,
-                {"error": "Could not read the saved speech take. Check the output folder and retry."},
-                no_store=True,
-            )
-            return True
-        handler.send_json(200, {"output": output}, no_store=True)
         return True
 
     if path == "/api/storage/status":
