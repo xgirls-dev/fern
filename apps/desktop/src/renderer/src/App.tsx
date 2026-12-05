@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
 import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import type { ImageRecord } from "./lib/types";
+import { indexChatImageSources, type ChatImageSource, type ChatImageSourceRequest } from "./lib/chatImageSource";
 import { PromptComposer } from "./components/PromptComposer";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { fetchDeveloperServer, fetchModelDeck, resolveAssetUrl } from "./lib/api";
@@ -208,6 +209,8 @@ export function App() {
   const clearChatFocusRequest = useCallback(() => setChatFocusRequested(false), []);
   const [chatFindRequest, setChatFindRequest] = useState<{ threadId: string; query: string } | null>(null);
   const clearChatFindRequest = useCallback(() => setChatFindRequest(null), []);
+  const [chatImageSourceRequest, setChatImageSourceRequest] = useState<ChatImageSourceRequest | null>(null);
+  const clearChatImageSourceRequest = useCallback(() => setChatImageSourceRequest(null), []);
   const [imageReveal, setImageReveal] = useState<{ threadId: string; name: string } | null>(null);
   const clearImageReveal = useCallback(() => setImageReveal(null), []);
   const [computeFocusRequest, setComputeFocusRequest] = useState(0);
@@ -367,6 +370,32 @@ export function App() {
     selectVideoThread(threadId);
   }, [selectVideoThread, setSelectedClipId]);
   const imageThreadIds = useMemo(() => new Set(studio.threads.map((thread) => thread.id)), [studio.threads]);
+  const galleryImages = studio.status?.images;
+  const libraryChatImageSources = useMemo(() => {
+    const sources = new Map<string, ChatImageSource>();
+    if (activeSection !== "library" || !galleryImages?.length) return sources;
+    const chats = new Map(text.threads.map((thread) => [thread.id, thread]));
+    const indexedChats = new Map<string, ReturnType<typeof indexChatImageSources>>();
+    for (const image of galleryImages) {
+      const chat = image.threadId ? chats.get(image.threadId) : undefined;
+      if (!chat) continue;
+      let index = indexedChats.get(chat.id);
+      if (!index) {
+        index = indexChatImageSources(chat);
+        indexedChats.set(chat.id, index);
+      }
+      const source = index.get(image.name);
+      if (source) sources.set(image.name, source);
+    }
+    return sources;
+  }, [activeSection, galleryImages, text.threads]);
+  const openChatImageSource = useCallback((request: ChatImageSourceRequest) => {
+    text.selectThread(request.source.threadId);
+    setChatFindRequest(null);
+    setChatFocusRequested(false);
+    setChatImageSourceRequest(request);
+    setActiveSection("text");
+  }, [text.selectThread]);
   const openImageThread = useCallback((image: ImageRecord) => {
     const { threadId } = image;
     if (!threadId || !imageThreadIds.has(threadId)) return;
@@ -1197,6 +1226,8 @@ export function App() {
                     onFocusRequestHandled={clearChatFocusRequest}
                     findRequest={chatFindRequest}
                     onFindRequestHandled={clearChatFindRequest}
+                    imageSourceRequest={chatImageSourceRequest}
+                    onImageSourceRequestHandled={clearChatImageSourceRequest}
                     imageGpuAvailable={imageGpuAvailable}
                     onOpenImage={openImage}
                     onNewChat={newTextThread}
@@ -1467,13 +1498,15 @@ export function App() {
               <LibraryView
                 filter={libraryFilter}
                 onFilterChange={setLibraryFilter}
-                images={studio.status?.images ?? []}
+                images={galleryImages ?? []}
                 imageThreadIds={imageThreadIds}
+                chatImageSources={libraryChatImageSources}
                 videos={video.clips ?? []}
                 videoThreadIds={videoThreadIds}
                 audioTakes={libraryAudioTakes}
                 onOpenImage={openImage}
                 onOpenImageThread={openImageThread}
+                onOpenChatImageSource={openChatImageSource}
                 onOpenVideoClip={openVideoClip}
                 onOpenAudioTake={openAudioTake}
                 onRecheckAudio={tts.retryStatus}

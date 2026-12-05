@@ -192,6 +192,12 @@ body {
 .text-generated-artifact { margin: 0 0 12px; min-width: 0; }
 .text-generated-image { display: block; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 8px; max-width: 100%; }
 .text-generated-image:hover img { opacity: 0.92; }
+.text-generated-image--static { cursor: default; }
+.text-generated-image--static:hover img { opacity: 1; }
+.ui-dialog.chat-image-source-dialog { width: min(600px, 100%); }
+.chat-image-source-dialog .text-generated-image img { --chat-image-max-height: min(280px, 36vh); }
+.chat-image-source-prompt { margin-block: 16px; overflow-wrap: anywhere; }
+.chat-image-source-prompt p { margin: 4px 0 0; white-space: pre-wrap; }
 .text-generated-image img {
   --chat-image-max-width: 384px;
   --chat-image-max-height: 384px;

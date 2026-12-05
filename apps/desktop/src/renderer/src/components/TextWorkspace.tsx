@@ -25,6 +25,7 @@ import { TextReplyAnnouncement } from "./TextReplyAnnouncement";
 import { TEXT_TRANSCRIPT_WINDOW_THRESHOLD, TextTranscriptWindow, estimateTextRowHeight } from "./TextTranscriptWindow";
 import { TextFindBar } from "./TextFindBar";
 import { Button, IconButton, ProgressBar, Select } from "./ui/controls";
+import { Dialog, DialogDescription, DialogTitle } from "./ui/Dialog";
 import { ComposerEditor, ComposerPopoverList, ComposerSurface } from "./ui/Composer";
 import { InlineNotice } from "./ui/InlineNotice";
 import { ProgressLabel } from "./ui/ProgressLabel";
@@ -59,6 +60,7 @@ import {
 import { useVoiceDictation } from "../hooks/useVoiceDictation";
 import { useVoiceMode } from "../hooks/useVoiceMode";
 import type { ChatSearchMatch } from "../lib/chatSearch";
+import type { ChatImageSourceRequest } from "../lib/chatImageSource";
 import { notify } from "../lib/notifications";
 import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, formatTextModelFreeSpace, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, smallestRecommendedTextDownload, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, textSetupDownloads, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
@@ -114,12 +116,13 @@ function chatImageRecord(image: GeneratedChatImage, mtime: number): ImageRecord 
   return { ...image, url: `/outputs/${encodeURIComponent(image.name)}`, mtime };
 }
 
-function ChatImage({ image, ordinal, checked, checkStatus, onOpen, onRetryCheck, canRetryCheck, contextLabel, onInclude, showFindCaption }: {
+function ChatImage({ image, ordinal, unavailable, checked, checkStatus, onOpen, onRetryCheck, canRetryCheck, contextLabel, onInclude, showFindCaption }: {
   image: GeneratedChatImage;
   ordinal: number;
+  unavailable?: boolean;
   checked?: boolean;
   checkStatus?: string;
-  onOpen: () => void;
+  onOpen?: () => void;
   onRetryCheck?: () => void;
   canRetryCheck?: boolean;
   contextLabel?: string;
@@ -130,19 +133,21 @@ function ChatImage({ image, ordinal, checked, checkStatus, onOpen, onRetryCheck,
   const [failedSource, setFailedSource] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const source = origin ? resolveAssetUrl(`/outputs/${encodeURIComponent(image.name)}`, String(revision)) : null;
-  const failed = source !== null && source === failedSource;
+  const failed = source !== null && (source === failedSource || (unavailable && revision === 0));
   const subject = image.prompt.trim().slice(0, 140) || image.name;
   const imageSize = image.width > 0 && image.height > 0 ? {
     "--chat-image-width": `${image.width}px`, "--chat-image-ratio": image.width / image.height,
   } as CSSProperties : undefined;
-  return <figure className="text-generated-artifact">
+  const preview = source && !failed ? <img src={source} alt={`Generated image ${ordinal}. Prompt: ${subject}`} width={image.width} height={image.height}
+    style={imageSize} onError={() => setFailedSource(source)} /> : null;
+  return <figure className="text-generated-artifact" data-chat-image={image.name} tabIndex={-1}>
     {!source ? <div className="text-generated-unavailable" role="status">Opening saved image…</div> : failed ? <div className="text-generated-unavailable">
       <ImageOff size={16} aria-hidden="true" />
       <span role="status">Image unavailable. The file may have been moved or deleted.</span>
       <Button variant="secondary" onClick={() => setRevision((value) => value + 1)}>Retry preview</Button>
-    </div> : <button type="button" className="text-generated-image" aria-label={`Review image ${ordinal}: ${subject}`} onClick={onOpen}>
-      <img src={source} alt={`Generated image ${ordinal}. Prompt: ${subject}`} width={image.width} height={image.height} style={imageSize} onError={() => setFailedSource(source)} />
-    </button>}
+    </div> : onOpen ? <button type="button" className="text-generated-image" aria-label={`Review image ${ordinal}: ${subject}`} onClick={onOpen}>
+      {preview}
+    </button> : <div className="text-generated-image text-generated-image--static">{preview}</div>}
     {!failed && <figcaption>
       {(checked || checkStatus || onRetryCheck || contextLabel) && <span className="text-artifact-status">
         {checked && <span><Check size={14} aria-hidden="true" /> Image checked</span>}
@@ -185,6 +190,8 @@ export interface TextWorkspaceProps {
   onFocusRequestHandled: () => void;
   findRequest?: { threadId: string; query: string } | null;
   onFindRequestHandled: () => void;
+  imageSourceRequest?: ChatImageSourceRequest | null;
+  onImageSourceRequestHandled?: () => void;
   imageGpuAvailable?: boolean;
   onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
   onNewChat: () => void;
@@ -198,7 +205,7 @@ export interface TextWorkspaceProps {
 
 export function TextWorkspace({ active = true, studio, thread: activeThread, pane, focused, split, replyAnnouncementRoot, onChooseChat, onOpenThreadSearch, onClosePane, onOpenRunningChat,
   sidebarCollapsed = false, backendFailure, backendRestarting, onRestartBackend, onSetupModels, onOpenModelLoader, focusRequested, onFocusRequestHandled,
-  findRequest, onFindRequestHandled, imageGpuAvailable,
+  findRequest, onFindRequestHandled, imageSourceRequest, onImageSourceRequestHandled, imageGpuAvailable,
   onOpenImage, onNewChat, onCreateImage, onCreateSpeech, onOpenCompute, onOpenDeveloper,
   arenaActive = false, arenaRunning = false }: TextWorkspaceProps) {
   const { status, statusError, actionError } = studio;
@@ -285,8 +292,11 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const [findRevision, setFindRevision] = useState(0);
   const [findMatch, setFindMatch] = useState<ChatSearchMatch | null>(null);
   const [replyPreviews, setReplyPreviews] = useState<Record<string, string>>({});
+  const [savedImageSource, setSavedImageSource] = useState<ChatImageSourceRequest | null>(null);
+  const requestedImageSource = active && focused && imageSourceRequest?.source.threadId === threadId ? imageSourceRequest : null;
+  const requestedSourceMessageId = requestedImageSource?.source.visibleMessageId;
   const findOpen = findThreadId === activeThread.id;
-  const activeMatch = findOpen ? findMatch : null;
+  const activeMatch = findOpen && !requestedImageSource ? findMatch : null;
   const handledFind = useRef<ChatSearchMatch | null>(null);
   const previousFindPreview = useRef<{ threadId: string; messageId: string } | undefined>(undefined);
   const closeFind = useCallback(() => {
@@ -323,7 +333,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const [editJump, setEditJump] = useState<{ threadId: string; messageId: string } | null>(null);
   useLayoutEffect(() => {
     if (!focused || !focusRequested) return;
-    if (findRequest || document.activeElement?.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"], [aria-modal="true"]')) {
+    if (findRequest || requestedImageSource || document.activeElement?.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"], [aria-modal="true"]')) {
       onFocusRequestHandled();
       return;
     }
@@ -331,7 +341,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     setFindThreadId(null);
     inputRef.current?.focus({ preventScroll: true });
     onFocusRequestHandled();
-  }, [findRequest, focusRequested, focused, onFocusRequestHandled, panel]);
+  }, [findRequest, focusRequested, focused, onFocusRequestHandled, panel, requestedImageSource]);
   useEffect(() => {
     if (findRequest?.threadId !== activeThread.id) return;
     setPanel(null);
@@ -577,11 +587,11 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const displayMessages = useMemo(() => {
     if (!foundVersionId && !Object.keys(replyPreviews).length) return messages;
     return messages.map((message) => {
-      if (!message.alternatives?.length) return message;
+      if (!message.alternatives?.length || message.id === requestedSourceMessageId) return message;
       const previewId = foundMessageId === message.id ? foundVersionId : replyPreviews[`${threadId}:${message.id}`];
       return showReplyVersion(message, previewId);
     });
-  }, [foundMessageId, foundVersionId, messages, replyPreviews, threadId]);
+  }, [foundMessageId, foundVersionId, messages, replyPreviews, requestedSourceMessageId, threadId]);
   const committedTranscript = useRef<StoredTranscript | null>(null);
   const storedTranscript = useMemo<StoredTranscript>(() => {
     const previous = committedTranscript.current;
@@ -629,7 +639,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   // Keep that answer's row mounted across the wait, stream, and final version.
   const retryRow = streamId && lastMessage?.role === "assistant" ? storedRows.at(-1) : undefined;
   const showPreviousReply = !!retryRow && (
-    (!hasReplyContent && !hasReplyReasoning && !replyImage) || activeMatch?.messageId === retryRow.messageId
+    (!hasReplyContent && !hasReplyReasoning && !replyImage) || activeMatch?.messageId === retryRow.messageId ||
+    requestedSourceMessageId === retryRow.messageId
   );
   const liveKey = streamId ? retryRow?.key ?? `${threadId}:${streamId}` : undefined;
   const liveMessageId = showPreviousReply ? retryRow?.messageId : streamId;
@@ -644,7 +655,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const requestedMessageId = requestedFocus?.messageId;
   const focusedMessageId = requestedMessageId && (requestedMessageId === liveMessageId ? liveMessageId
     : messages.find((message) => matchesTextMessage(message, requestedMessageId))?.id);
-  const revealId = focusedMessageId ?? requestedEdit ?? activeMatch?.messageId;
+  const revealId = requestedSourceMessageId ?? focusedMessageId ?? requestedEdit ?? activeMatch?.messageId;
   const revealIndex = revealId ? transcript.findIndex(({ messageId }) => messageId === revealId) : -1;
   const revealKey = transcript[revealIndex]?.key;
   const restoreIndex = useMemo(() => restoreAnchorId ? transcript.findIndex(({ messageId }, index) =>
@@ -652,6 +663,32 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   ) : -1, [messages, restoreAnchorId, transcript]);
 
   useLayoutEffect(() => {
+    if (requestedImageSource) {
+      if (requestedSourceMessageId && (!historyVisible || !feedRef.current?.clientHeight)) return;
+      previousFindPreview.current = undefined;
+      handledFind.current = null;
+      setFindThreadId(null);
+      setPanel(null);
+      setFocusJump(null);
+      setEditJump(null);
+      const row = requestedSourceMessageId && feedRef.current?.querySelector(`[data-chat-message="${CSS.escape(requestedSourceMessageId)}"]`);
+      const artifact = row ? row.querySelector<HTMLElement>(`[data-chat-image="${CSS.escape(requestedImageSource.source.image.name)}"]`) : null;
+      if (artifact && requestedSourceMessageId) {
+        const key = `${threadId}:${requestedSourceMessageId}`;
+        setReplyPreviews((current) => {
+          const { [key]: chosen, ...rest } = current;
+          return chosen ? rest : current;
+        });
+        revealMessage(requestedSourceMessageId);
+        artifact.scrollIntoView({ block: "nearest" });
+        const control = artifact.querySelector<HTMLElement>("button.text-generated-image, .text-generated-unavailable button");
+        (control ?? artifact).focus({ preventScroll: true });
+      } else {
+        setSavedImageSource(requestedImageSource);
+      }
+      onImageSourceRequestHandled?.();
+      return;
+    }
     const previous = previousFindPreview.current;
     const find = !focusedMessageId && !requestedEdit ? activeMatch : null;
     if (find && (!historyVisible || !feedRef.current?.clientHeight)) return;
@@ -667,7 +704,9 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       setFocusJump(null);
     }
     return stopWatching;
-  }, [activeMatch, activeThread.id, feedRef, focusedMessageId, historyVisible, promptEdit?.messageId, requestedEdit, requestedFocus?.block, revealId, revealIndex, revealKey, revealMessage, windowed]);
+  }, [activeMatch, activeThread.id, feedRef, focusedMessageId, historyVisible, onImageSourceRequestHandled, promptEdit?.messageId,
+    requestedEdit, requestedFocus?.block, requestedImageSource, requestedSourceMessageId, revealId, revealIndex, revealKey,
+    revealMessage, threadId, windowed]);
 
   useLayoutEffect(() => {
     if (!deletion || focusUndoFor.current !== activeThread.id) return;
@@ -1847,6 +1886,19 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
       </footer>
       </div>
       {active && activeArtifact && !panel && <ArtifactDrawer artifact={activeArtifact} onClose={() => setActiveArtifact(null)} />}
+      {active && focused && savedImageSource?.source.threadId === threadId && <Dialog className="chat-image-source-dialog"
+        onClose={() => setSavedImageSource(null)} finalFocus={inputRef}>
+        <DialogTitle>Image source</DialogTitle>
+        <DialogDescription>{[savedImageSource.source.versionLabel, savedImageSource.record.name].filter(Boolean).join(" · ")}</DialogDescription>
+        {savedImageSource.source.prompt && <div className="chat-image-source-prompt">
+          <strong>Prompt</strong>
+          <p>{savedImageSource.source.prompt}</p>
+        </div>}
+        <TextChatMessage message={savedImageSource.source.reply} canFork={false} canDelete={false} latest={false}
+          generatedImage={<ChatImage image={savedImageSource.source.image} ordinal={savedImageSource.source.ordinal}
+            unavailable={savedImageSource.record.unavailable} />} />
+        <div className="ui-dialog-actions"><Button onClick={() => setSavedImageSource(null)}>Back to chat</Button></div>
+      </Dialog>}
       {panel && (
         <TextSettingsInspector
           inspectorId={inspectorId}

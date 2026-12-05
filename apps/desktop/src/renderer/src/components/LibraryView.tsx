@@ -15,6 +15,7 @@ import { notify } from "../lib/notifications";
 import { trashName } from "../lib/trash";
 import type { AudioOutput } from "../lib/ttsThreads";
 import type { ImageRecord } from "../lib/types";
+import type { ChatImageSource, ChatImageSourceRequest } from "../lib/chatImageSource";
 import { PREVIOUS_VIDEO_THREAD } from "../lib/videoThreads";
 import { AudioWaveform } from "./AudioWaveform";
 import { ClipVideo } from "./ClipVideo";
@@ -38,11 +39,13 @@ interface LibraryViewProps {
   onFilterChange: (filter: LibraryFilter) => void;
   images: ImageRecord[];
   imageThreadIds: ReadonlySet<string>;
+  chatImageSources: ReadonlyMap<string, ChatImageSource>;
   videos: VideoClip[];
   videoThreadIds: ReadonlySet<string>;
   audioTakes: LibraryAudioTake[];
   onOpenImage: (image: ImageRecord, images: ImageRecord[]) => void;
   onOpenImageThread: (image: ImageRecord) => void;
+  onOpenChatImageSource: (request: ChatImageSourceRequest) => void;
   onOpenVideoClip: (threadId: string, clipId: string) => void;
   onOpenAudioTake: (threadId: string, name: string) => void;
   onRecheckAudio: () => Promise<boolean>;
@@ -81,6 +84,7 @@ function LibraryImageTile({
   onToggleSelect,
   onOpen,
   onOpenThread,
+  chatSource,
   onRecheck,
 }: {
   image: ImageRecord;
@@ -90,6 +94,7 @@ function LibraryImageTile({
   onToggleSelect: () => void;
   onOpen: () => void;
   onOpenThread?: () => void;
+  chatSource?: boolean;
   onRecheck: () => Promise<boolean | undefined>;
 }) {
   const [failedUrl, setFailedUrl] = useState<string>();
@@ -161,8 +166,8 @@ function LibraryImageTile({
         </div>
         <div className="library-card-actions">
           {!selecting && onOpenThread ? <IconButton
-            aria-label={`Open Image thread for ${label}`}
-            title="Open original thread"
+            aria-label={`${chatSource ? "Open original chat" : "Open Image thread"} for ${label}`}
+            title={chatSource ? "Open original chat" : "Open original thread"}
             onClick={onOpenThread}
           ><OpenThread size={14} aria-hidden="true" /></IconButton> : null}
           <IconButton
@@ -533,11 +538,13 @@ export function LibraryView({
   onFilterChange,
   images,
   imageThreadIds,
+  chatImageSources,
   videos,
   videoThreadIds,
   audioTakes,
   onOpenImage,
   onOpenImageThread,
+  onOpenChatImageSource,
   onOpenVideoClip,
   onOpenAudioTake,
   onRecheckAudio,
@@ -851,6 +858,9 @@ export function LibraryView({
               <div className="library-grid">
                 {filtered.slice(0, limit).map((item, index) => {
                   if (item.kind === "image") {
+                    const source = chatImageSources.get(item.image.name);
+                    const openThread = source ? () => onOpenChatImageSource({ source, record: item.image })
+                      : item.image.threadId && imageThreadIds.has(item.image.threadId) ? () => onOpenImageThread(item.image) : undefined;
                     return (
                       <LibraryImageTile
                         key={item.key}
@@ -861,8 +871,8 @@ export function LibraryView({
                         onToggleSelect={() => toggleSelection(item.key)}
                         onOpen={() => onOpenImage(item.image, visibleImages)}
                         onRecheck={onRecheckImages}
-                        onOpenThread={item.image.threadId && imageThreadIds.has(item.image.threadId)
-                          ? () => onOpenImageThread(item.image) : undefined}
+                        chatSource={Boolean(source)}
+                        onOpenThread={openThread}
                       />
                     );
                   }
