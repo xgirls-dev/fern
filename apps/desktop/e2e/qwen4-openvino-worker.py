@@ -189,6 +189,39 @@ def main(model_dir: Path, output: Path) -> None:
                 {"role": "user", "content": "What color is the image?", "imagePath": str(image)},
             ]})
             assert second["outputTokens"] > 0 and second["context"]["imageNames"] == [image.name]
+            residency = worker.residency_revision()
+            cancellation = threading.Event()
+            stop_started = None
+            partial = []
+
+            def stop_after_text(chunk: str) -> None:
+                nonlocal stop_started
+                if chunk and not cancellation.is_set():
+                    partial.append(chunk)
+                    stop_started = time.perf_counter()
+                    cancellation.set()
+                    worker.request_stop(cancellation)
+
+            try:
+                worker.generate(
+                    model_path=model["path"], device="CPU", command=build_text_worker_command(SCRIPTS, model, "CPU"),
+                    request={**request, "op": "generate", "maxNewTokens": 128, "messages": [
+                        {"role": "user", "content": "Continue writing a long story about a bridge."},
+                    ]}, cwd=profile, env=env, on_token=stop_after_text, on_phase=lambda _phase: None,
+                    cancel_event=cancellation,
+                )
+            except InterruptedError:
+                assert stop_started is not None and partial, "Stop should interrupt after receiving real text."
+                report["tests"]["stopStreaming"] = {
+                    "partialStream": "".join(partial), "stopMs": (time.perf_counter() - stop_started) * 1000,
+                    "resident": worker.resident_model(),
+                }
+                assert worker.resident_model() is not None, "Stop released the OpenVINO pipeline."
+            else:
+                raise AssertionError("The OpenVINO reply completed after it was stopped.")
+            after_stop = run("warmTextAfterStop", {"op": "generate", "messages": [{"role": "user", "content": "Say hello again."}]})
+            assert after_stop["outputTokens"] > 0 and "modelReadyMs" not in after_stop["runtimeTiming"], after_stop
+            assert worker.residency_revision() == residency, "The follow-up loaded a different resident pipeline."
             worker.unload(model["id"])
             assert worker.resident_model() is None
             report["desktopChat"] = check_desktop_chat(model_dir, profile, env)

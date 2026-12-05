@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 from queue import SimpleQueue
-from typing import Any
+from typing import Any, TypeVar
 
 from chat_documents import add_document_context
 from chat_context import MAX_CHAT_IMAGE_PIXELS, OPENVINO_CHAT_CHARACTER_LIMIT
@@ -18,6 +19,7 @@ from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavai
 
 
 PREFIX = "FERN_TEXT_EVENT:"
+Cancellation = TypeVar("Cancellation")
 
 
 def resolve_text_device(requested: str) -> str:
@@ -39,6 +41,43 @@ def resolve_text_device(requested: str) -> str:
 
 def emit(payload: dict[str, Any]) -> None:
     print(PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
+
+
+def read_requests(
+    new_cancellation: Callable[[], Cancellation],
+    cancel: Callable[[Cancellation], None],
+    *,
+    cancel_on_close: bool = False,
+) -> SimpleQueue[tuple[dict[str, Any], Cancellation] | None]:
+    """Read Stop commands while the inference thread is inside a runtime call."""
+    requests: SimpleQueue[tuple[dict[str, Any], Cancellation] | None] = SimpleQueue()
+    stream = sys.stdin
+
+    def read() -> None:
+        cancellation = None
+        try:
+            for line in stream:
+                try:
+                    request = json.loads(line)
+                except json.JSONDecodeError:
+                    request = {}
+                if not isinstance(request, dict):
+                    request = {}
+                if request.get("op") == "cancel":
+                    if cancellation is not None:
+                        cancel(cancellation)
+                    continue
+                cancellation = new_cancellation()
+                requests.put((request, cancellation))
+                if request.get("op") == "shutdown":
+                    return
+        finally:
+            if cancel_on_close and cancellation is not None:
+                cancel(cancellation)
+            requests.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    return requests
 
 
 def _prefers_vulkan_for_non_intel_gpu() -> bool:
@@ -82,32 +121,7 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
     )
 
     runtime_root = Path(os.environ["FERN_GGUF_RUNTIME_ROOT"])
-    requests: SimpleQueue[tuple[dict[str, Any], CompletionCancellation] | None] = SimpleQueue()
-
-    def read_requests() -> None:
-        cancellation = None
-        try:
-            for line in sys.stdin:
-                try:
-                    request = json.loads(line)
-                except json.JSONDecodeError:
-                    request = {}
-                if not isinstance(request, dict):
-                    request = {}
-                if request.get("op") == "cancel":
-                    if cancellation is not None:
-                        cancellation.cancel()
-                else:
-                    cancellation = CompletionCancellation()
-                    requests.put((request, cancellation))
-                    if request.get("op") == "shutdown":
-                        return
-        finally:
-            if cancellation is not None:
-                cancellation.cancel()
-            requests.put(None)
-
-    threading.Thread(target=read_requests, daemon=True).start()
+    requests = read_requests(CompletionCancellation, CompletionCancellation.cancel, cancel_on_close=True)
     server = None
     loaded_request_profile = None
     loaded_projector = None
@@ -447,12 +461,10 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
 
     pipeline = None
     tokenizer = None
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            return 0
+    requests = read_requests(threading.Event, threading.Event.set)
+    while pending := requests.get():
+        request, cancellation = pending
         try:
-            request = json.loads(line)
             if request.get("op") == "shutdown":
                 return 0
             load_only = request.get("op") == "load"
@@ -526,8 +538,12 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             parts: list[str] = []
 
             def stream(token: str):
+                if cancellation.is_set():
+                    return genai.StreamingStatus.CANCEL if vlm else True
                 if token and "firstOutputChunkMs" not in runtime_timing:
                     runtime_timing["firstOutputChunkMs"] = (time.perf_counter() - started) * 1000
+                    # Until the first callback, Stop may have to interrupt a blocked prefill.
+                    emit({"type": "cancellable"})
                 parts.append(token)
                 emit({"type": "token", "text": token})
                 return genai.StreamingStatus.RUNNING if vlm else False
@@ -546,6 +562,9 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
                     pipeline.finish_chat()
             else:
                 result = pipeline.generate([prompt], config, stream)
+            if cancellation.is_set():
+                emit({"type": "cancelled"})
+                continue
             elapsed = max(time.perf_counter() - started, 0.001)
             output = result.texts[0] if result.texts else "".join(parts)
             metrics = result.perf_metrics
@@ -587,6 +606,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
         except Exception as error:
             emit({"type": "error", "error": str(error), "code": text_runtime_error_code(error),
                   "traceback": traceback.format_exc()})
+    return 0
 
 
 if __name__ == "__main__":
