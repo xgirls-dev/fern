@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,13 +11,14 @@ import { chooseSelectOption } from "../../../tests/select-option.mjs";
 import { chatApi } from "./chat-reply-timing.mjs";
 
 assert(process.platform === "win32" && process.arch === "x64", "Speech setup requires Windows x64.");
-const desktop = fileURLToPath(new URL("../", import.meta.url));
+const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
 const artifacts = path.resolve(process.env.FERN_E2E_ARTIFACTS ?? path.join(repo, "artifacts/native-speech"));
 const modelId = "custom-0.6b";
 const catalog = JSON.parse(await readFile(path.join(repo, "scripts/tts_model_catalog.json"), "utf8"))[modelId];
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-speech-first-run-"));
 const root = path.join(scratch, "workspace");
+const profile = path.join(scratch, "profile");
 const env = { ...process.env, FERN_ROOT: root, FERN_E2E_HEADLESS: "1" };
 delete env.ELECTRON_RUN_AS_NODE;
 const executable = process.env.FERN_E2E_EXECUTABLE;
@@ -68,21 +69,24 @@ function inspectWave(bytes) {
 try {
   await mkdir(artifacts, { recursive: true });
   app = await electron.launch({ executablePath: executable ?? electronPath,
-    args: [...(executable ? [] : [desktop]), `--user-data-dir=${path.join(scratch, "profile")}`, "--disable-gpu"],
+    args: [...(executable ? [] : [desktop]), `--user-data-dir=${profile}`, "--disable-gpu", "--use-angle=swiftshader"],
     cwd: repo, env, timeout: 180_000 });
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), Boolean(executable));
   let api;
   await expect.poll(async () => {
+    const count = await app.evaluate(({ BrowserWindow }) => {
+      const windows = BrowserWindow.getAllWindows();
+      for (const window of windows) window.webContents.setBackgroundThrottling(false);
+      return windows.length;
+    }).catch(() => 0);
+    if (!count) return false;
     for (const candidate of app.windows()) {
       const url = await candidate.evaluate(() => window.studio?.getApiBaseUrl?.()).catch(() => null);
       if (url) { page = candidate; api = url; return true; }
     }
     return false;
   }, { timeout: 180_000 }).toBe(true);
-  await (await app.browserWindow(page)).evaluate((window) => {
-    window.webContents.setBackgroundThrottling(false);
-    window.show();
-  });
+  await (await app.browserWindow(page)).evaluate(window => window.show());
   await page.setViewportSize({ width: 1280, height: 860 });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -195,6 +199,7 @@ try {
 } catch (error) {
   report.failure = { step, message: String(error) };
   if (page) await page.screenshot({ path: path.join(artifacts, "speech-failure.png"), timeout: 10_000 }).catch(() => {});
+  await copyFile(path.join(profile, "logs", "fern-main.log"), path.join(artifacts, "fern-main.log")).catch(() => {});
   throw error;
 } finally {
   await writeFile(path.join(artifacts, "speech-first-run.json"), JSON.stringify(report, null, 2) + "\n");
