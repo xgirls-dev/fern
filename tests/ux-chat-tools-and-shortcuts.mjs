@@ -123,6 +123,10 @@ try {
   await expect(compare).toBeFocused();
   await compare.press("Enter");
   await expect(arenaPrompt).toHaveValue("Keep this comparison draft.");
+  await expect(button("Broadcast prompt to both panes")).toBeDisabled();
+  await expect(arenaPrompt).toHaveAccessibleDescription("Choose a ready model in both chats.");
+  await arenaPrompt.press("Enter");
+  await expect(arenaPrompt).toHaveValue("Keep this comparison draft.");
   await arenaBar.getByRole("button", { name: "Keep Left" }).click();
   await expect(arenaBar).toHaveCount(0);
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeFocused();

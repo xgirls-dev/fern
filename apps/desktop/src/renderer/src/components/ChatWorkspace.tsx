@@ -10,7 +10,7 @@ import {
 } from "../lib/api";
 import { CHAT_NAV_DRAG, chatFolderPath } from "../lib/chatFolders";
 import { clearAllCodeHighlights } from "../lib/textCodeHighlight";
-import { resolveTextModel, type ChatPane, type TextMessage } from "../lib/textThreads";
+import { resolveTextModel, textModelReadiness, type ChatPane, type TextMessage, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
 import { notify } from "../lib/notifications";
 import { TextWorkspace, type TextWorkspaceProps } from "./TextWorkspace";
 import { ThreadBrowser } from "./ThreadBrowser";
@@ -42,6 +42,12 @@ function formatArenaTelemetry(lane: ArenaLaneState | null | undefined, fallback?
   return "—";
 }
 
+function readyComparisonModel(status: TextRuntimeStatus, thread: TextThread) {
+  const modelId = resolveTextModel(status, thread);
+  const model = status.models.find(item => item.id === modelId);
+  return model && textModelReadiness(status, model).usable ? model.id : undefined;
+}
+
 export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: WorkspaceProps & { active?: boolean }) {
   const { studio } = props;
   const { primaryThread, secondaryThread, activePane } = studio;
@@ -56,6 +62,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
   const [dropPane, setDropPane] = useState<ChatPane | null>(null);
   const [arenaMode, setArenaMode] = useState(false);
   const arenaInput = useRef<HTMLTextAreaElement>(null);
+  const arenaSetupId = useId();
   const toggleArena = () => setArenaMode(mode => !mode);
   const [arenaDraft, setArenaDraft] = useState("");
   const [arenaRun, setArenaRun] = useState<ArenaRunSnapshot | null>(null);
@@ -69,6 +76,13 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
 
   const [arenaStarting, setArenaStarting] = useState(false);
   const arenaRunning = arenaRun?.status === "running";
+  const arenaBusy = studio.busy || arenaRunning;
+  const showArena = split && arenaMode;
+  const leftModelId = showArena ? readyComparisonModel(studio.status, primaryThread) : undefined;
+  const rightModelId = showArena && secondaryThread ? readyComparisonModel(studio.status, secondaryThread) : undefined;
+  const arenaSetup = !leftModelId && !rightModelId ? "Choose a ready model in both chats."
+    : !leftModelId ? "Choose a ready model in the left chat."
+      : !rightModelId ? "Choose a ready model in the right chat." : null;
 
   useEffect(() => {
     if (!active) clearAllCodeHighlights();
@@ -158,15 +172,10 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
 
   const sendArenaBroadcast = async () => {
     const prompt = arenaDraft.trim();
-    if (!prompt || !secondaryThread || studio.busy || arenaRunning || arenaStarting) return;
+    if (!prompt || !secondaryThread || !leftModelId || !rightModelId || arenaBusy || arenaStarting) return;
     setArenaDraft("");
     setArenaStarting(true);
     try {
-
-    const leftModelId = resolveTextModel(studio.status, primaryThread);
-    const rightModelId = resolveTextModel(studio.status, secondaryThread);
-
-    if (leftModelId && rightModelId) {
       const toApiMessages = (msgs: TextMessage[], nextPrompt: string) => [
         ...msgs
           .filter((m) => m.content.trim().length > 0 && (m.role === "user" || m.status === "complete"))
@@ -270,17 +279,14 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
       } catch {
         // Fall through cleanly to sequential dual-pane dispatch if parallel arena endpoint is unavailable.
       }
-    }
-
-    pendingSecondaryBroadcast.current = { threadId: secondaryThread.id, prompt };
-    void studio.send(primaryThread.id, prompt);
-    notify("Broadcasting prompt to Left & Right chat panes.");
+      pendingSecondaryBroadcast.current = { threadId: secondaryThread.id, prompt };
+      void studio.send(primaryThread.id, prompt);
+      notify("Broadcasting prompt to Left & Right chat panes.");
     } finally {
       setArenaStarting(false);
     }
   };
 
-  const showArena = split && arenaMode;
   const leftLast = showArena ? primaryThread.messages.findLast(message => message.role === "assistant" && message.metrics) : undefined;
   const rightLast = showArena ? secondaryThread?.messages.findLast(message => message.role === "assistant" && message.metrics) : undefined;
   const visibleThreadId = activePane === "primary" ? primaryThread.id : secondaryThread?.id;
@@ -427,6 +433,7 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           <ComposerEditor
             ref={arenaInput}
             aria-label="Arena broadcast prompt"
+            aria-describedby={arenaSetup ? arenaSetupId : undefined}
             placeholder="Broadcast one prompt to both Left & Right models… (Enter to compare)"
             value={arenaDraft}
             rows={1}
@@ -440,18 +447,20 @@ export function ChatWorkspace({ active = true, storagePlaceholder, ...props }: W
           />
           <ComposerToolbar
             left={
-              <span className="chat-arena-badge">
-                <Broadcast size={13} aria-hidden="true" />
-                Broadcasting to {primaryThread.title} &amp; {secondaryThread?.title}
-              </span>
+              arenaSetup
+                ? <span id={arenaSetupId} className="chat-arena-badge">{arenaSetup}</span>
+                : <span className="chat-arena-badge">
+                  <Broadcast size={13} aria-hidden="true" />
+                  Broadcasting to {primaryThread.title} &amp; {secondaryThread?.title}
+                </span>
             }
             right={
               <ComposerActionButton
-                mode={studio.busy || arenaRunning ? "stop" : "submit"}
+                mode={arenaBusy ? "stop" : "submit"}
                 loading={arenaStarting}
-                disabled={arenaStarting || (studio.busy || arenaRunning ? false : !arenaDraft.trim())}
-                ariaLabel={studio.busy || arenaRunning ? "Stop arena run" : "Broadcast prompt to both panes"}
-                tooltip={studio.busy || arenaRunning ? "Stop arena run" : "Broadcast to both panes · Enter"}
+                disabled={arenaStarting || (!arenaBusy && (Boolean(arenaSetup) || !arenaDraft.trim()))}
+                ariaLabel={arenaBusy ? "Stop arena run" : "Broadcast prompt to both panes"}
+                tooltip={arenaBusy ? "Stop arena run" : "Broadcast to both panes · Enter"}
                 onStop={() => {
                   pendingSecondaryBroadcast.current = null;
                   if (arenaRun && arenaRunning) {
