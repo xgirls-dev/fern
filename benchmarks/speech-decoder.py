@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import platform
@@ -16,24 +17,27 @@ import numpy as np
 import openvino as ov
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from tts_model_download import catalog_spec, download_file
+from tts_model_download import catalog_spec, digest, download_file, install_model
 
 
 TRACE_FRAMES = 325
+SHORT_TRACE_FRAMES = 64
 TRIM_SAMPLES = 555  # Matches the existing decoder's crop at each chunk boundary.
 CASES = ((12, 64), (53, 64), (110, 128), (220, 256), (300, 325))
 DECODER = "speech_tokenizer/openvino_speech_tokenizer_decoder_model"
+SOURCE_MODEL = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+SOURCE_REVISION = "85e237c12c027371202489a0ec509ded67b5e4b5"
+SOURCE_TOKENIZER_SHA256 = "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
 
 
-def prepare_decoder(directory: Path) -> tuple[Path, dict, dict]:
-    spec = catalog_spec("custom-0.6b")
+def prepare_decoder(directory: Path, spec: dict) -> tuple[Path, dict]:
     names = {"speech_tokenizer/config.json", DECODER + ".xml", DECODER + ".bin"}
     for file in spec["files"]:
         if file["path"] in names:
             url = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{file['path']}"
             download_file(url, directory / file["path"], file, lambda _progress: None)
     config = json.loads((directory / "speech_tokenizer/config.json").read_text(encoding="utf-8"))
-    return directory / (DECODER + ".xml"), spec, config
+    return directory / (DECODER + ".xml"), config
 
 
 def compile_decoder(
@@ -53,13 +57,20 @@ def pad_codes(codes: np.ndarray, input_frames: int) -> np.ndarray:
     return padded
 
 
-def measure(decoder, codes: np.ndarray, input_frames: int, output_samples: int) -> tuple[np.ndarray, float]:
+def measure(decoder, codes: np.ndarray, input_frames: int, output_samples: int | None = None) -> tuple[np.ndarray, float]:
     padded = pad_codes(codes, input_frames)
     start = time.perf_counter()
     samples = decoder({"audio_codes": padded})[0].ravel()[:output_samples].copy()
     elapsed_ms = (time.perf_counter() - start) * 1000
-    assert len(samples) == output_samples and np.isfinite(samples).all()
+    assert len(samples) > 0 and (output_samples is None or len(samples) == output_samples) and np.isfinite(samples).all()
     return samples, elapsed_ms
+
+
+def waveform_difference(reference: np.ndarray, candidate: np.ndarray) -> dict:
+    assert reference.shape == candidate.shape and reference.size
+    error = reference.astype(np.float64) - candidate
+    return {"identical": bool(np.array_equal(reference, candidate)), "maxAbsError": float(np.max(np.abs(error))),
+            "rmsError": float(np.sqrt(np.mean(error**2))), "baselinePeak": float(np.max(np.abs(reference)))}
 
 
 def compare(model: Path, config: dict, device: str, rounds: int, report: dict, output: Path) -> None:
@@ -91,14 +102,7 @@ def compare(model: Path, config: dict, device: str, rounds: int, report: dict, o
             if device == "GPU":
                 decoder, row["candidateCompileMs"] = compile_decoder(core, model, device, shorter_frames, quantizers)
             candidate_audio, row["candidateFirstMs"] = measure(decoder, codes, shorter_frames, samples)
-            error = baseline_audio.astype(np.float64) - candidate_audio
-            row.update(
-                identical=bool(np.array_equal(baseline_audio, candidate_audio)),
-                maxAbsError=float(np.max(np.abs(error))),
-                rmsError=float(np.sqrt(np.mean(error**2))),
-                baselinePeak=float(np.max(np.abs(baseline_audio))),
-                candidateWarmMs=[],
-            )
+            row.update(waveform_difference(baseline_audio, candidate_audio), candidateWarmMs=[])
             for index in range(rounds):
                 pairs = [
                     ("baselineWarmMs", baseline, TRACE_FRAMES),
@@ -163,22 +167,110 @@ def profile_cpu(model: Path, config: dict, report: dict, output: Path) -> None:
     output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
+def compare_retrace(directory: Path, device: str, report: dict, output: Path) -> None:
+    import torch
+    from huggingface_hub import snapshot_download
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "tts_runtime"))
+    from qwen_3_tts_helper import OVQwen3TTSModel, export_speech_tokenizer_decoder
+    from qwen_tts.core import Qwen3TTSTokenizerV2Model
+
+    report.update(sourceTokenizerRepo=SOURCE_MODEL, sourceTokenizerRevision=SOURCE_REVISION, shortTraceFrames=SHORT_TRACE_FRAMES)
+    original = Path(snapshot_download(SOURCE_MODEL, revision=SOURCE_REVISION, allow_patterns=["speech_tokenizer/*"])) / "speech_tokenizer"
+    report["sourceTokenizerSha256"] = digest(original / "model.safetensors")
+    assert report["sourceTokenizerSha256"] == SOURCE_TOKENIZER_SHA256
+    tokenizer = Qwen3TTSTokenizerV2Model.from_pretrained(
+        original, torch_dtype=torch.float32, local_files_only=True,
+    ).eval()
+    config = tokenizer.config
+    quantizers = config.decoder_config.num_quantizers
+    short_path = directory / "speech-decoder-64.xml"
+    started = time.perf_counter()
+    export_speech_tokenizer_decoder(tokenizer.decoder, short_path, quantizers, trace_frames=SHORT_TRACE_FRAMES, fixed_shape=True)
+    report["exportMs"] = (time.perf_counter() - started) * 1000
+    report["prototypeBytes"] = short_path.stat().st_size + short_path.with_suffix(".bin").stat().st_size
+    del tokenizer
+    gc.collect()
+    output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    model = install_model("custom-0.6b", directory / "model")
+    pipeline = OVQwen3TTSModel.from_pretrained(str(model), device=device)
+    decode = pipeline.speech_tokenizer.decode
+    captured = []
+
+    def capture(encoded):
+        captured.extend(item["audio_codes"].detach().cpu().numpy()[None, ...].astype(np.int64) for item in encoded)
+        return decode(encoded)
+
+    pipeline.speech_tokenizer.decode = capture
+    torch.manual_seed(42)
+    real_audio, sample_rate = pipeline.generate_custom_voice(
+        "Hello from Fern. Your voice is ready.", speaker="vivian", language="English",
+        do_sample=False, subtalker_dosample=False, max_new_tokens=SHORT_TRACE_FRAMES,
+    )
+    pipeline.speech_tokenizer.decode = decode
+    del pipeline, decode
+    gc.collect()
+    assert len(captured) == len(real_audio) == 1 and sample_rate == 24_000
+    assert captured[0].shape[0] == 1 and 1 < captured[0].shape[1] <= SHORT_TRACE_FRAMES
+    assert captured[0].shape[2] == quantizers
+
+    core = ov.Core()
+    report["deviceName"] = str(core.get_property(device, "FULL_DEVICE_NAME"))
+    baseline, report["baselineCompileMs"] = compile_decoder(core, model / (DECODER + ".xml"), device, TRACE_FRAMES, quantizers)
+    candidate, report["candidateCompileMs"] = compile_decoder(core, short_path, device, SHORT_TRACE_FRAMES, quantizers, static=True)
+    rng = np.random.default_rng(42)
+    cases = [
+        ("real-preset-voice", captured[0], 0),
+        ("seeded-left-context", rng.integers(0, config.decoder_config.codebook_size, (1, 54, quantizers), dtype=np.int64), 25),
+    ]
+    for label, codes, overlap in cases:
+        print(f"Comparing {label} with {codes.shape[1]} valid frames.", flush=True)
+        full, baseline_first = measure(baseline, codes, TRACE_FRAMES)
+        short, candidate_first = measure(candidate, codes, SHORT_TRACE_FRAMES)
+        start = overlap * config.decode_upsample_rate
+        end = codes.shape[1] * config.decode_upsample_rate - TRIM_SAMPLES
+        assert 0 <= start < end <= len(short) < len(full), "The shorter export must emit fewer samples and cover the selected audio."
+        row = {"name": label, "validFrames": codes.shape[1], "leftContextFrames": overlap,
+               "baselineRawSamples": len(full), "prototypeRawSamples": len(short), "comparedSamples": end - start,
+               "baselineFirstMs": baseline_first, "candidateFirstMs": candidate_first}
+        row.update(waveform_difference(full[start:end], short[start:end]))
+        if overlap == 0:
+            row["productionBaseline"] = waveform_difference(real_audio[0], full[:end])
+        row.update(baselineWarmMs=[], candidateWarmMs=[])
+        pairs = [("baselineWarmMs", baseline, TRACE_FRAMES), ("candidateWarmMs", candidate, SHORT_TRACE_FRAMES)]
+        for order in (pairs, reversed(pairs)):
+            for key, decoder, frames in order:
+                row[key].append(measure(decoder, codes, frames)[1])
+        row["medianSpeedup"] = median(row["baselineWarmMs"]) / median(row["candidateWarmMs"])
+        report["cases"].append(row)
+        output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--device", choices=("CPU", "GPU"), default="CPU")
-    parser.add_argument("--cpu-profile", action="store_true", help="Compare CPU thread counts and static graph compilation.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu-profile", action="store_true", help="Compare CPU thread counts and static graph compilation.")
+    mode.add_argument("--retrace", action="store_true", help="Trace a shorter decoder from the pinned original tokenizer.")
     args = parser.parse_args()
     if args.cpu_profile and args.device != "CPU":
         parser.error("--cpu-profile requires the CPU device.")
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="fern-speech-decoder-") as directory:
-        model, spec, config = prepare_decoder(Path(directory))
+        directory = Path(directory)
+        spec = catalog_spec("custom-0.6b")
         report = {
             "sourceRevision": os.environ.get("GITHUB_SHA"), "platform": sys.platform, "host": platform.platform(),
             "runtime": ov.get_version(), "device": args.device, "modelRepo": spec["repo"], "modelRevision": spec["revision"],
             "baselineFrames": TRACE_FRAMES, "input": "deterministic valid codebook indices", "cases": [],
         }
+        if args.retrace:
+            report["input"] = "captured real preset voice and deterministic overlap fixture"
+            compare_retrace(directory, args.device, report, args.receipt)
+            return
+        model, config = prepare_decoder(directory, spec)
         if args.cpu_profile:
             profile_cpu(model, config, report, args.receipt)
         else:

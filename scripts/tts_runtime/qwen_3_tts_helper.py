@@ -935,6 +935,85 @@ def convert_qwen3_tts_model(model_id, output_dir, quantization_config=None, use_
     gc.collect()
 
 
+def export_speech_tokenizer_decoder(decoder, decoder_path, num_quantizers, *, trace_frames=325, fixed_shape=False):
+    """Export the decoder at the original chunk width or at a separately traced width."""
+    print(f"⌛ Convert speech tokenizer decoder ({trace_frames} frames)")
+    # Patch masking_utils to use trace-compatible implementations.
+    # transformers 4.57+ uses torch.vmap in create_causal_mask / create_sliding_window_causal_mask
+    # which is incompatible with torch.jit.trace. We provide simple replacements that produce
+    # identical masks without vmap.
+    import transformers.masking_utils as _masking_utils
+
+    _orig_causal = _masking_utils.create_causal_mask
+    _orig_sliding = getattr(_masking_utils, "create_sliding_window_causal_mask", None)
+
+    def _simple_causal_mask(**kwargs):
+        input_embeds = kwargs["input_embeds"]
+        batch_size, seq_len = input_embeds.shape[0], input_embeds.shape[1]
+        dtype = input_embeds.dtype
+        mask = torch.triu(
+            torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
+            diagonal=1,
+        )
+        return mask.unsqueeze(0).unsqueeze(0).expand(batch_size, 1, -1, -1)
+
+    def _simple_sliding_window_causal_mask(**kwargs):
+        config = kwargs["config"]
+        input_embeds = kwargs["input_embeds"]
+        batch_size, seq_len = input_embeds.shape[0], input_embeds.shape[1]
+        dtype = input_embeds.dtype
+        window_size = getattr(config, "sliding_window", None) or 72
+        mask = torch.triu(
+            torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
+            diagonal=1,
+        )
+        sliding_mask = torch.tril(
+            torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
+            diagonal=-(window_size),
+        )
+        mask = mask + sliding_mask
+        return mask.unsqueeze(0).unsqueeze(0).expand(batch_size, 1, -1, -1)
+
+    _masking_utils.create_causal_mask = _simple_causal_mask
+    if _orig_sliding:
+        _masking_utils.create_sliding_window_causal_mask = _simple_sliding_window_causal_mask
+
+    try:
+        class DecoderWrapper(torch.nn.Module):
+            def __init__(self, decoder):
+                super().__init__()
+                self.decoder = decoder
+
+            def forward(self, audio_codes):
+                codes_transposed = audio_codes.transpose(1, 2)
+                wav = self.decoder(codes_transposed)
+                return wav.squeeze(1)
+
+        decoder_wrapper = DecoderWrapper(decoder)
+
+        example_input = torch.randint(0, 2048, [1, trace_frames, num_quantizers], dtype=torch.long)
+        frame_dimension = trace_frames if fixed_shape else -1
+
+        traced = torch.jit.trace(decoder_wrapper, example_input)
+        ov_model = ov.convert_model(
+            traced,
+            example_input=example_input,
+            input=[ov.PartialShape([1, frame_dimension, num_quantizers])],
+        )
+
+        ov_model.inputs[0].get_tensor().set_names({"audio_codes"})
+        ov_model.outputs[0].get_tensor().set_names({"audio_values"})
+
+        ov.save_model(ov_model, decoder_path)
+        del ov_model, traced
+        cleanup_torchscript_cache()
+        gc.collect()
+        print("✅ Speech tokenizer decoder successfully converted")
+    finally:
+        _masking_utils.create_causal_mask = _orig_causal
+        if _orig_sliding:
+            _masking_utils.create_sliding_window_causal_mask = _orig_sliding
+
 def convert_speech_tokenizer(model_id, output_dir, use_local_dir=False):
     """
     Convert Qwen3-TTS speech tokenizer (encoder and decoder) to OpenVINO format.
@@ -1027,88 +1106,10 @@ def convert_speech_tokenizer(model_id, output_dir, use_local_dir=False):
         gc.collect()
         print("✅ Speech tokenizer encoder successfully converted")
 
-    # Convert decoder
     if not decoder_path.exists():
-        print("⌛ Convert speech tokenizer decoder")
-        decoder = tokenizer_model.decoder
-
-        # Patch masking_utils to use trace-compatible implementations.
-        # transformers 4.57+ uses torch.vmap in create_causal_mask / create_sliding_window_causal_mask
-        # which is incompatible with torch.jit.trace. We provide simple replacements that produce
-        # identical masks without vmap.
-        import transformers.masking_utils as _masking_utils
-
-        _orig_causal = _masking_utils.create_causal_mask
-        _orig_sliding = getattr(_masking_utils, "create_sliding_window_causal_mask", None)
-
-        def _simple_causal_mask(**kwargs):
-            input_embeds = kwargs["input_embeds"]
-            batch_size, seq_len = input_embeds.shape[0], input_embeds.shape[1]
-            dtype = input_embeds.dtype
-            mask = torch.triu(
-                torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
-                diagonal=1,
-            )
-            return mask.unsqueeze(0).unsqueeze(0).expand(batch_size, 1, -1, -1)
-
-        def _simple_sliding_window_causal_mask(**kwargs):
-            config = kwargs["config"]
-            input_embeds = kwargs["input_embeds"]
-            batch_size, seq_len = input_embeds.shape[0], input_embeds.shape[1]
-            dtype = input_embeds.dtype
-            window_size = getattr(config, "sliding_window", None) or 72
-            mask = torch.triu(
-                torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
-                diagonal=1,
-            )
-            sliding_mask = torch.tril(
-                torch.full((seq_len, seq_len), torch.finfo(dtype).min, dtype=dtype, device=input_embeds.device),
-                diagonal=-(window_size),
-            )
-            mask = mask + sliding_mask
-            return mask.unsqueeze(0).unsqueeze(0).expand(batch_size, 1, -1, -1)
-
-        _masking_utils.create_causal_mask = _simple_causal_mask
-        if _orig_sliding:
-            _masking_utils.create_sliding_window_causal_mask = _simple_sliding_window_causal_mask
-
-        try:
-
-            class DecoderWrapper(torch.nn.Module):
-                def __init__(self, decoder):
-                    super().__init__()
-                    self.decoder = decoder
-
-                def forward(self, audio_codes):
-                    codes_transposed = audio_codes.transpose(1, 2)
-                    wav = self.decoder(codes_transposed)
-                    return wav.squeeze(1)
-
-            decoder_wrapper = DecoderWrapper(decoder)
-
-            num_quantizers = tokenizer_model.config.decoder_config.num_quantizers
-            # Trace at 325 tokens = chunk_size(300) + left_context(25), matching original chunked_decode
-            example_input = torch.randint(0, 2048, [1, 325, num_quantizers], dtype=torch.long)
-
-            traced = torch.jit.trace(decoder_wrapper, example_input)
-            ov_model = ov.convert_model(
-                traced,
-                example_input=example_input,
-                input=[ov.PartialShape([1, -1, num_quantizers])],
-            )
-
-            ov_model.inputs[0].get_tensor().set_names({"audio_codes"})
-            ov_model.outputs[0].get_tensor().set_names({"audio_values"})
-
-            ov.save_model(ov_model, decoder_path)
-            del ov_model, traced
-            cleanup_torchscript_cache()
-            gc.collect()
-            print("✅ Speech tokenizer decoder successfully converted")
-        finally:
-            _masking_utils.create_causal_mask = _orig_causal
-            if _orig_sliding:
-                _masking_utils.create_sliding_window_causal_mask = _orig_sliding
+        export_speech_tokenizer_decoder(
+            tokenizer_model.decoder, decoder_path, tokenizer_model.config.decoder_config.num_quantizers,
+        )
 
     del tokenizer_model
     gc.collect()
