@@ -205,7 +205,8 @@ jobs:
                   FERN_E2E_ARTIFACTS=/home/builder/model-recovery FERN_E2E_SOURCE_REVISION="$FERN_E2E_SOURCE_REVISION" \
                   dbus-run-session -- xvfb-run -a node apps/desktop/e2e/model-recovery.mjs || result=$?
                 if [[ -s /home/builder/model-recovery/model-recovery.json ]]; then
-                  install -Dm644 /home/builder/model-recovery/model-recovery.json /output/model-recovery/model-recovery.json
+                  mkdir -p /output/model-recovery
+                  cp -a /home/builder/model-recovery/. /output/model-recovery/
                 fi
                 if (( result != 0 )); then exit "$result"; fi
               fi

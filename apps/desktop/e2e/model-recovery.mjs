@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
 import electronPath from "electron";
-import { chatApi } from "./chat-reply-timing.mjs";
+import { chatApi, observeChatReply, readReplyTiming } from "./chat-reply-timing.mjs";
 import { verifyMediaAvailability } from "./media-availability.mjs";
 import { chooseChatModel } from "../../../tests/chat-model-loader.mjs";
 import { savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
@@ -37,6 +37,7 @@ const visionAssets = [
 ];
 const artifacts = path.resolve(process.env.FERN_E2E_ARTIFACTS ?? path.join(repo, "artifacts/model-recovery"));
 const packaged = process.env.FERN_E2E_EXECUTABLE;
+const collectEvidence = Boolean(packaged) || process.env.FERN_E2E_RELEASE_EVIDENCE === "1";
 const packageFile = process.env.FERN_E2E_PACKAGE_FILE;
 const seed = process.env.FERN_E2E_GGUF_WEIGHTS;
 const scratch = await mkdtemp(path.join(os.tmpdir(), "fern-model-recovery-"));
@@ -53,6 +54,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 const report = { platform: process.platform, architecture: process.arch, packaged: Boolean(packaged),
   sourceRevision: process.env.FERN_E2E_SOURCE_REVISION ?? process.env.GITHUB_SHA ?? null,
   starterSource: seed ? "staged weights" : "catalog download", steps: {} };
+if (collectEvidence) report.releaseEvidence = { screens: {}, replies: {} };
 
 const copyWeights = (source, target) => copyFile(source, target, constants.COPYFILE_FICLONE);
 const firstDraft = "Name only the capital of France.";
@@ -134,6 +136,7 @@ async function launch(profile = "profile") {
     }
     return false;
   }, { timeout: 180_000 }).toBe(true);
+  if (collectEvidence) await (await app.browserWindow(page)).evaluate(window => window.show());
 }
 
 try {
@@ -230,20 +233,65 @@ try {
     console.log(`${operation} backend timings ${JSON.stringify(timings)}`);
     return model;
   };
-  const reply = async (expected, modelId) => {
+  const captureEvidence = async (name, scope, { theme, width, height, zoom }) => {
+    const html = page.locator("html");
+    const originalTheme = await html.getAttribute("data-theme");
+    const originalViewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    const nativeWindow = await app.browserWindow(page);
+    const originalZoom = await nativeWindow.evaluate(window => window.webContents.getZoomFactor());
+    try {
+      if (originalTheme !== theme) await button("Toggle theme").press("Enter");
+      await expect(html).toHaveAttribute("data-theme", theme);
+      await page.setViewportSize({ width, height });
+      await nativeWindow.evaluate((window, zoom) => window.webContents.setZoomFactor(zoom), zoom);
+      await expect(scope).toBeVisible();
+      const screenshot = `${name}.png`;
+      const accessibilityTree = `${name}-accessibility.yml`;
+      await page.screenshot({ path: path.join(artifacts, screenshot) });
+      await writeFile(path.join(artifacts, accessibilityTree), (await scope.ariaSnapshot()) + "\n");
+      report.releaseEvidence.screens[name] = { screenshot, accessibilityTree, theme, width, height, zoom };
+    } finally {
+      await nativeWindow.evaluate((window, zoom) => window.webContents.setZoomFactor(zoom), originalZoom);
+      await page.setViewportSize(originalViewport);
+      if ((await html.getAttribute("data-theme")) !== originalTheme) {
+        await button("Toggle theme").press("Enter");
+        await expect(html).toHaveAttribute("data-theme", originalTheme);
+      }
+    }
+  };
+  const reply = async (expected, modelId, evidenceName) => {
     const before = (await status()).job.id;
+    const sendControl = send();
+    const timing = collectEvidence && evidenceName ? await observeChatReply(sendControl) : null;
     let job;
-    await send().click();
-    await expect.poll(async () => {
-      job = (await status()).job;
-      if (job.id === before) return false;
-      if (job.status === "failed") throw Error(job.error);
-      return job.status === "complete";
-    }, { timeout: 120_000, intervals: [150, 300, 750] }).toBe(true);
-    assert.equal(job.result?.device, "CPU");
-    assert.equal(job.modelId, modelId);
-    assert.match(job.partialText, expected);
-    await expect(page.getByText(expected)).toBeVisible();
+    try {
+      if (timing) await sendControl.press("Enter");
+      else await sendControl.click();
+      await expect.poll(async () => {
+        job = (await status()).job;
+        if (job.id === before) return false;
+        if (job.status === "failed") throw Error(job.error);
+        return job.status === "complete";
+      }, { timeout: 120_000, intervals: [150, 300, 750] }).toBe(true);
+      assert.equal(job.result?.device, "CPU");
+      assert.equal(job.modelId, modelId);
+      assert.match(job.partialText, expected);
+      await expect(page.getByText(expected)).toBeVisible();
+    } catch (error) {
+      await timing?.dispose().catch(() => {});
+      throw error;
+    }
+    if (timing) {
+      const { backend, device, inputTokens, outputTokens, runtimeTiming } = job.result;
+      for (const metric of ["prefillMs", "decodeMs", "firstOutputChunkMs"]) {
+        assert(Number.isFinite(runtimeTiming?.[metric]) && runtimeTiming[metric] >= 0,
+          `${evidenceName} should time ${metric}.`);
+      }
+      report.releaseEvidence.replies[evidenceName] = {
+        backend, device, inputTokens, outputTokens, runtimeTiming, renderer: await readReplyTiming(timing),
+        keyboard: "Enter on Send message", threadId: job.threadId, modelId: job.modelId,
+      };
+    }
     return job;
   };
   const unload = async model => {
@@ -271,13 +319,22 @@ try {
   const starter = page.getByRole("region", { name: "Starter chat model" });
   await expect(starter.getByText(spec.name, { exact: true })).toBeVisible();
   await expect(starter.getByText(/491 MB.*Matched to your CPU/)).toBeVisible();
+  if (collectEvidence) {
+    await captureEvidence("starter-light", starter, { theme: "light", width: 1440, height: 920, zoom: 1 });
+  }
   await starter.getByRole("button", { name: /^(Download & start chatting|Resume download)$/ }).press("Enter");
   await expect(composer()).toBeFocused();
   const managed = await waitForInstall("install");
   assert.equal((await status()).job.status, "idle");
   await expect(composer()).toBeFocused();
   await expect(composer()).toHaveValue(firstDraft);
-  const first = await reply(/\bParis\b/i, managed.id);
+  const first = await reply(/\bParis\b/i, managed.id, "coldText");
+  if (collectEvidence) {
+    await composer().fill("Name only the capital of Spain.");
+    const followUp = await reply(/\bMadrid\b/i, managed.id, "warmText");
+    assert.equal(followUp.threadId, first.threadId);
+    assert.equal(followUp.result.runtimeTiming.modelReadyMs, undefined, "The warm reply should reuse the loaded model.");
+  }
 
   traceStep("Damaged managed download and repair");
   await composer().fill(repairDraft);
@@ -298,8 +355,12 @@ try {
   await expect(composer()).toBeFocused();
   await expect(composer()).toHaveValue(repairDraft);
   await expect(page.getByText(/\bParis\b/i)).toBeVisible();
-  const repairedReply = await reply(/\bRome\b/i, managed.id);
+  const repairedReply = await reply(/\bRome\b/i, managed.id, "repairedText");
   assert.equal(repairedReply.threadId, first.threadId);
+  if (collectEvidence) {
+    const repairedMessage = page.getByRole("article", { name: "Model response", exact: true }).last();
+    await captureEvidence("repair-dark", repairedMessage, { theme: "dark", width: 1080, height: 720, zoom: 1.25 });
+  }
 
   traceStep("Switch to a linked vision model in the same chat");
   const visionFiles = await stageVisionAssets();
