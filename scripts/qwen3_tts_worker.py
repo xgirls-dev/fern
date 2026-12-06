@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import faulthandler
 import gc
 import io
 import json
@@ -144,6 +145,7 @@ def generate(request: dict, model_root: Path, outputs: Path) -> dict:
 
 
 def main() -> int:
+    faulthandler.enable()
     if sys.argv[1:] == ["--check-devices"]:
         print(json.dumps(speech_devices()), flush=True)
         return 0

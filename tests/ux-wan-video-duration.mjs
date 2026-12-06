@@ -73,6 +73,7 @@ try {
   await page.getByRole("button", { name: "Generate video" }).click();
   await expect.poll(() => requested).toEqual([161, 65]);
   await expect(duration).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeEnabled();
   await page.evaluate(() => {
     window.dispatchEvent(new CustomEvent("fern-fixture-backend-error", {
       detail: { message: "The local service stopped.", stage: "running" },

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { _electron as electron, expect } from "@playwright/test";
 import electronPath from "electron";
 import { chooseSelectOption } from "../../../tests/select-option.mjs";
@@ -85,7 +87,7 @@ function synthesisTiming(logs) {
     assert(seconds !== undefined, `Missing timing for ${pattern} in ${JSON.stringify(logs)}.`);
     return Number(seconds);
   };
-  const generationStarts = elapsed(/Generating speech tokens on CPU/);
+  const generationStarts = elapsed(/Generating speech tokens on CPU/i);
   const decoderStarts = elapsed(/Decoding the audio waveform/);
   const decoderEnds = elapsed(/Audio waveform decoded/);
   assert(generationStarts <= decoderStarts && decoderStarts <= decoderEnds);
@@ -257,6 +259,15 @@ try {
   report.failure = { step, message: String(error) };
   if (page) await page.screenshot({ path: path.join(artifacts, "speech-failure.png"), timeout: 10_000 }).catch(() => {});
   await copyFile(path.join(profile, "logs", "fern-main.log"), path.join(artifacts, "fern-main.log")).catch(() => {});
+  if (clone && report.phases.cold?.status === "failed") {
+    const tokenizer = path.join(root, "models", "qwen3-tts", catalog.folder, "speech_tokenizer");
+    await copyFile(path.join(tokenizer, "openvino_speech_tokenizer_encoder_model.xml"), path.join(artifacts, "encoder.xml")).catch(() => {});
+    const python = path.join(root, ".venv-qwen3-tts", "Scripts", "python.exe");
+    await promisify(execFile)(python, [path.join(repo, "benchmarks/speech-encoder.py"), tokenizer, referencePath,
+      path.join(artifacts, "encoder-probe.json")], { timeout: 150_000 }).catch((failure) => {
+      report.encoderProbeFailure = failure.message;
+    });
+  }
   throw error;
 } finally {
   await writeFile(path.join(artifacts, "speech-first-run.json"), JSON.stringify(report, null, 2) + "\n");

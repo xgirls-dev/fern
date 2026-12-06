@@ -144,7 +144,12 @@ class TtsGenerationWorker:
                     log(line)
                 if overdue is not None and overdue.is_set():
                     raise TimeoutError(f"{runtime_label} did not finish in time.")
-                raise RuntimeError("The generation worker exited before returning a result.")
+                try:
+                    code = process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self._stop_unlocked()
+                    raise RuntimeError("The generation worker closed its output before returning a result.") from None
+                raise RuntimeError(f"The generation worker exited with code {code} before returning a result.")
             except (BrokenPipeError, OSError, json.JSONDecodeError):
                 self._stop_unlocked()
                 raise
