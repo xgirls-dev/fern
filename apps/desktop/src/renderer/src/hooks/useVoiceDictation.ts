@@ -2,38 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { transcribeVoiceAudio } from "../lib/api";
 import { notify } from "../lib/notifications";
 
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  0: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
-  const win = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
-
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -53,7 +21,6 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const mountedRef = useRef(true);
   const startingRef = useRef(false);
@@ -70,17 +37,6 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
       }
       recorderRef.current = null;
     }
-    if (recognitionRef.current) {
-      recognitionRef.current.onresult = null;
-      recognitionRef.current.onerror = null;
-      recognitionRef.current.onend = null;
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore stop errors during unmount.
-      }
-      recognitionRef.current = null;
-    }
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     chunksRef.current = [];
@@ -92,16 +48,6 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
   }, [cleanup]);
 
   const stop = useCallback(() => {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore stop errors.
-      }
-      recognitionRef.current = null;
-      setRecording(false);
-      return;
-    }
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       recorderRef.current.stop();
     }
@@ -160,43 +106,16 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
 
       recorder.start();
       setRecording(true);
-    } catch {
+    } catch (error) {
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
       recorderRef.current = null;
-      // Fallback to browser SpeechRecognition when MediaRecorder/Whisper isn't available.
-      const SpeechCtor = getSpeechRecognitionCtor();
-      if (!SpeechCtor) {
-        notify("Microphone permission or a local audio input device is required for voice dictation.", "error");
-        return;
-      }
-      const recognition = new SpeechCtor();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = navigator.language || "en-US";
-      recognition.onresult = (event) => {
-        if (!mountedRef.current) return;
-        const text = Array.from(event.results)
-          .map((res) => res[0]?.transcript ?? "")
-          .join(" ")
-          .trim();
-        if (text) onTranscript(text);
-      };
-      recognition.onerror = (event) => {
-        if (!mountedRef.current) return;
-        setRecording(false);
-        const code = event?.error;
-        if (code && code !== "aborted" && code !== "no-speech") {
-          notify(`Speech recognition error (${code}). Check microphone permissions.`, "error");
-        }
-      };
-      recognition.onend = () => {
-        recognitionRef.current = null;
-        if (mountedRef.current) setRecording(false);
-      };
-      recognitionRef.current = recognition;
-      recognition.start();
-      setRecording(true);
+      if (!mountedRef.current) return;
+      const name = error instanceof Error ? error.name : "";
+      const message = name === "NotAllowedError" ? "Allow microphone access in system settings to use local dictation."
+        : name === "NotFoundError" ? "Connect a microphone to use local dictation."
+        : "Could not start local dictation. Check your microphone and try again.";
+      notify(message, "error");
     } finally {
       startingRef.current = false;
     }

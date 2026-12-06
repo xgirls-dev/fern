@@ -48,6 +48,23 @@ try {
   // 4. Chat Tools popover (Web search grounding + Local MCP servers) + Voice Mic button
   const voiceBtn = button("Voice dictation");
   await expect(voiceBtn).toBeVisible();
+  await page.evaluate(() => {
+    window.voiceTest = { errorName: "NotAllowedError", browserStarts: 0 };
+    navigator.mediaDevices.getUserMedia = async () => {
+      throw new DOMException("Test microphone unavailable", window.voiceTest.errorName);
+    };
+    window.SpeechRecognition = class {
+      start() { window.voiceTest.browserStarts += 1; }
+    };
+    window.webkitSpeechRecognition = window.SpeechRecognition;
+  });
+  await voiceBtn.press("Enter");
+  await expect(page.getByText("Allow microphone access in system settings to use local dictation.", { exact: true })).toBeVisible();
+  await expect(voiceBtn).toHaveAttribute("aria-pressed", "false");
+  await page.evaluate(() => { window.voiceTest.errorName = "NotFoundError"; });
+  await voiceBtn.press("Enter");
+  await expect(page.getByText("Connect a microphone to use local dictation.", { exact: true })).toBeVisible();
+  assert.equal(await page.evaluate(() => window.voiceTest.browserStarts), 0);
   const toolsBtn = button("Chat tools and MCP servers");
   await expect(toolsBtn).toBeVisible();
   await toolsBtn.click();
