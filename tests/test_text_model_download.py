@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -433,8 +435,10 @@ class TextModelDownloadTests(unittest.TestCase):
         filename = "small.bin"
         file = {"path": filename, "size": len(content), "algorithm": "sha256", "digest": hashlib.sha256(content).hexdigest()}
         spec = {"folder": "fixture", "files": [file]}
-        pause = Event()
+        pause = download.TextModelDownloadPause()
         ranges = []
+        waiting_for_body = Event()
+        release_peer = Event()
 
         class DownloadHandler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -446,6 +450,8 @@ class TextModelDownloadTests(unittest.TestCase):
                     self.send_header("Content-Range", "bytes 3-5/6")
                 self.end_headers()
                 self.wfile.write(content[3:] if requested else content[:3])
+                if not requested:
+                    release_peer.wait(12)
 
             def log_message(self, *_args):
                 pass
@@ -462,14 +468,29 @@ class TextModelDownloadTests(unittest.TestCase):
                 partial.touch()
                 self.assertFalse(download.has_partial_download(root, spec))
                 first_attempt = download.ModelInstallTimings()
-                with self.assertRaises(download.TextModelDownloadPaused):
-                    download.download_file(url, target, file, lambda _: pause.set(), pause=pause, timings=first_attempt)
+                original_read = http.client.HTTPResponse.read1
+
+                def read_after_prefix(response, size):
+                    if first_attempt.downloaded_bytes == 3:
+                        waiting_for_body.set()
+                    return original_read(response, size)
+
+                with patch.object(http.client.HTTPResponse, "read1", read_after_prefix), ThreadPoolExecutor() as pool:
+                    future = pool.submit(download.download_file, url, target, file, lambda _: None,
+                                         pause=pause, timings=first_attempt)
+                    try:
+                        self.assertTrue(waiting_for_body.wait(5))
+                        pause.set()
+                        with self.assertRaises(download.TextModelDownloadPaused):
+                            future.result(timeout=3)
+                    finally:
+                        release_peer.set()
                 self.assertEqual(partial.read_bytes(), b"abc")
                 self.assertEqual(first_attempt.snapshot()["downloadedBytes"], partial.stat().st_size)
                 self.assertTrue(download.has_partial_download(root, spec))
                 self.assertFalse(target.exists())
                 resumed = download.ModelInstallTimings()
-                download.download_file(url, target, file, lambda _: None, pause=Event(), timings=resumed)
+                download.download_file(url, target, file, lambda _: None, pause=download.TextModelDownloadPause(), timings=resumed)
                 self.assertEqual(ranges, [None, "bytes=3-"])
                 self.assertEqual(target.read_bytes(), content)
                 self.assertEqual(resumed.snapshot()["downloadedBytes"], len(content) - 3)

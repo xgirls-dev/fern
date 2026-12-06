@@ -96,7 +96,7 @@ from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
 from text_model_download import model_download_details as text_model_download_details
 from text_model_download import model_download_free_bytes
-from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
+from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, TextModelDownloadPause, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
 from text_model_download import check_install_destination, managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
@@ -403,7 +403,7 @@ LOCAL_AI_SERVER = local_ai_server.LocalAIServerManager(
 )
 TEXT_MODEL_INSTALL_LOCK = threading.Lock()
 TEXT_MODEL_INSTALL: dict[str, Any] = {"id": None, "status": "idle", "phase": None, "error": None}
-TEXT_MODEL_DOWNLOAD_PAUSE: threading.Event | None = None
+TEXT_MODEL_DOWNLOAD_PAUSE: TextModelDownloadPause | None = None
 QWEN_TURBO_MODEL_ID = "qwen21-turbo"
 QWEN_TURBO_MODEL_ROOT = Path(os.environ.get("FERN_QWEN_TURBO_MODEL_ROOT", MODELS_DIR / "qwen-image-2.1-turbo-openvino-int8")).resolve()
 QWEN_TURBO_PARTIAL_ROOT = QWEN_TURBO_MODEL_ROOT.with_name(QWEN_TURBO_MODEL_ROOT.name + ".partial")
@@ -3886,7 +3886,7 @@ class Handler(BaseHTTPRequestHandler):
                     if shortfall := details.get("spaceShortfallBytes"):
                         raise ValueError(f"Free another {math.ceil(shortfall / 10_000_000) / 100:.2f} GB to download this model.")
                 job_id = str(uuid.uuid4())
-                pause = threading.Event()
+                pause = TextModelDownloadPause()
                 with TEXT_MODEL_INSTALL_LOCK:
                     TEXT_MODEL_DOWNLOAD_PAUSE = pause
                     TEXT_MODEL_INSTALL.update(id=job_id, status="downloading", error=None, modelId=model_id,

@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
-from threading import Event
+from threading import Event, Lock
 from typing import Callable
 
 import qwen4_openvino
@@ -40,6 +42,47 @@ _WINDOWS_REPLACE_RETRY_ERRORS = frozenset({5, 32, 33, 1224})
 
 class TextModelDownloadPaused(Exception):
     pass
+
+
+class TextModelDownloadPause(Event):
+    """Wake a response-body read when the download is paused."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._socket_lock = Lock()
+        self._read_socket: socket.socket | None = None
+
+    def set(self) -> None:
+        super().set()
+        with self._socket_lock:
+            if self._read_socket is not None:
+                try:
+                    self._read_socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass  # The response may have already finished.
+
+    @contextmanager
+    def watch_response(self, response: http.client.HTTPResponse):
+        try:
+            # Duplicate the handle without changing the HTTP client's blocking mode or TLS state.
+            descriptor = socket.dup(response.fileno())
+            try:
+                connection = socket.socket(fileno=descriptor)
+            except BaseException:
+                socket.close(descriptor)
+                raise
+        except (AttributeError, OSError, ValueError):
+            yield  # Responses without a socket still use the existing read timeout.
+            return
+        with connection:
+            with self._socket_lock:
+                check_download_pause(self)
+                self._read_socket = connection
+            try:
+                yield
+            finally:
+                with self._socket_lock:
+                    self._read_socket = None
 
 
 class ModelInstallTimings:
@@ -360,7 +403,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
     except (OSError, urllib.error.URLError) as error:
         check_download_pause(pause)
         raise RuntimeError(f"Could not download {file['path']}: {error}. Retry to resume.") from error
-    with response:
+    response_watch = pause.watch_response(response) if isinstance(pause, TextModelDownloadPause) else nullcontext()
+    with response, response_watch:
         check_download_pause(pause)
         status = response.getcode()
         if status == 200:
@@ -383,7 +427,7 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
                 try:
                     with _measure(timings, "readMs"):
                         block = read(1024 * 1024)
-                except OSError as error:
+                except (OSError, http.client.HTTPException) as error:
                     if pause is None:
                         raise
                     check_download_pause(pause)
