@@ -174,6 +174,8 @@ class TestRoadmapBackend(unittest.TestCase):
                     "outputTokens": 4,
                     "generationSeconds": 0.25,
                     "tokensPerSecond": 16.0,
+                    **({"runtimeTiming": {"decodeTokensPerSecond": 26.5, "prefillMs": 100}}
+                       if self.label == "slot-a" else {}),
                 }
 
             def interrupt(self):
@@ -221,6 +223,9 @@ class TestRoadmapBackend(unittest.TestCase):
         self.assertEqual(final["status"], "complete")
         self.assertEqual(final["left"]["partialText"], "hello from slot-a")
         self.assertEqual(final["right"]["partialText"], "hello from slot-b")
+        self.assertEqual(final["left"]["metrics"]["runtimeTiming"], {"decodeTokensPerSecond": 26.5, "prefillMs": 100})
+        self.assertNotIn("runtimeTiming", final["right"]["metrics"])
+        self.assertEqual(final["left"]["metrics"]["tokensPerSecond"], 16.0)
         for lane in (final["left"], final["right"]):
             self.assertIsNotNone(lane["ttftMs"])
             self.assertLessEqual(lane["startedAt"], lane["firstTokenAt"])

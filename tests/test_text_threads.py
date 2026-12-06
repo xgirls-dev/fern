@@ -71,6 +71,50 @@ class TextThreadsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'valid OpenVINO IR'):
             self.registry.add(str(self.folder))
 
+    def test_developer_benchmark_reports_measured_throughput_and_target(self):
+        handler = api.Handler.__new__(api.Handler)
+        handler.path = "/api/developer/benchmark"
+        handler._validate_request_security = Mock(return_value=True)
+        handler.read_json_body = Mock(return_value={"modelId": self.model["id"]})
+        handler.send_json = Mock()
+        result = {"device": "CPU", "backend": "OpenVINO", "inputTokens": 150, "outputTokens": 5,
+                  "tokensPerSecond": 2.1, "runtimeTiming": {"decodeTokensPerSecond": 20.25}}
+
+        def complete(spec, on_token, _on_reasoning, _cancel):
+            self.assertEqual(spec["model"]["id"], self.model["id"])
+            on_token("Reply.")
+            return result
+
+        with (
+            patch.object(api, "TEXT_MODEL_REGISTRY", self.registry),
+            patch.object(api.MODEL_DECK, "primary_resident_model", return_value=None),
+            patch.object(api, "_run_developer_completion", side_effect=complete) as worker,
+            patch.object(api.hardware_inventory, "probe_hardware", return_value={"gpus": [{"name": "Intel Arc B390"}]}) as hardware,
+        ):
+            handler.do_POST()
+            status, cpu = handler.send_json.call_args.args
+            self.assertEqual(status, 200)
+            self.assertEqual((cpu["device"], cpu["gpuName"], cpu["backend"]), ("CPU", "CPU", "OpenVINO"))
+            self.assertEqual(cpu["tokensPerSecond"], 2.1)
+            self.assertEqual(cpu["decodeTokensPerSecond"], 20.25)
+            hardware.assert_not_called()
+
+            result.update(device="GPU", runtimeTiming={"decodeTokensPerSecond": -1})
+            handler.do_POST()
+            status, gpu = handler.send_json.call_args.args
+            self.assertEqual(status, 200)
+            self.assertEqual(gpu["gpuName"], "Intel Arc B390")
+            self.assertNotIn("decodeTokensPerSecond", gpu)
+
+            hardware.return_value["gpus"].append({"name": "Intel Arc Pro"})
+            handler.do_POST()
+            self.assertEqual(handler.send_json.call_args.args[1]["gpuName"], "GPU")
+
+            handler.read_json_body.return_value = {"modelId": "missing"}
+            handler.do_POST()
+            self.assertEqual(handler.send_json.call_args.args[0], 400)
+            self.assertEqual(worker.call_count, 3)
+
     def test_openvino_snapshot_checks_changed_graph_and_weights(self):
         graph = self.folder / "openvino_model.xml"
         weights = self.folder / "openvino_model.bin"

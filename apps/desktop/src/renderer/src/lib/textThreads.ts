@@ -104,6 +104,10 @@ export type TextRuntimeTiming = Partial<Record<
   typeof textRuntimeDurations[number] | "evaluatedPromptTokens" | "cachedPromptTokens" | "decodeTokensPerSecond", number
 >>;
 
+export function formatTextTokenRate(rate: number): string {
+  return rate > 0 && rate < 0.05 ? "<0.1" : rate.toFixed(1);
+}
+
 export interface TextMessage {
   id: string;
   role: "user" | "assistant";

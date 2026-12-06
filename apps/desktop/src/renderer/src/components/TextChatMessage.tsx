@@ -14,7 +14,7 @@ import type { ChatSearchMatch } from "../lib/chatSearch";
 import type { ChatDocumentSource } from "../lib/chatDocuments";
 import { notify } from "../lib/notifications";
 import { formatTextFailure } from "../lib/textFailure";
-import { replyVersions, type TextMessage, type TextRuntimeTiming } from "../lib/textThreads";
+import { formatTextTokenRate, replyVersions, type TextMessage, type TextRuntimeTiming } from "../lib/textThreads";
 import { ChatDocumentSourcePreview, ChatDocumentSources } from "./ChatDocuments";
 import { TextMarkdown } from "./TextMarkdown";
 import { TextMessageMenu, type MessageAction } from "./TextMessageMenu";
@@ -37,10 +37,6 @@ const REPLY_TIMING_LABELS = [
 
 function formatReplyDuration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
-}
-
-function formatTokenRate(rate: number): string {
-  return rate > 0 && rate < 0.05 ? "<0.1" : rate.toFixed(1);
 }
 
 export type TextReplyProgress = { kind: "status" | "reasoning" | "answer" | "image-check"; label: string };
@@ -247,7 +243,7 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
     run: () => onDeleteRequested(targetId), destructive: true, disabled: !canDelete });
 
   const decodeRate = message.metrics?.runtimeTiming?.decodeTokensPerSecond;
-  const tokenRate = message.metrics?.outputTokens ? formatTokenRate(decodeRate ?? message.metrics.tokensPerSecond) : undefined;
+  const tokenRate = message.metrics?.outputTokens ? formatTextTokenRate(decodeRate ?? message.metrics.tokensPerSecond) : undefined;
   const rateLabel = decodeRate === undefined ? "Overall generation speed" : "Decode speed";
   const timing = showDetails ? message.metrics?.runtimeTiming : undefined;
   const promptDetails = timing && [

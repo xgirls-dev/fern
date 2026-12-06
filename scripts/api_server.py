@@ -3588,19 +3588,18 @@ class Handler(BaseHTTPRequestHandler):
                 model = None
                 if requested_id:
                     model = next((m for m in installed if m["id"] == requested_id), None)
+                    if model is None:
+                        raise ValueError("Choose an installed text model to benchmark.")
                 if model is None and resident:
                     model = next((m for m in installed if m["id"] == resident.get("modelId")), None)
                 model = model or installed[0]
                 t0 = time.perf_counter()
                 ttft_ms: float | None = None
-                token_chunks = 0
 
                 def on_tok(chunk: str) -> None:
-                    nonlocal ttft_ms, token_chunks
-                    if chunk:
-                        if ttft_ms is None:
-                            ttft_ms = (time.perf_counter() - t0) * 1000.0
-                        token_chunks += 1
+                    nonlocal ttft_ms
+                    if chunk and ttft_ms is None:
+                        ttft_ms = (time.perf_counter() - t0) * 1000.0
 
                 cancel = threading.Event()
                 result = _run_developer_completion(
@@ -3618,23 +3617,32 @@ class Handler(BaseHTTPRequestHandler):
                     cancel,
                 )
                 total_ms = (time.perf_counter() - t0) * 1000.0
-                out_tokens = int(result.get("outputTokens") or token_chunks or 0)
+                out_tokens = int(result.get("outputTokens") or 0)
+                if ttft_ms is None or out_tokens <= 0:
+                    raise ValueError("The model produced no measurable benchmark output.")
                 in_tokens = int(result.get("inputTokens") or 0)
-                decode_s = max(0.001, (total_ms - (ttft_ms or 0.0)) / 1000.0)
-                tps = float(result.get("tokensPerSecond") or (out_tokens / decode_s))
-                hw = hardware_inventory.probe_hardware()
-                gpu = hw.get("primaryGpu")
+                average_rate = result.get("tokensPerSecond")
+                if type(average_rate) not in (float, int) or not 0 < average_rate < math.inf:
+                    average_rate = out_tokens / max(0.001, total_ms / 1000.0)
+                timing = result.get("runtimeTiming") or {}
+                decode_rate = timing.get("decodeTokensPerSecond")
+                device = result.get("device") or "Unknown device"
+                accelerators = hardware_inventory.probe_hardware().get("gpus", []) if device == "GPU" else []
+                device_name = accelerators[0]["name"] if len(accelerators) == 1 else device
                 self.send_json(200, {
                     "modelId": model["id"],
                     "modelName": model.get("name", model["id"]),
                     "format": model.get("format", "openvino"),
-                    "device": result.get("device") or (gpu["deviceType"] if gpu else "CPU"),
-                    "gpuName": gpu["name"] if gpu else "CPU",
-                    "ttftMs": round(ttft_ms or 0.0, 1),
+                    "device": device,
+                    "gpuName": device_name,
+                    "backend": result.get("backend"),
+                    "ttftMs": round(ttft_ms, 1),
                     "totalMs": round(total_ms, 1),
                     "inputTokens": in_tokens,
                     "outputTokens": out_tokens,
-                    "tokensPerSecond": round(tps, 2),
+                    "tokensPerSecond": average_rate,
+                    **({"decodeTokensPerSecond": decode_rate}
+                       if type(decode_rate) in (float, int) and 0 < decode_rate < math.inf else {}),
                 }, no_store=True)
             except Exception as error:
                 self.send_json(400, {"error": str(error)}, no_store=True)

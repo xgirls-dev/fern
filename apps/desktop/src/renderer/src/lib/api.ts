@@ -16,7 +16,7 @@ import {
   assertStorageStatus,
   assertSttRuntimeStatus,
 } from "./apiGuards";
-import type { ChatModelLoadSettings, GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextSamplingOverrides } from "./textThreads";
+import type { ChatModelLoadSettings, GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextRuntimeTiming, TextSamplingOverrides } from "./textThreads";
 import type { ChatImageOverrides } from "./chatImageSettings";
 import type { ChatDocument, ChatDocumentPreview, ChatDocumentReference } from "./chatDocuments";
 
@@ -944,11 +944,13 @@ export interface BenchmarkResult {
   format: string;
   device: string;
   gpuName: string;
+  backend?: string | null;
   ttftMs: number;
   totalMs: number;
   inputTokens: number;
   outputTokens: number;
   tokensPerSecond: number;
+  decodeTokensPerSecond?: number;
 }
 
 export function runModelBenchmark(modelId?: string, maxTokens = 128): Promise<BenchmarkResult> {
@@ -1164,6 +1166,7 @@ export interface ArenaLaneState {
     modelName?: string;
     device?: string;
     backend?: string;
+    runtimeTiming?: TextRuntimeTiming;
   } | null;
   error: string | null;
 }

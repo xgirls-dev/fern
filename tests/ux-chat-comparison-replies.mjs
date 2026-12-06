@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
-import { fixture } from "./ui-fixture.mjs";
+import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
 
 const models = [
   { id: "left-model", name: "Left model", format: "gguf", installed: true },
@@ -22,6 +22,9 @@ const right = page.getByRole("region", { name: "Right chat", exact: true });
 const prompt = page.getByRole("textbox", { name: "Arena broadcast prompt", exact: true });
 const progress = (pane) => pane.getByRole("article", { name: "Response in progress" }).last();
 const status = (text) => page.getByRole("status", { name: "Reply status", exact: true }).filter({ hasText: text });
+const telemetry = page.getByRole("region", { name: "Split arena controls" }).locator(".chat-arena-telemetry");
+const measured = { inputTokens: 25, outputTokens: 6, generationSeconds: 3, tokensPerSecond: 2,
+  runtimeTiming: { decodeTokensPerSecond: 36, prefillMs: 2400, decodeMs: 150 } };
 
 function lane(model, fields = {}) {
   return { modelId: model.id, modelName: model.name, status: "running", phase: "Loading model…",
@@ -77,21 +80,26 @@ try {
   await prompt.fill("Compare these replies.");
   await prompt.press("Enter");
   await expect(progress(right)).toContainText("Loading model…");
-  current = snapshot("initial", {}, { partialText: "Right reply in progress", phase: "Responding…" });
+  current = snapshot("initial", {}, { partialText: "Right reply in progress", phase: "Responding…", tokensPerSecond: 12 });
   await expect(progress(right)).toContainText("Right reply in progress");
+  await expect(telemetry).toContainText("~12.0 tok/s");
   const switcher = page.getByRole("group", { name: "Chat panes" });
   await button("Left chat", switcher).press("Enter");
   await expect(right).toBeHidden();
   await expect(progress(left)).toBeVisible();
   await prompt.focus();
-  current = snapshot("initial", {}, { status: "complete", phase: null, partialText: "Right answer." });
+  const rightResult = { status: "complete", phase: null, partialText: "Right answer.", metrics: measured, ttftMs: 2750 };
+  current = snapshot("initial", {}, rightResult);
   await expect(status("Right chat. Reply ready.")).toHaveCount(1);
+  await expect(telemetry).toContainText("36.0 tok/s decode · 2750 ms TTFT");
   await expect(progress(left)).toBeVisible();
   current = snapshot("initial", { status: "failed", phase: null, partialText: "Left partial answer.", error: "Test engine failure." },
-    { status: "complete", phase: null, partialText: "Right answer." }, "complete");
+    rightResult, "complete");
   await expect(status("Left chat. Response incomplete. Partial reply available.")).toHaveCount(1);
   await expect(left.getByText("Left partial answer.", { exact: true })).toBeVisible();
   await expect(prompt).toBeFocused();
+  await expect.poll(async () => (await savedTextWorkspace(page))?.threads.find(thread => thread.modelId === models[1].id)
+    ?.messages.at(-1)?.metrics?.runtimeTiming).toEqual(measured.runtimeTiming);
 
   current = snapshot("already-finished", { status: "complete", partialText: "Instant left answer." },
     { status: "failed", error: "Test no output." }, "complete");

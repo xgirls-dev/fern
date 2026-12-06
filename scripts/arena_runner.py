@@ -193,26 +193,32 @@ class ArenaManager:
         if device not in ("AUTO", "GPU", "CPU"):
             device = "AUTO"
 
-        def on_token(token: str) -> None:
+        first_output: tuple[float, int] | None = None
+
+        def record_output(field: str, token: str) -> None:
+            nonlocal first_output
+            if not token:
+                return
             now = time.perf_counter()
             with self._lock:
-                if lane["firstTokenAt"] is None:
+                if len(lane[field]) < 262_144:
+                    lane[field] += token
+                characters = len(lane["partialText"]) + len(lane["partialReasoning"])
+                if first_output is None:
+                    first_output = (now, characters)
                     lane["firstTokenAt"] = time.time()
                     lane["ttftMs"] = round((now - t0) * 1000, 1)
-                if len(lane["partialText"]) < 262_144:
-                    lane["partialText"] += token
-                elapsed = max(0.05, now - t0)
-                est_tokens = max(1, round((len(lane["partialText"]) + len(lane["partialReasoning"])) / 4))
-                lane["tokensPerSecond"] = round(est_tokens / elapsed, 1)
+                    return
+                first_time, first_chars = first_output
+                elapsed = now - first_time
+                if elapsed >= 0.05 and characters > first_chars:
+                    lane["tokensPerSecond"] = round((characters - first_chars) / (4 * elapsed), 1)
+
+        def on_token(token: str) -> None:
+            record_output("partialText", token)
 
         def on_reasoning(token: str) -> None:
-            now = time.perf_counter()
-            with self._lock:
-                if lane["firstTokenAt"] is None:
-                    lane["firstTokenAt"] = time.time()
-                    lane["ttftMs"] = round((now - t0) * 1000, 1)
-                if len(lane["partialReasoning"]) < 262_144:
-                    lane["partialReasoning"] += token
+            record_output("partialReasoning", token)
 
         def on_phase(phase: str) -> None:
             with self._lock:
@@ -275,11 +281,13 @@ class ArenaManager:
                     "inputTokens": result.get("inputTokens", 0),
                     "outputTokens": result.get("outputTokens", 0),
                     "generationSeconds": result.get("generationSeconds", round(time.perf_counter() - t0, 2)),
-                    "tokensPerSecond": result.get("tokensPerSecond", lane["tokensPerSecond"] or 0),
+                    "tokensPerSecond": result.get("tokensPerSecond", 0),
                     "modelName": lane["modelName"],
                     "device": result.get("device"),
                     "backend": result.get("backend"),
                 }
+                if isinstance(timing := result.get("runtimeTiming"), dict):
+                    lane["metrics"]["runtimeTiming"] = timing
                 lane["tokensPerSecond"] = round(float(lane["metrics"]["tokensPerSecond"] or 0), 1)
                 lane["finishedAt"] = time.time()
         except InterruptedError:

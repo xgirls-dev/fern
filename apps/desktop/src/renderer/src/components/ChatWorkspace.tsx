@@ -10,7 +10,7 @@ import {
 } from "../lib/api";
 import { CHAT_NAV_DRAG, chatFolderPath } from "../lib/chatFolders";
 import { clearAllCodeHighlights } from "../lib/textCodeHighlight";
-import { resolveTextModel, textModelReadiness, type ChatPane, type TextMessage, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
+import { formatTextTokenRate, resolveTextModel, textModelReadiness, textResponseMetrics, type ChatPane, type TextMessage, type TextRuntimeStatus, type TextThread } from "../lib/textThreads";
 import { notify } from "../lib/notifications";
 import { TextWorkspace, type TextWorkspaceProps } from "./TextWorkspace";
 import { ThreadBrowser } from "./ThreadBrowser";
@@ -27,19 +27,22 @@ type WorkspaceProps = Omit<TextWorkspaceProps,
 };
 
 function formatArenaTelemetry(lane: ArenaLaneState | null | undefined, fallback?: TextMessage["metrics"]): string {
-  if (lane) {
-    const tps = lane.metrics?.tokensPerSecond ?? lane.tokensPerSecond;
-    const ttft = lane.ttftMs != null ? `${Math.round(lane.ttftMs)}ms TTFT` : null;
-    if (tps != null && tps > 0) {
-      return ttft ? `${tps.toFixed(1)} tok/s · ${ttft}` : `${tps.toFixed(1)} tok/s`;
-    }
-    if (lane.status === "running") return lane.phase || "Streaming…";
-    if (lane.status === "failed") return "Failed";
+  if (lane?.status === "failed") return "Failed";
+  if (lane?.status === "stopped") return "Stopped";
+  const ttft = lane?.ttftMs != null ? `${Math.round(lane.ttftMs)} ms TTFT` : undefined;
+  if (lane?.status === "running") {
+    const estimate = lane.tokensPerSecond;
+    const progress = estimate ? `~${formatTextTokenRate(estimate)} tok/s` : lane.phase || "Streaming…";
+    return [progress, ttft].filter(Boolean).join(" · ");
   }
-  if (fallback) {
-    return `${fallback.tokensPerSecond.toFixed(1)} tok/s · ${fallback.generationSeconds.toFixed(1)}s`;
+  const metrics = lane ? lane.metrics : fallback;
+  if (metrics?.outputTokens) {
+    const decodeRate = metrics.runtimeTiming?.decodeTokensPerSecond;
+    const rate = `${formatTextTokenRate(decodeRate ?? metrics.tokensPerSecond)} tok/s ${decodeRate === undefined ? "avg" : "decode"}`;
+    const latency = lane ? ttft : `${metrics.generationSeconds.toFixed(1)} s`;
+    return [rate, latency].filter(Boolean).join(" · ");
   }
-  return "—";
+  return ttft ?? "—";
 }
 
 function readyComparisonModel(status: TextRuntimeStatus, thread: TextThread) {
@@ -59,7 +62,7 @@ function comparisonReplyFields(lane: ArenaLaneState) {
     modelName: lane.modelName,
     status: lane.status === "running" ? undefined : lane.status,
     error: lane.error ?? undefined,
-    metrics: lane.metrics ?? undefined,
+    metrics: textResponseMetrics(lane.metrics),
   };
 }
 

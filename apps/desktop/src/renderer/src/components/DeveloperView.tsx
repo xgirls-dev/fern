@@ -33,6 +33,7 @@ import {
   type McpToolCallResult,
 } from "../lib/api";
 import { notify } from "../lib/notifications";
+import { formatTextTokenRate } from "../lib/textThreads";
 import { Button, Input, PageHeader, SegmentedControl, Select, ToggleChip } from "./ui/controls";
 import "./DeveloperView.css";
 
@@ -53,6 +54,15 @@ const HOST_OPTIONS = [
   { value: "127.0.0.1", label: "Localhost only (127.0.0.1)" },
   { value: "0.0.0.0", label: "Local network (0.0.0.0)" },
 ] as const;
+
+function benchmarkSpeed(result: BenchmarkResult) {
+  const decodeRate = result.decodeTokensPerSecond;
+  const hasDecodeRate = typeof decodeRate === "number" && Number.isFinite(decodeRate) && decodeRate > 0;
+  return {
+    label: hasDecodeRate ? "Decode speed" : "Overall generation speed",
+    value: `${formatTextTokenRate(hasDecodeRate ? decodeRate : result.tokensPerSecond)} tok/s`,
+  };
+}
 
 function formatBytes(bytes: number | null | undefined): string {
   if (!bytes || bytes <= 0) return "n/a";
@@ -248,7 +258,8 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
     try {
       const result = await runModelBenchmark(undefined, 128);
       setBenchmark(result);
-      notify(`Benchmark complete: ${result.tokensPerSecond} tok/s (TTFT ${result.ttftMs} ms).`);
+      const speed = benchmarkSpeed(result);
+      notify(`${speed.label} ${speed.value} · First token ${result.ttftMs} ms`);
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not run model benchmark.", "error");
     } finally {
@@ -269,8 +280,11 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
     2,
   );
 
-  const benchmarkMarkdown = benchmark
-    ? `**Fern Benchmark** · ${benchmark.modelName} (${benchmark.format.toUpperCase()}) on ${benchmark.gpuName}\n- TTFT: \`${benchmark.ttftMs} ms\`\n- Decode: \`${benchmark.tokensPerSecond} tok/s\`\n- Output: \`${benchmark.outputTokens} tokens\` in \`${(benchmark.totalMs / 1000).toFixed(2)}s\``
+  const speed = benchmark && benchmarkSpeed(benchmark);
+  const benchmarkDevice = benchmark && [benchmark.device === "GPU" ? benchmark.gpuName : benchmark.device, benchmark.backend]
+    .filter(Boolean).join(" · ");
+  const benchmarkMarkdown = benchmark && speed
+    ? `**Fern Benchmark** · ${benchmark.modelName} (${benchmark.format.toUpperCase()}) on ${benchmarkDevice}\n- First token \`${benchmark.ttftMs} ms\`\n- ${speed.label} \`${speed.value}\`\n- Output \`${benchmark.outputTokens} tokens\` in \`${(benchmark.totalMs / 1000).toFixed(2)} s\``
     : "";
 
   const serverHasAuth = Boolean(server?.requireAuth || server?.authEnabled || apiKey.trim());
@@ -525,7 +539,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               <span className="dev-card-icon"><Zap size={16} aria-hidden="true" /></span>
               <div>
                 <h3>Model Benchmark</h3>
-                <p>Measure deterministic TTFT and decode throughput on your Intel, NVIDIA, or Apple hardware.</p>
+                <p>Measure time to first token and generation speed on the active compute device.</p>
               </div>
             </div>
             <div className="dev-card-header-actions">
@@ -542,11 +556,11 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
             </div>
           </div>
 
-          {benchmark ? (
+          {benchmark && speed ? (
             <div className="dev-hw-grid">
               <div className="dev-hw-tile">
-                <span className="dev-hw-tile-label">Decode Speed</span>
-                <span className="dev-hw-tile-value">{benchmark.tokensPerSecond} tok/s</span>
+                <span className="dev-hw-tile-label">{speed.label}</span>
+                <span className="dev-hw-tile-value">{speed.value}</span>
                 <span className="dev-hw-tile-sub">{benchmark.outputTokens} output tokens</span>
               </div>
               <div className="dev-hw-tile">
@@ -557,7 +571,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               <div className="dev-hw-tile">
                 <span className="dev-hw-tile-label">Model &amp; Accelerator</span>
                 <span className="dev-hw-tile-value">{benchmark.modelName}</span>
-                <span className="dev-hw-tile-sub">{benchmark.gpuName} ({benchmark.device})</span>
+                <span className="dev-hw-tile-sub">{benchmarkDevice}</span>
               </div>
             </div>
           ) : (
