@@ -42,6 +42,8 @@ try {
   app = await electron.launch({ executablePath: executable ?? electronPath,
     args: [...(executable ? [] : [desktop]), `--user-data-dir=${profile}`, "--disable-gpu", "--use-angle=swiftshader",
       "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-audio-capture=${wav}%noloop`,
+      // Chromium's macOS audio sandbox blocks the fake microphone from reading the WAV file.
+      ...(process.platform === "darwin" ? ["--disable-features=AudioServiceSandbox"] : []),
       ...(process.platform === "linux" ? ["--no-sandbox"] : [])], cwd: repo, env, timeout: 180_000 });
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), Boolean(executable));
   await expect.poll(async () => {
