@@ -494,8 +494,11 @@ class GGUFCompletionTests(unittest.TestCase):
 
     def test_worker_loads_a_missing_projector_and_reuses_it_for_follow_up(self) -> None:
         from text_generation_worker import run_gguf
+        older_photo = {"role": "user", "content": "Earlier image", "imagePath": "older.png"}
+        text_followups = [{"role": "assistant" if index % 2 == 0 else "user", "content": f"Message {index}"}
+                          for index in range(8)]
         requests = [
-            {"op": "generate", "contextSize": 4096, "messages": [{"role": "user", "content": "Hello."}]},
+            {"op": "generate", "contextSize": 4096, "messages": [older_photo, *text_followups], "requireGpuVision": True},
             {"op": "generate", "contextSize": 4096, "messages": [{"role": "user", "imagePath": "fixture.png"}]},
             {"op": "generate", "contextSize": 4096, "messages": [{"role": "user", "content": "Another question."}]},
             {"op": "shutdown"},
@@ -531,6 +534,7 @@ class GGUFCompletionTests(unittest.TestCase):
                 self.assertEqual([(call.args[2], call.args[4]) for call in load.call_args_list],
                                  list(zip([None, projector], backends)))
                 self.assertEqual([engine.generate.call_count for engine in engines], [1, 2])
+                self.assertEqual(engines[0].generate.call_args.args[0]["messages"], requests[0]["messages"])
                 residents = [
                     call.args[0]["model"] for call in emit.call_args_list if call.args[0]["type"] == "residency"
                 ]

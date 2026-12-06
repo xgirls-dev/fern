@@ -115,7 +115,7 @@ def _effective_gguf_load_options(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_gguf(file: Path, device: str, projector: Path | None) -> int:
-    from chat_context import DEFAULT_CONTEXT_SIZE
+    from chat_context import DEFAULT_CONTEXT_SIZE, RECENT_IMAGE_HISTORY_LENGTH
     from gguf_runtime import (
         CompletionCancellation, GGUFComputeError, GGUFServer, QWEN4_GGUF_ARCHITECTURE, ensure_runtime, windows_arc_b390,
     )
@@ -147,9 +147,10 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                     messages_seq = raw_messages
                 else:
                     messages_seq = raw_messages if isinstance(raw_messages, list) else ()
+                # Match recent_images so a saved but omitted image cannot trigger a different engine load.
                 has_images = any(
                     isinstance(message, dict) and message.get("imagePath")
-                    for message in messages_seq
+                    for message in messages_seq[-RECENT_IMAGE_HISTORY_LENGTH:]
                 )
                 vision = not load_only and has_images
                 context_size = request.get("contextSize", DEFAULT_CONTEXT_SIZE)

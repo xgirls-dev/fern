@@ -17,6 +17,7 @@ KV_CACHE_TYPES = ("f32", "f16", "bf16", "f8_e4m3", *QUANTIZED_KV_CACHE_TYPES)
 MAX_IMAGE_TOKENS = 280
 MAX_CHAT_IMAGE_PIXELS = 32 * 1024**2
 RECENT_IMAGE_LIMIT = 2
+RECENT_IMAGE_HISTORY_LENGTH = 8
 SUMMARY_RESERVE = 384
 
 Message = dict[str, Any]
@@ -109,7 +110,8 @@ def recent_images(
     """Retain the newest distinct, readable recent images and keep all turn text."""
     seen = set()
     keep = set()
-    for index in range(len(messages) - 1, max(-1, len(messages) - 9), -1):
+    first_recent = max(0, len(messages) - RECENT_IMAGE_HISTORY_LENGTH)
+    for index in range(len(messages) - 1, first_recent - 1, -1):
         path = messages[index].get("imagePath")
         if not path or path in seen:
             continue
