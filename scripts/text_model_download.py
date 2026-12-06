@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import io
 import json
 import math
 import os
@@ -15,7 +16,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
-from threading import Event, Lock
+from threading import Event
 from typing import Callable
 
 import qwen4_openvino
@@ -45,35 +46,48 @@ class TextModelDownloadPaused(Exception):
 
 
 class TextModelDownloadPause(Event):
-    """Wake a response read when the download is paused."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._socket_lock = Lock()
-        self._response_socket: socket.socket | None = None
-
-    def set(self) -> None:
-        super().set()
-        with self._socket_lock:
-            if self._response_socket is not None:
-                try:
-                    self._response_socket.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass  # The response may have already finished.
+    """Enable cancellable reads for an interactive model download."""
 
     def bind_response(self, connection: socket.socket, *args, **kwargs) -> http.client.HTTPResponse:
-        with self._socket_lock:
-            check_download_pause(self)
-            self._response_socket = connection
-        return http.client.HTTPResponse(connection, *args, **kwargs)
+        check_download_pause(self)
+        return http.client.HTTPResponse(_PausableDownloadReader(connection, self), *args, **kwargs)
 
-    @contextmanager
-    def watch_request(self):
+
+class _PausableDownloadReader(io.RawIOBase):
+    def __init__(self, connection: socket.socket, pause: TextModelDownloadPause) -> None:
+        self.connection = connection
+        self.pause = pause
+        self.timeout = connection.gettimeout()
+        connection.settimeout(0.05 if self.timeout is None else min(0.05, self.timeout))
+        # Keep the underlying socket alive when urllib hands it to the response.
+        self.lifetime = connection.makefile("rb", buffering=0)
+
+    def makefile(self, _mode: str) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self.connection.fileno()
+
+    def readinto(self, buffer) -> int:
+        deadline = time.monotonic() + self.timeout if self.timeout is not None else None
+        while True:
+            check_download_pause(self.pause)
+            try:
+                return self.connection.recv_into(buffer)
+            except TimeoutError:
+                # Keep polling the same socket. A timed-out socket.makefile reader cannot be reused.
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise
+
+    def close(self) -> None:
         try:
-            yield
+            if hasattr(self, "lifetime"):
+                self.lifetime.close()
         finally:
-            with self._socket_lock:
-                self._response_socket = None
+            super().close()
 
 
 class _DownloadResponseHandler:
@@ -396,16 +410,14 @@ def _open_model_response(request: urllib.request.Request, pause: Event | None):
 @contextmanager
 def _download_response(request: urllib.request.Request, name: str, pause: Event | None,
                        timings: ModelInstallTimings | None):
-    watch = pause.watch_request() if isinstance(pause, TextModelDownloadPause) else nullcontext()
-    with watch:
-        try:
-            with _measure(timings, "requestMs"):
-                response = _open_model_response(request, pause)
-        except (OSError, http.client.HTTPException) as error:
-            check_download_pause(pause)
-            raise RuntimeError(f"Could not download {name}: {error}. Retry to resume.") from error
-        with response:
-            yield response
+    try:
+        with _measure(timings, "requestMs"):
+            response = _open_model_response(request, pause)
+    except (OSError, http.client.HTTPException) as error:
+        check_download_pause(pause)
+        raise RuntimeError(f"Could not download {name}: {error}. Retry to resume.") from error
+    with response:
+        yield response
 
 
 def download_file(url: str, target: Path, file: dict, progress: Callable[[str], None], *,

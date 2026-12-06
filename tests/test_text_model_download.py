@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -459,8 +460,13 @@ class TextModelDownloadTests(unittest.TestCase):
                 if requested:
                     self.send_header("Content-Range", "bytes 3-5/6")
                 self.end_headers()
-                self.wfile.write(content[3:] if requested else content[:3])
-                if not requested:
+                if requested:
+                    self.wfile.write(content[3:4])
+                    self.wfile.flush()
+                    time.sleep(0.15)  # A healthy transfer can take longer than one pause check.
+                    self.wfile.write(content[4:])
+                else:
+                    self.wfile.write(content[:3])
                     release_peer.wait(12)
 
             def log_message(self, *_args):
