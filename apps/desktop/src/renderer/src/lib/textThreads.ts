@@ -319,7 +319,7 @@ export function textModelTransferPercent(install: TextModelInstall | undefined):
 
 export interface RecommendedTextModel {
   id: string; name: string; repo: string; bytes: number; installed: boolean; format?: string;
-  minimumFreeBytes?: number; projectorBytes?: number; supportsTools?: boolean;
+  minimumFreeBytes?: number; spaceShortfallBytes?: number; projectorBytes?: number; supportsTools?: boolean;
   supportsVision?: boolean; experimental?: boolean;
   recommendedDevices?: ("CPU" | "GPU")[];
   verifiedGpuName?: string;
@@ -572,6 +572,11 @@ export function formatTextModelDownloadSize(bytes: number) {
 
 export function formatTextModelFreeSpace(bytes: number) {
   return `${(Math.ceil(bytes / 1e7) / 100).toFixed(2)} GB`;
+}
+
+export function textModelDownloadSpaceNotice(model: RecommendedTextModel | undefined) {
+  if (!model?.spaceShortfallBytes || model.installed || model.repairModelId || model.hasPartialDownload) return undefined;
+  return `Free another ${formatTextModelFreeSpace(model.spaceShortfallBytes)} to download this model.`;
 }
 
 export function textModelReadiness(

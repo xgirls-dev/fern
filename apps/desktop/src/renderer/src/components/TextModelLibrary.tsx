@@ -5,7 +5,7 @@ import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, 
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
-import { canRelinkTextModel, formatTextModelDownloadSize, formatTextModelFreeSpace, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness, textModelTransferPercent } from "../lib/textThreads";
+import { canRelinkTextModel, formatTextModelDownloadSize, formatTextModelFreeSpace, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelDownloadSpaceNotice, textModelReadiness, textModelTransferPercent } from "../lib/textThreads";
 
 export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEditLoadDefaults }: {
   studio: ReturnType<typeof useTextChat>; recommendedId?: string; onOpenDiscover?: () => void;
@@ -92,6 +92,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
         const repairing = install?.operation === "repair";
         const gguf = model.format === "gguf";
         const unavailable = recommendedTextModelIssue(status, model);
+        const spaceNotice = unavailable || installing ? undefined : textModelDownloadSpaceNotice(model);
         const capabilities = (model.projectorBytes || model.supportsVision) ? model.supportsTools ? "Chat, vision & image tools" : "Chat & vision" : "Text only";
         const showRequirements = !model.installed && !unavailable;
         const canDownload = !unavailable && !installing && (!model.installed || canRepair);
@@ -99,6 +100,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           : canResume ? "Resume download" : "Download";
         const requirementsId = `${requirementsPrefix}${model.id}-requirements`;
         const modelNameId = `${requirementsPrefix}${model.id}-name`;
+        const spaceNoticeId = `${requirementsPrefix}${model.id}-free-space`;
         const device = studio.computeDevice === "CPU" ? "CPU"
           : gguf && window.studio.platform === "darwin" ? metalChatDeviceLabel(window.studio.architecture) : "Intel GPU";
         const hasDetails = showRequirements || needsRepair || Boolean(unavailable && !model.installed);
@@ -129,14 +131,16 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           </ModelStatus>
           {repairing && install.status === "complete" && model.installed && <p>Repaired and verified.</p>}
           {paused ? <p>Downloaded files are kept for when you resume.</p> : null}
+          {spaceNotice ? <p id={spaceNoticeId} role="status">{spaceNotice}</p> : null}
           {install?.status === "failed" ? <ErrorMessage>{install.error}</ErrorMessage> : null}
           {installing ? <ProgressBar aria-label="Text model installation" value={textModelTransferPercent(install)} /> : null}
           {isExpanded && unavailable && !model.installed ? <p>{unavailable}</p> : null}
           <ModelCardActions>
             {pauseId || pausing || canDownload ? <Button variant={canDownload && !model.installed && model.id === recommendedId ? "primary" : "secondary"}
-              aria-describedby={canDownload && showRequirements && isExpanded ? `${modelNameId} ${requirementsId}` : undefined}
+              aria-describedby={canDownload && (spaceNotice || showRequirements && isExpanded)
+                ? [modelNameId, showRequirements && isExpanded && requirementsId, spaceNotice && spaceNoticeId].filter(Boolean).join(" ") : undefined}
               aria-disabled={pausing || (!!pauseId && !!studio.modelAction) || undefined}
-              disabled={canDownload && (busy || !studio.statusLoaded || Boolean(studio.statusError))}
+              disabled={canDownload && (busy || !studio.statusLoaded || Boolean(studio.statusError) || !!spaceNotice)}
               onClick={() => {
                 if (pauseId && !studio.modelAction) void studio.pauseRecommendedModel(pauseId);
                 else if (canDownload) void studio.installRecommendedModel(model.id, canRepair);

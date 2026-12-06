@@ -67,7 +67,7 @@ import { notify } from "../lib/notifications";
 import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, formatTextModelFreeSpace, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, smallestRecommendedTextDownload, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, textSetupDownloads, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
-import { chatTokenLimits, isTextModelInstalling, textModelTransferPercent, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
+import { chatTokenLimits, isTextModelInstalling, textModelDownloadSpaceNotice, textModelTransferPercent, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
 import type { SetupTask } from "../lib/modelSetup";
 import type { ImageRecord } from "../lib/types";
 
@@ -488,12 +488,14 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   }, [checkingStarterGpu, hasDraftImage, modelAvailable, status, studio.computeDevice, studio.statusLoaded]);
   const starterDeviceName = studio.computeDevice === "CPU" ? "CPU" : starterModel?.verifiedGpuName ?? "local GPU";
   const starterInstall = starterModel && install?.modelId === starterModel.id ? install : undefined;
+  const starterSpaceNotice = textModelDownloadSpaceNotice(starterModel);
   const starterRequirements = starterModel && [
     starterModel.minimumFreeBytes === undefined ? null : `${formatTextModelFreeSpace(starterModel.minimumFreeBytes)} free for a fresh install`,
     starterModel.projectorBytes === undefined ? null : `Vision projector · ${formatTextModelDownloadSize(starterModel.projectorBytes)} included`,
   ].filter(Boolean).join(" · ");
   const starterSummaryId = fieldPrefix + "starter-summary";
   const starterRequirementsId = fieldPrefix + "starter-requirements";
+  const starterSpaceNoticeId = fieldPrefix + "starter-free-space";
   const showFtueStarter = Boolean(
     empty &&
     starterModel &&
@@ -1518,6 +1520,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                           : `${formatTextModelDownloadSize(starterModel.bytes)} · ${starterModel.format === "gguf" ? "GGUF" : "OpenVINO"} · ${starterModel.projectorBytes || starterModel.supportsVision ? "Chat & vision" : "Fast local chat"} · Matched to your ${starterDeviceName}`}
                   </p>
                   {!installing && starterRequirements ? <p id={starterRequirementsId}>{starterRequirements}</p> : null}
+                  {!installing && starterSpaceNotice ? <p id={starterSpaceNoticeId} role="status">{starterSpaceNotice}</p> : null}
                   {installing ? (
                     <div className="text-ftue-progress" role="status" aria-live="polite">
                       <ProgressBar aria-label={installName ? `${installName} download progress` : "Chat model download progress"}
@@ -1546,8 +1549,8 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                       <Button
                         variant="primary"
                         loading={Boolean(studio.modelAction)}
-                        disabled={busy || Boolean(studio.modelAction) || attachingImage}
-                        aria-describedby={starterRequirements ? `${starterSummaryId} ${starterRequirementsId}` : starterSummaryId}
+                        disabled={busy || Boolean(studio.modelAction) || attachingImage || !!starterSpaceNotice}
+                        aria-describedby={[starterSummaryId, starterRequirements && starterRequirementsId, starterSpaceNotice && starterSpaceNoticeId].filter(Boolean).join(" ")}
                         onClick={() => {
                           inputRef.current?.focus({ preventScroll: true });
                           void studio.installRecommendedModel(starterModel.id, false);

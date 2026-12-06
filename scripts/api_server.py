@@ -95,6 +95,7 @@ from text_model_registry import TextModelRegistry
 from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
 from text_model_download import model_download_details as text_model_download_details
+from text_model_download import model_download_free_bytes
 from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
 from text_model_download import check_install_destination, managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
@@ -1094,6 +1095,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
         model_install = dict(TEXT_MODEL_INSTALL)
     gguf_available = gguf_runtime_supported()
     starter_gpu_state = INTEL_MEDIA.vulkan_device_status()[0] if gguf_available and arc_b390_starter_host() else None
+    free_bytes = model_download_free_bytes(TEXT_MODEL_ROOT)
     recommended = []
     for model_id, spec in specs.items():
         if not available_on_platform(spec) or (apple_silicon() and spec["format"] != "gguf"):
@@ -1108,7 +1110,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
             "id": model_id,
             "name": spec["name"],
             "repo": spec["repo"],
-            **text_model_download_details(spec),
+            **text_model_download_details(spec, root=TEXT_MODEL_ROOT, free_bytes=free_bytes),
             **({"recommendedDevices": ["CPU", "GPU"], "verifiedGpuName": "Intel Arc B390"} if verified_arc_starter else {}),
             "supportsTools": spec.get("supportsTools") is True,
             **{key: True for key in ("supportsVision", "experimental") if spec.get(key) is True},
@@ -3877,7 +3879,12 @@ class Handler(BaseHTTPRequestHandler):
                                       for model in TEXT_MODEL_REGISTRY.snapshot()):
                     raise ValueError("Fern can repair only its own verified downloads. Import a replacement for linked files.")
                 if not repair:
-                    check_install_destination(TEXT_MODEL_ROOT, model_id, catalog[model_id])
+                    spec = catalog[model_id]
+                    check_install_destination(TEXT_MODEL_ROOT, model_id, spec)
+                    details = text_model_download_details(spec, root=TEXT_MODEL_ROOT,
+                                                          free_bytes=model_download_free_bytes(TEXT_MODEL_ROOT))
+                    if shortfall := details.get("spaceShortfallBytes"):
+                        raise ValueError(f"Free another {math.ceil(shortfall / 10_000_000) / 100:.2f} GB to download this model.")
                 job_id = str(uuid.uuid4())
                 pause = threading.Event()
                 with TEXT_MODEL_INSTALL_LOCK:

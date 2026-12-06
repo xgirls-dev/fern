@@ -159,11 +159,34 @@ def model_spec(model_id: str) -> dict:
     return spec
 
 
-def model_download_details(spec: dict) -> dict[str, int | list[str]]:
+def model_download_free_bytes(root: Path) -> int | None:
+    # A fresh profile may not have created the model directory yet.
+    for path in (root, *root.parents):
+        try:
+            return shutil.disk_usage(path).free
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+    return None
+
+
+def model_download_details(
+    spec: dict, *, root: Path | None = None, free_bytes: int | None = None,
+) -> dict[str, int | list[str]]:
     files = spec["files"]
     size = sum(file["size"] for file in files)
-    reserve = MINIMUM_FREE_BYTES + (qwen4_openvino.RUNTIME_RESERVE_BYTES if spec.get("format") == qwen4_openvino.FORMAT else 0)
-    details: dict[str, int | list[str]] = {"bytes": size, "minimumFreeBytes": size + reserve}
+    reserve = MINIMUM_FREE_BYTES
+    if spec.get("format") == qwen4_openvino.FORMAT and (
+        root is None or not qwen4_openvino.installed_runtime(qwen4_openvino.runtime_root(root))
+    ):
+        reserve += qwen4_openvino.RUNTIME_RESERVE_BYTES
+    minimum_free = size + reserve
+    details: dict[str, int | list[str]] = {"bytes": size, "minimumFreeBytes": minimum_free}
+    # Resume and repair determine the remaining requirement after checking hashes.
+    if (root is not None and free_bytes is not None and free_bytes < minimum_free
+            and not (root / spec["folder"]).exists() and not has_partial_download(root, spec)):
+        details["spaceShortfallBytes"] = minimum_free - free_bytes
     if devices := spec.get("recommendedDevices"):
         details["recommendedDevices"] = devices
     projector = next((file for file in files if file["path"] == spec.get("projectorFile")), None)

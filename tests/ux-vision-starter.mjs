@@ -9,7 +9,8 @@ const photo = "chat-image-" + "a".repeat(32) + ".png";
 const compact = { id: "compact", name: "Compact 0.5B", format: "gguf", bytes: 491_400_032,
   minimumFreeBytes: 1_028_270_944, installed: false };
 const vision = { id: "vision", name: "Verified vision", format: "gguf", bytes: 2e9,
-  minimumFreeBytes: 2_536_870_912, projectorBytes: 256e6, recommendedDevices: ["GPU"], installed: false };
+  minimumFreeBytes: 2_536_870_912, projectorBytes: 256e6, recommendedDevices: ["GPU"], installed: false,
+  spaceShortfallBytes: 793_000_000 };
 const cpuVision = { ...vision, id: "cpu-vision", name: "CPU vision", bytes: 1e9, recommendedDevices: ["CPU"] };
 const experimental = { ...vision, id: "preview", name: "Experimental vision", bytes: 1.1e9, experimental: true };
 const { page, state, errors, dir, close } = await fixture({
@@ -45,12 +46,21 @@ try {
   finishAttachment();
   await expect(page.getByAltText("Image to send")).toBeVisible();
   await expect(starter).toContainText(vision.name);
-  await expect(download).toHaveAccessibleDescription(/2\.00 GB.*local GPU.*2\.54 GB.*Vision projector.*256 MB/);
+  await expect(download).toBeDisabled();
+  await expect(download).toHaveAccessibleDescription(/2\.00 GB.*local GPU.*2\.54 GB.*Vision projector.*256 MB.*Free another 0\.80 GB/);
   await page.screenshot({ path: `${dir}/first-photo-setup.png` });
   await starter.getByRole("button", { name: "Browse models", exact: true }).click();
   await expect(page.getByRole("region", { name: "Draft setup" })).toContainText("Verified vision · 2.00 GB download");
+  const visionCard = page.getByRole("article").filter({ has: page.getByRole("heading", { name: vision.name, exact: true }) });
+  const modelDownload = visionCard.getByRole("button", { name: "Download", exact: true });
+  await expect(modelDownload).toBeDisabled();
+  await expect(visionCard).toContainText("Free another 0.80 GB to download this model.");
+  assert.deepEqual(installs, []);
+  delete vision.spaceShortfallBytes;
+  await expect(modelDownload).toBeEnabled({ timeout: 15_000 });
   await page.getByRole("button", { name: "Return to draft", exact: true }).click();
   await expect(composer).toBeFocused();
+  await expect(download).toBeEnabled();
   await download.press("Enter");
   await expect(starter.getByRole("progressbar", { name: "Verified vision download progress" })).toBeVisible();
   assert.deepEqual(installs, [vision.id]);

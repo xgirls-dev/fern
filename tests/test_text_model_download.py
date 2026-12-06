@@ -406,6 +406,18 @@ class TextModelDownloadTests(unittest.TestCase):
         self.assertEqual(requirements["projectorBytes"], projector["size"])
         self.assertNotIn("projectorBytes", download.model_download_details(download.model_spec(download.DEFAULT_MODEL_ID)))
         with tempfile.TemporaryDirectory() as directory, patch.object(download, "download_file") as fetch:
+            root = Path(directory) / "new" / "models"
+            with patch.object(download.shutil, "disk_usage", side_effect=[FileNotFoundError, FileNotFoundError, SimpleNamespace(free=123)]) as disk:
+                self.assertEqual(download.model_download_free_bytes(root), 123)
+                disk.assert_called_with(Path(directory))
+            self.assertFalse(root.exists())
+            minimum = requirements["minimumFreeBytes"]
+            self.assertEqual(download.model_download_details(spec, root=root, free_bytes=minimum - 1)["spaceShortfallBytes"], 1)
+            self.assertNotIn("spaceShortfallBytes", download.model_download_details(spec, root=root, free_bytes=minimum))
+            stage = root / (spec["folder"] + ".download")
+            stage.mkdir(parents=True)
+            (stage / (spec["modelFile"] + ".part")).write_bytes(b"partial")
+            self.assertNotIn("spaceShortfallBytes", download.model_download_details(spec, root=root, free_bytes=minimum - 1))
             with patch.object(download.shutil, "disk_usage", return_value=SimpleNamespace(free=requirements["minimumFreeBytes"] - 1)):
                 with self.assertRaisesRegex(RuntimeError, r"Free at least 5\.69 GB"):
                     download._install_model(model_id, directory, lambda _: None)

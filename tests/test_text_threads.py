@@ -670,8 +670,9 @@ os._exit(0)
                   patch.object(api, "TEXT_MODEL_ROOT", self.root),
                   patch.object(api, "apple_silicon", return_value=False),
                   patch.object(api, "TEXT_MODEL_DOWNLOAD_PAUSE", None),
+                  patch.object(api, "model_download_free_bytes", return_value=0) as free_bytes,
                   patch.object(api, "install_text_model", side_effect=install),
-                  patch.object(api.TEXT_GENERATION_WORKER, "close"),
+                  patch.object(api.MODEL_DECK, "close_all") as unload,
                   patch.dict(api.TEXT_MODEL_INSTALL, {"id": None, "status": "idle", "phase": None, "error": None}, clear=True)):
                 try:
                     model = {"modelId": api.DEFAULT_TEXT_MODEL_ID}
@@ -685,6 +686,16 @@ os._exit(0)
                     self.assertEqual(api.TEXT_MODEL_INSTALL["status"], "idle")
                     self.assertEqual(notes.read_text(encoding="utf-8"), "Keep this")
                     destination.rename(self.root / "local-model-files")
+                    code, space_error = post(model)
+                    self.assertEqual(code, 400)
+                    self.assertIn("Free another", space_error["error"])
+                    self.assertEqual(api.TEXT_MODEL_INSTALL["status"], "idle")
+                    self.assertFalse(downloading.is_set())
+                    unload.assert_not_called()
+                    recommended = next(entry for entry in api.text_runtime_snapshot()["recommendedModels"]
+                                       if entry["id"] == api.DEFAULT_TEXT_MODEL_ID)
+                    self.assertEqual(recommended["spaceShortfallBytes"], recommended["minimumFreeBytes"])
+                    free_bytes.return_value = recommended["minimumFreeBytes"]
                     code, initial = post(model)
                     self.assertEqual(code, 202)
                     self.assertTrue(downloading.wait(5))
