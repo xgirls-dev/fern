@@ -673,6 +673,16 @@ os._exit(0)
                   patch.dict(api.TEXT_MODEL_INSTALL, {"id": None, "status": "idle", "phase": None, "error": None}, clear=True)):
                 try:
                     model = {"modelId": api.DEFAULT_TEXT_MODEL_ID}
+                    destination = self.root / api.text_model_catalog()[api.DEFAULT_TEXT_MODEL_ID]["folder"]
+                    destination.mkdir()
+                    notes = destination / "local-model-notes.txt"
+                    notes.write_text("Keep this", encoding="utf-8")
+                    code, conflict = post(model)
+                    self.assertEqual(code, 400)
+                    self.assertIn("already contains local files", conflict["error"])
+                    self.assertEqual(api.TEXT_MODEL_INSTALL["status"], "idle")
+                    self.assertEqual(notes.read_text(encoding="utf-8"), "Keep this")
+                    destination.rename(self.root / "local-model-files")
                     code, initial = post(model)
                     self.assertEqual(code, 202)
                     self.assertTrue(downloading.wait(5))

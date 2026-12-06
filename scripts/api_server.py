@@ -96,7 +96,7 @@ from text_model_download import DEFAULT_MODEL_ID as DEFAULT_TEXT_MODEL_ID
 from text_model_download import catalog as text_model_catalog, install_model as install_text_model, model_files as text_model_files
 from text_model_download import model_download_details as text_model_download_details
 from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, TextModelDownloadPaused, available_on_platform, check_download_pause, has_partial_download
-from text_model_download import managed_download_id, remove_download as remove_text_model_download
+from text_model_download import check_install_destination, managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
 from gguf_runtime import RUNTIME_PLATFORM_ERROR, apple_silicon, runtime_supported as gguf_runtime_supported, windows_arc_b390
@@ -3875,6 +3875,8 @@ class Handler(BaseHTTPRequestHandler):
                 if repair and not any(managed_download_id(TEXT_MODEL_ROOT, model, {model_id: catalog[model_id]})
                                       for model in TEXT_MODEL_REGISTRY.snapshot()):
                     raise ValueError("Fern can repair only its own verified downloads. Import a replacement for linked files.")
+                if not repair:
+                    check_install_destination(TEXT_MODEL_ROOT, model_id, catalog[model_id])
                 job_id = str(uuid.uuid4())
                 pause = threading.Event()
                 with TEXT_MODEL_INSTALL_LOCK:

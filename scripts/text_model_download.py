@@ -172,24 +172,45 @@ def model_files(folder: Path, spec: dict) -> tuple[Path, Path | None]:
     return folder, None
 
 
+def _managed_install_marker(folder: Path, main: Path, model_id: str, spec: dict) -> dict | None:
+    marker = folder / INSTALL_MARKER
+    try:
+        if (folder.resolve() != folder or main.resolve() != main
+                or marker.resolve() != marker or not marker.is_file()):
+            return None
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if (isinstance(metadata, dict) and metadata.get("modelId") == model_id
+            and metadata.get("verifiedChecksums") is True
+            and all(metadata.get(key) == spec[key] for key in ("repo", "format"))
+            and isinstance(metadata.get("revision"), str) and re.fullmatch(r"[a-f0-9]{40}", metadata["revision"])):
+        return metadata
+    return None
+
+
 def managed_download_id(root: Path, model: dict, specs: dict) -> str | None:
     for model_id, spec in specs.items():
         folder = root / spec["folder"]
         main, _ = model_files(folder, spec)
-        if Path(model["path"]) != main:
+        if folder.parent != root or Path(model["path"]) != main:
             continue
-        marker = folder / INSTALL_MARKER
-        try:
-            if (folder.parent != root or folder.resolve() != folder or main.resolve() != main
-                    or marker.resolve() != marker or not marker.is_file()):
-                continue
-            metadata = json.loads(marker.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if (isinstance(metadata, dict) and metadata.get("modelId") == model_id
-                and metadata.get("verifiedChecksums") is True
-                and all(metadata.get(key) == spec[key] for key in ("repo", "revision", "format"))):
+        metadata = _managed_install_marker(folder, main, model_id, spec)
+        if metadata is not None and metadata["revision"] == spec["revision"]:
             return model_id
+    return None
+
+
+def check_install_destination(root: Path, model_id: str, spec: dict) -> dict | None:
+    folder = root / spec["folder"]
+    if folder.parent != root:
+        raise ValueError("Invalid text model installation path.")
+    main, _ = model_files(folder, spec)
+    metadata = _managed_install_marker(folder, main, model_id, spec)
+    if metadata is not None:
+        return metadata
+    if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or next(folder.iterdir(), None) is not None)):
+        raise ValueError(f"The download folder “{folder.name}” already contains local files. Import the existing model or move its folder and retry.")
     return None
 
 
@@ -391,27 +412,27 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
     stage = root / (spec["folder"] + ".download")
     if folder.parent != root or stage.parent != root:
         raise ValueError("Invalid text model installation path.")
-    marker = folder / INSTALL_MARKER
     files = spec["files"]
     gguf = spec["format"] == "gguf"
     vlm = spec["format"] == qwen4_openvino.FORMAT
     preconverted = gguf or vlm
     runtime_root = qwen4_openvino.runtime_root(root) if vlm else None
     reused = set()
+    names = model_package_files(spec)
+    stage_names = names | {f"{item['path']}.part" for item in files} | {INSTALL_MARKER}
     if repair:
         model, _ = model_files(folder, spec)
         if not managed_download_id(root, {"path": str(model)}, {model_id: spec}):
             raise ValueError("Fern can repair only its own verified downloads. Import a replacement for linked files.")
-        names = model_package_files(spec)
         check_package_paths(folder, names)
-        check_package_paths(stage, names | {f"{item['path']}.part" for item in files} | {INSTALL_MARKER})
+        check_package_paths(stage, stage_names)
         progress("Checking downloaded files…")
         if preconverted:
             reused = {item["path"] for item in files if verified(folder / item["path"], item, pause, timings=timings)}
-    elif marker.is_file():
-        try:
-            current = json.loads(marker.read_text(encoding="utf-8"))
-            if current.get("revision") == spec["revision"]:
+    else:
+        current = check_install_destination(root, model_id, spec)
+        if current is not None and current["revision"] == spec["revision"]:
+            try:
                 model, projector = model_files(folder, spec)
                 with _measure(timings, "prepareMs"):
                     inspect_model(model, projector_path=projector)
@@ -422,8 +443,9 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                 progress(PREPARING_MODEL_FILES)
                 progress("Recommended text model is already installed.")
                 return folder
-        except (OSError, ValueError, json.JSONDecodeError):
-            pass
+            except (OSError, ValueError):
+                pass
+        check_package_paths(stage, stage_names)
     stage.mkdir(exist_ok=True)
     needed = [
         item for item in files
@@ -505,6 +527,7 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         progress("Model files repaired and verified.")
         return folder
     with _measure(timings, "publishMs"):
+        check_install_destination(root, model_id, spec)
         previous = None
         if folder.exists():
             previous = root / (spec["folder"] + f".previous-{time.time_ns()}")

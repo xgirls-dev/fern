@@ -161,6 +161,65 @@ class TextModelDownloadTests(unittest.TestCase):
             self.assertTrue(download.installed_model(model_id, root))
             convert.assert_not_called()
 
+            previous_revision = spec["revision"]
+            spec["revision"] = "f" * 40
+            fetch.reset_mock()
+            self.assertEqual(download.install_model(model_id, root, lambda _: None), folder)
+            fetch.assert_called_once()
+            self.assertIn(f"/resolve/{spec['revision']}/", fetch.call_args.args[0].full_url)
+            previous, = root.glob(spec["folder"] + ".previous-*")
+            self.assertEqual(json.loads((previous / download.INSTALL_MARKER).read_text())["revision"], previous_revision)
+            self.assertTrue(download.installed_model(model_id, root))
+
+    def test_fresh_install_preserves_a_folder_containing_user_models(self):
+        model_id = "qwen2.5-0.5b-instruct-gguf"
+        spec = download.model_spec(model_id)
+        with tempfile.TemporaryDirectory() as directory, patch.object(download, "download_file") as fetch:
+            root = Path(directory).resolve()
+            folder = root / spec["folder"]
+            folder.mkdir()
+            linked_model = folder / "my-quantization.gguf"
+            linked_model.write_bytes(b"Existing model")
+            with self.assertRaisesRegex(ValueError, "already contains local files"):
+                download.install_model(model_id, root, lambda _: None)
+            fetch.assert_not_called()
+            self.assertEqual(linked_model.read_bytes(), b"Existing model")
+            self.assertFalse((root / (spec["folder"] + ".download")).exists())
+
+    def test_fresh_install_rechecks_the_destination_and_resumes_after_a_conflict(self):
+        model_id = "qwen2.5-0.5b-instruct-gguf"
+        spec = download.model_spec(model_id)
+        content = b"Verified download"
+        spec["files"] = [{**spec["files"][0], "size": len(content), "digest": hashlib.sha256(content).hexdigest()}]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(download, "model_spec", return_value=spec),
+            patch.object(download.shutil, "disk_usage", return_value=SimpleNamespace(free=download.MINIMUM_FREE_BYTES + len(content))),
+            patch.object(download.urllib.request, "urlopen") as fetch,
+            patch.object(download, "inspect_model"),
+        ):
+            root = Path(directory).resolve()
+            folder = root / spec["folder"]
+            local_notes = folder / "notes.txt"
+
+            def respond(*_args, **_kwargs):
+                folder.mkdir()
+                local_notes.write_text("Keep this", encoding="utf-8")
+                return FakeResponse(content, 200)
+
+            fetch.side_effect = respond
+            with self.assertRaisesRegex(ValueError, "already contains local files"):
+                download.install_model(model_id, root, lambda _: None)
+            self.assertEqual(local_notes.read_text(encoding="utf-8"), "Keep this")
+            staged = root / (spec["folder"] + ".download") / spec["modelFile"]
+            self.assertEqual(staged.read_bytes(), content)
+
+            folder.rename(root / "my-model-files")
+            fetch.reset_mock()
+            self.assertEqual(download.install_model(model_id, root, lambda _: None), folder)
+            fetch.assert_not_called()
+            self.assertEqual((folder / spec["modelFile"]).read_bytes(), content)
+
     @unittest.skipUnless(sys.platform == "win32", "Requires Windows file sharing semantics")
     def test_repair_retries_a_real_windows_file_lock_without_redownloading(self):
         import ctypes
