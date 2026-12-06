@@ -325,6 +325,7 @@ os._exit(0)
             self.assertEqual(streamer("Done."), "running")
             return SimpleNamespace(texts=["Done."], perf_metrics=SimpleNamespace(
                 get_num_input_tokens=lambda: 8, get_num_generated_tokens=lambda: 2,
+                get_throughput=lambda: SimpleNamespace(mean=37.125 if images else -1.0),
             ))
         pipeline.generate.side_effect = generate
         module = SimpleNamespace(VLMPipeline=load, ChatHistory=history, SchedulerConfig=SimpleNamespace,
@@ -362,6 +363,8 @@ os._exit(0)
         self.assertEqual([reply.get("backend") for reply in results], ["OpenVINO", "OpenVINO"])
         self.assertEqual(results[0]["context"], {"images": 1, "imageNames": ["red.png"]})
         self.assertEqual(results[1]["context"], {"images": 0, "imageNames": []})
+        self.assertEqual(results[0]["runtimeTiming"]["decodeTokensPerSecond"], 37.125)
+        self.assertNotIn("decodeTokensPerSecond", results[1]["runtimeTiming"])
         for key in ("runtimeSetupMs", "deviceDiscoveryMs", "modelReadyMs"):
             self.assertEqual(results[0]["runtimeTiming"][key], 250)
             self.assertNotIn(key, results[1]["runtimeTiming"])

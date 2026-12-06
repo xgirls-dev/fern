@@ -948,6 +948,9 @@ class GGUFServer:
             value = engine_timing.get(key)
             if type(value) is int and value >= 0:
                 runtime_timing[label] = value
+        decode_rate = engine_timing.get("predicted_per_second")
+        if output_tokens > 1 and type(decode_rate) in (float, int) and 0 < decode_rate < float("inf"):
+            runtime_timing["decodeTokensPerSecond"] = decode_rate
         return {
             "type": "result", "device": self.device,
             "backend": {"openvino": "OpenVINO", "vulkan": "Vulkan", "metal": "Metal", "cpu": "llama.cpp CPU"}[self.backend],

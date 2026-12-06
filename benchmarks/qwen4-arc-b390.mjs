@@ -148,7 +148,8 @@ try {
     const sample = {
       name, seconds: (performance.now() - begin) / 1000,
       answer: job.result.text, inputTokens: job.result.inputTokens, outputTokens: job.result.outputTokens,
-      tokensPerSecond: job.result.tokensPerSecond, timing, layers: resident.modelPlacement,
+      tokensPerSecond: job.result.tokensPerSecond, decodeTokensPerSecond: timing?.decodeTokensPerSecond ?? null,
+      timing, layers: resident.modelPlacement,
       ...(resident.projectorDevice && { projectorDevice: resident.projectorDevice }),
     };
     report.samples.push(sample);

@@ -1514,6 +1514,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                 for field in ("inputTokens", "outputTokens", "generationSeconds"):
                     result[field] = result.get(field, 0) + continuation.get(field, 0)
                 result["tokensPerSecond"] = result.get("outputTokens", 0) / max(result.get("generationSeconds", 0.001), 0.001)
+                result.pop("runtimeTiming", None)
                 result["finishReason"] = continuation.get("finishReason")
                 calls = continuation.pop("toolCalls", [])
             if tool_events:

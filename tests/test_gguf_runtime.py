@@ -272,17 +272,20 @@ class GGUFCompletionTests(unittest.TestCase):
             {"prompt_progress": {"total": 1800, "cache": 700, "processed": 1300}},
             {"choices": [{"delta": {}, "finish_reason": "stop"}]},
             {"choices": [], "usage": {"prompt_tokens": 16, "completion_tokens": 3},
-             "timings": {"prompt_ms": 95.5, "predicted_ms": 200, "prompt_n": 6, "cache_n": 10}},
+             "timings": {"prompt_ms": 95.5, "predicted_ms": 200, "predicted_per_second": 15.0, "prompt_n": 6, "cache_n": 10}},
         ]
-        invalid_timing = {"prompt_ms": -1, "predicted_ms": float("inf"), "prompt_n": 6.5, "cache_n": True}
+        invalid_timing = {"prompt_ms": -1, "predicted_ms": float("inf"), "predicted_per_second": float("inf"), "prompt_n": 6.5, "cache_n": True}
+        measured_timing = {"prefillMs": 95.5, "decodeMs": 200, "evaluatedPromptTokens": 6, "cachedPromptTokens": 10}
 
-        for raw, expected in (
-            (chunks[-1]["timings"], {"prefillMs": 95.5, "decodeMs": 200, "evaluatedPromptTokens": 6, "cachedPromptTokens": 10}),
-            (invalid_timing, {}),
-            (None, {}),
+        for raw, count, expected in (
+            (chunks[-1]["timings"], 3, {**measured_timing, "decodeTokensPerSecond": 15}),
+            (chunks[-1]["timings"], 1, measured_timing),
+            (invalid_timing, 3, {}),
+            (None, 3, {}),
         ):
-            with self.subTest(raw=raw):
+            with self.subTest(raw=raw, count=count):
                 chunks[-1]["timings"] = raw
+                chunks[-1]["usage"]["completion_tokens"] = count
                 encoded = b"".join(b"data: " + json.dumps(chunk).encode() + b"\n\n" for chunk in chunks)
                 server._completion = Mock(return_value=io.BytesIO(encoded + b"data: [DONE]\n\n"))
                 emit = Mock()
@@ -298,7 +301,8 @@ class GGUFCompletionTests(unittest.TestCase):
                     "contextPreparationMs": 250, "firstOutputChunkMs": 500, **expected,
                 })
                 self.assertEqual(result["generationSeconds"], 0.75)
-                self.assertEqual(result["outputTokens"], 3)
+                self.assertEqual(result["outputTokens"], count)
+                self.assertEqual(result["tokensPerSecond"], count / 0.75)
 
     def test_interrupted_startup_kills_the_server_without_waiting_for_graceful_shutdown(self) -> None:
         process = Mock()

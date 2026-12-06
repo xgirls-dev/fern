@@ -584,6 +584,11 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             ):
                 runtime_timing["prefillMs"] = inference_times[0] / 1000
                 runtime_timing["decodeMs"] = sum(inference_times[1:]) / 1000
+            if output_tokens > 1:
+                throughput = getattr(metrics, "get_throughput", lambda: None)()
+                decode_rate = getattr(throughput, "mean", None)
+                if type(decode_rate) in (float, int) and 0 < decode_rate < float("inf"):
+                    runtime_timing["decodeTokensPerSecond"] = decode_rate
             cached_tokens = getattr(metrics, "get_num_prefix_cache_hit_tokens", lambda: None)()
             if type(cached_tokens) is int and 0 <= cached_tokens <= input_tokens:
                 runtime_timing["cachedPromptTokens"] = cached_tokens

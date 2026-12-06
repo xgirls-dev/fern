@@ -39,6 +39,10 @@ function formatReplyDuration(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
+function formatTokenRate(rate: number): string {
+  return rate > 0 && rate < 0.05 ? "<0.1" : rate.toFixed(1);
+}
+
 export type TextReplyProgress = { kind: "status" | "reasoning" | "answer" | "image-check"; label: string };
 
 function describeContextCount(count: number, subject: string, action: string) {
@@ -242,6 +246,9 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   if (onDelete && onDeleteRequested) actions.push({ label: assistant ? "Delete reply" : "Delete message", icon: Trash2,
     run: () => onDeleteRequested(targetId), destructive: true, disabled: !canDelete });
 
+  const decodeRate = message.metrics?.runtimeTiming?.decodeTokensPerSecond;
+  const tokenRate = message.metrics?.outputTokens ? formatTokenRate(decodeRate ?? message.metrics.tokensPerSecond) : undefined;
+  const rateLabel = decodeRate === undefined ? "Overall generation speed" : "Decode speed";
   const timing = showDetails ? message.metrics?.runtimeTiming : undefined;
   const promptDetails = timing && [
     timing.prefillMs === undefined ? undefined : `Prompt processing ${formatReplyDuration(timing.prefillMs)}`,
@@ -259,7 +266,9 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
   const detailPanel = showDetails ? <div className={`text-response-details${showContextDetails ? " text-response-details--context" : ""}`} id={detailsId} role="region" aria-label="Response details">
     <span className="text-message-label">{modelName ?? "Local model"}</span>
     {message.metrics && <span>
-      {[message.metrics.backend, message.metrics.device, `${message.metrics.inputTokens} in / ${message.metrics.outputTokens} out`, `${message.metrics.tokensPerSecond.toFixed(1)} tokens/s`, `${message.metrics.generationSeconds.toFixed(1)} s`].filter(Boolean).join(" · ")}
+      {[message.metrics.backend, message.metrics.device, `${message.metrics.inputTokens} in / ${message.metrics.outputTokens} out`,
+        tokenRate && `${tokenRate} tokens/s ${decodeRate === undefined ? "overall" : "decoding"}`,
+        `${message.metrics.generationSeconds.toFixed(1)} s`].filter(Boolean).join(" · ")}
       {promptDetails && <><br />{promptDetails}</>}
       <br />Temperature {message.metrics.temperature ?? "unknown"} · Top P {message.metrics.topP ?? "unknown"} · Seed {message.metrics.seed ?? "unknown"} · Max tokens {message.metrics.maxNewTokens ?? "unknown"}
       {contextDetails && <><br />{contextDetails}</>}
@@ -360,11 +369,6 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
       {assistant && (
         <div className="text-response-author">
           <span>{previewWhileStreaming ? "Previous reply" : modelName ?? "Assistant"}</span>
-          {streaming && liveStream?.tokensPerSecond ? (
-            <span className="text-response-speed" aria-label={`Streaming speed ${liveStream.tokensPerSecond} tokens per second`}>
-              {liveStream.tokensPerSecond.toFixed(1)} tok/s
-            </span>
-          ) : null}
         </div>
       )}
       {contextNotice && <div className="text-context-note text-reply-context-note">
@@ -399,7 +403,9 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
             tooltip={canRetry ? "Regenerate response" : "Select a model that can use the last prompt to retry"} tooltipSide="bottom"
             disabled={!canRetry} onClick={onRetry}><RotateCcw size={16} aria-hidden="true" /></TooltipIconButton>}
           {actions.length > 0 && <TextMessageMenu actions={actions} trigger={menuButton} align={assistant ? "start" : "end"} />}
-          {message.metrics && <span className="text-response-speed">{message.metrics.tokensPerSecond.toFixed(1)} tok/s</span>}
+          {tokenRate && <span className="text-response-speed" title={rateLabel} aria-label={`${rateLabel} ${tokenRate} tokens per second`}>
+            {tokenRate} tok/s{decodeRate === undefined ? " avg" : ""}
+          </span>}
         </div>
         {versions.length > 1 && <div className="text-response-versions">
           <VersionStepper label="Response versions" previousLabel="Previous response version"

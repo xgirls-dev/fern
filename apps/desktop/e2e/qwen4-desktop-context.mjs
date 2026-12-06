@@ -204,6 +204,8 @@ try {
   }, { timeout: 150_000, intervals: [250, 500, 1000] }).toBe(true);
   const { result, residentModel } = job;
   assert(result.outputTokens > 0);
+  const decodeRate = result.runtimeTiming.decodeTokensPerSecond;
+  assert(Number.isFinite(decodeRate) && decodeRate > 0, "The native vision reply should report OpenVINO decode throughput.");
   assert.equal(result.backend, "OpenVINO");
   assert.equal(result.device, "CPU");
   assert.equal(residentModel.backend, "openvino");
@@ -233,6 +235,7 @@ try {
     await reply.getByRole("button", { name: "Context details", exact: true }).click();
     const details = reply.getByRole("region", { name: "Response details", exact: true });
     await expect(details).toContainText(`OpenVINO · CPU · ${result.inputTokens} in / ${result.outputTokens} out`);
+    await expect(details).toContainText(`${decodeRate.toFixed(1)} tokens/s decoding`);
     await expect(details).toContainText("2 earlier messages were left out to make room for documents.");
     await expect(details).toContainText("4 images");
     await expect(details).toContainText("1 earlier image was left out of the model context.");

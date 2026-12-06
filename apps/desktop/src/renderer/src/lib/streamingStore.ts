@@ -6,7 +6,6 @@ export interface LiveStreamingSlice {
   partialText: string;
   partialReasoning?: string;
   phase?: string | null;
-  tokensPerSecond?: number;
   updatedAt: number;
 }
 
@@ -59,19 +58,11 @@ export function publishStreamingJob(job: TextJob): void {
     return;
   }
   const now = performance.now();
-  const startedMs = job.startedAt ? job.startedAt * 1000 : undefined;
-  let tokensPerSecond = previous?.tokensPerSecond;
-  if (startedMs && nextText.length > 12) {
-    const elapsedSec = Math.max(0.25, (Date.now() - startedMs) / 1000);
-    const estTokens = Math.max(1, Math.round((nextText.length + (nextReasoning?.length ?? 0)) / 4));
-    tokensPerSecond = Math.round((estTokens / elapsedSec) * 10) / 10;
-  }
   snapshots.set(job.id, {
     jobId: job.id,
     partialText: nextText,
     partialReasoning: nextReasoning,
     phase: nextPhase,
-    tokensPerSecond,
     updatedAt: now,
   });
   pruneSnapshots();

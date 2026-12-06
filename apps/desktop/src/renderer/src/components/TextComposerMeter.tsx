@@ -51,7 +51,7 @@ export function TextComposerMeter({ jobId, liveCharacters, messages, draftCharac
 
   if (live && live.jobId === jobId && liveCharacters) {
     return <span className="text-context-meter" title="Live streaming speed">
-      <span>TTFT {live.ttft} · {live.tps} tok/s · ~{live.tokens} tok</span>
+      <span>TTFT {live.ttft} · ~{live.tps} tok/s · ~{live.tokens} tok</span>
     </span>;
   }
   if (!hasBudget || (!messages.length && !draftCharacters)) return null;

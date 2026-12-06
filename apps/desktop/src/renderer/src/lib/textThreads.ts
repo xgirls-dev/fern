@@ -101,7 +101,7 @@ const textRuntimeDurations = [
 ] as const;
 
 export type TextRuntimeTiming = Partial<Record<
-  typeof textRuntimeDurations[number] | "evaluatedPromptTokens" | "cachedPromptTokens", number
+  typeof textRuntimeDurations[number] | "evaluatedPromptTokens" | "cachedPromptTokens" | "decodeTokensPerSecond", number
 >>;
 
 export interface TextMessage {
@@ -463,6 +463,10 @@ export function textResponseMetrics(metrics: TextMessage["metrics"] | null): Tex
     for (const key of ["evaluatedPromptTokens", "cachedPromptTokens"] as const) {
       const value = timing[key];
       if (hasNumber(value, 0, Number.MAX_SAFE_INTEGER, true)) (runtimeTiming ??= {})[key] = value;
+    }
+    const decodeRate = timing.decodeTokensPerSecond;
+    if (outputTokens > 1 && hasNumber(decodeRate, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)) {
+      (runtimeTiming ??= {}).decodeTokensPerSecond = decodeRate;
     }
   }
   const contextCount = (value: number | undefined) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;

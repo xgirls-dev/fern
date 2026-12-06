@@ -69,7 +69,8 @@ try {
   await expect(live().getByRole("heading", { name: "Workshop agenda" })).toBeVisible();
   await expect(titleModel).toHaveAccessibleDescription("In use");
   const streamingMeter = page.getByTitle("Live streaming speed");
-  await expect(streamingMeter).toContainText("tok/s");
+  await expect(streamingMeter).toContainText(/~[\d.]+ tok\/s/);
+  await expect(live().locator(".text-response-speed")).toHaveCount(0);
   await expect(status()).toHaveText("Responding…");
   await expect(status()).not.toHaveClass(/sr-only/);
   await capture("03-streaming");

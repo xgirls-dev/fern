@@ -17,6 +17,8 @@ node benchmarks/qwen4-arc-b390.mjs
 
 The report at `artifacts/qwen4-openvino-arc-b390.json` includes the Windows GPU and driver, the GPU target named by the worker, the OpenVINO runtime build, and the completed samples even if a run stops early. Set `FERN_BENCH_INSTALLER` to include the installer SHA-256. Keep other GPU workloads idle for the comparison.
 
+`decodeTokensPerSecond` records throughput measured by the inference engine after prompt processing when available. `tokensPerSecond` divides output tokens by the full generation interval, including the wait for first output, and remains comparable with the earlier reports.
+
 For a cold OpenVINO reply, `runtimeSetupMs` measures preparing the pinned runtime and importing GenAI, `deviceDiscoveryMs` measures finding and selecting the requested OpenVINO device, and `modelReadyMs` measures constructing the pipeline. Pipeline construction includes model loading and compilation. Warm replies that reuse the loaded pipeline omit these startup timings.
 
 ## Vulkan baseline

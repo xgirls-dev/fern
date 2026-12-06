@@ -187,10 +187,12 @@ def main(model_dir: Path, output: Path) -> None:
             assert worker.resident_model()["backend"] == "openvino"
             first = run("text", {"op": "generate", "messages": [{"role": "user", "content": "Say hello."}]})
             assert first["outputTokens"] > 0 and not any(metric in first["runtimeTiming"] for metric in startup_metrics), first
+            assert first["outputTokens"] > 1 and 0 < first["runtimeTiming"].get("decodeTokensPerSecond", -1) < float("inf"), first
             second = run("vision", {"op": "generate", "messages": [
                 {"role": "user", "content": "What color is the image?", "imagePath": str(image)},
             ]})
             assert second["outputTokens"] > 0 and second["context"]["imageNames"] == [image.name]
+            assert second["outputTokens"] > 1 and 0 < second["runtimeTiming"].get("decodeTokensPerSecond", -1) < float("inf"), second
             residency = worker.residency_revision()
             cancellation = threading.Event()
             stop_started = None
