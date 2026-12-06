@@ -890,7 +890,11 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertIsNone(timeout)
                 self.assertEqual(cleanup_grace, 20)
                 content = "total params memory size = 6393.71MB (VRAM 6393.71MB, RAM 0.00MB)\n"
-                for entry in ("  |==> | 1/6 - unrelated\n", "[V] sample 34x44x41\n  |==> | 1/6 - 17s/it\n",
+                content += "  |==> | 1/6 - unrelated\n"
+                log.write_text(content, encoding="utf-8")
+                update(log)
+                self.assertNotIn("Generating frames on Intel GPU…", [call.args[0] for call in status.call_args_list])
+                for entry in ("[V] sample 34x44x41\n  |==> | 1/6 - 17s/it\n",
                               "  |==> | 3/6 - 17s/it\n",
                               "[V] decode_video_outputs latent 34x44x41x48\n",
                               "[V] VAE decode tile size: 256x256 pixels\n[V] processing 12 ",
@@ -905,11 +909,11 @@ class IntelMediaTests(unittest.TestCase):
 
             request = {"prompt": "A fox turns.", "seed": 42, "frames": 161,
                        "reference": Image.new("RGB", (8, 8))}
-            log = Mock()
+            status = Mock()
             with patch("intel_media.run_process", side_effect=render), patch("intel_media._ffmpeg_executable", return_value=None):
-                output, _elapsed = runtime.generate_video(request, stage, threading.Event(), log)
+                output, _elapsed = runtime.generate_video(request, stage, threading.Event(), status)
             self.assertEqual(output, stage / "video.webm")
-            self.assertEqual([call.args[0] for call in log.call_args_list], [
+            self.assertEqual([call.args[0] for call in status.call_args_list], [
                 "Loading Wan 2.2 Turbo on Intel GPU…", "Generating frames on Intel GPU…",
                 "Generating frames on Intel GPU… Step 1 of 6 complete",
                 "Generating frames on Intel GPU… Step 2 of 6 complete",
@@ -937,13 +941,18 @@ class IntelMediaTests(unittest.TestCase):
                         self.assertEqual(command[command.index("--steps") + 1], str(steps))
                         self.assertEqual(command[command.index("--scheduler") + 1], "ltx2")
                         content = (
+                            "[I] loading tensors completed, taking 0.25s (read: 0.20s)\n"
+                            "[I] loading tensors completed, taking 1.75s (read: 1.70s)\n"
+                            "[V] computing LTXAV condition graph completed, taking 500 ms --- conditioner.hpp:2440\n"
                             f"[I] sampling started: method=euler, steps={steps}\n"
                             f"  |==> | 1/{steps} - 17s/it\r"
                         )
                         log.write_text(content, encoding="utf-8")
                         update(log)
                         content += "[I] sampling completed, taking 30.00s\n"
+                        content += "[I] computing vae decode graph completed, taking 8.50s --- vae.hpp:372\n"
                         content += "[V] ltx_audio_vae build cached graph cut plan done (taking 7 ms)\n"
+                        content += "[I] ltx audio vae decode completed, taking 17.125s --- ltx_audio_vae.hpp:1031\n"
                         log.write_text(content, encoding="utf-8")
                         update(log)
                         (log.parent / "video.webm").write_bytes(b"\x1a\x45\xdf\xa3")
@@ -964,6 +973,10 @@ class IntelMediaTests(unittest.TestCase):
                     self.assertIn("Decoding audio…", snapshot["logs"])
                     clip = next(clip for clip in jobs.history() if clip["id"] == job["id"])
                     self.assertEqual(clip["steps"], steps)
+                    self.assertEqual(clip["runtimeTiming"], {
+                        "weightLoadMs": 2000, "promptEncodingMs": 500, "samplingMs": 30000,
+                        "videoDecodeMs": 8500, "audioDecodeMs": 17125,
+                    })
 
     def test_video_recovery_ignores_uncommitted_and_invalid_staging(self):
         with tempfile.TemporaryDirectory() as directory:

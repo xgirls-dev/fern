@@ -506,6 +506,13 @@ export interface VideoClip {
   enableAudio?: boolean;
   format?: string;
   generationTime: number;
+  runtimeTiming?: {
+    weightLoadMs?: number;
+    promptEncodingMs?: number;
+    samplingMs?: number;
+    videoDecodeMs?: number;
+    audioDecodeMs?: number;
+  };
   modelLabel: string;
   createdAt?: number;
   mtime?: number;

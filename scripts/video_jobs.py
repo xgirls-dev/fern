@@ -24,6 +24,28 @@ VIDEO_REQUEST_USED = "This video request was already used. Check Video history b
 READY_CLIP = re.compile(r"ready-([0-9]+)\.(mp4|webm)")
 VIDEO_SAVE_PENDING = "The video finished rendering and is waiting to be saved. Check local storage and Fern will retry."
 VIDEO_SAVE_DISK_FULL = "The video finished rendering. Free disk space and Fern will finish saving it."
+VIDEO_TIMER = re.compile(r"^\[[IV]\] ([^\r\n]+?) completed, taking (\d{1,12}(?:\.\d{1,9})?) *(ms|s)(?=\s|$)", re.MULTILINE)
+
+
+def video_runtime_timings(log: str) -> dict[str, float]:
+    elapsed: dict[str, float] = {}
+    for stage, amount, unit in VIDEO_TIMER.findall(log.replace("\r", "\n")):
+        elapsed[stage] = elapsed.get(stage, 0) + float(amount) * (1_000 if unit == "s" else 1)
+    labels = {
+        "weightLoadMs": ("loading tensors",),
+        "promptEncodingMs": ("get_learned_condition", "computing LTXAV condition graph"),
+        "samplingMs": ("sampling",),
+        "videoDecodeMs": ("decode_first_stage", "computing vae decode graph"),
+        "audioDecodeMs": ("ltx audio vae decode",),
+    }
+    # Some runtimes time both the enclosing stage and its nested graph.
+    timings = {}
+    for field, markers in labels.items():
+        for stage in markers:
+            if stage in elapsed:
+                timings[field] = round(elapsed[stage], 3)
+                break
+    return timings
 
 
 def align_video_dimension(value, step):
@@ -338,6 +360,15 @@ class VideoJobs:
         record = json.loads(receipt.read_text(encoding="utf-8"))
         if not isinstance(record, dict) or record.get("id") != stage.name.removeprefix("video-"):
             raise ValueError("Invalid staged video request.")
+        try:
+            with (stage / "render" / "runtime.log").open("rb") as stream:
+                raw = stream.read(MAX_RUNTIME_LOG_BYTES + 1)
+            if len(raw) <= MAX_RUNTIME_LOG_BYTES:
+                timings = video_runtime_timings(raw.decode("utf-8", errors="replace"))
+                if timings:
+                    record["runtimeTiming"] = timings
+        except OSError:
+            pass
         elapsed, format_name = READY_CLIP.fullmatch(ready.name).groups()
         name = f"wan-{record['id']}.{format_name}"
         return {**record, "name": name, "url": f"/outputs/{name}", "format": format_name,

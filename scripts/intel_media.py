@@ -922,9 +922,8 @@ class IntelMedia:
                     next_phase = max(next_phase, 2)
                     if "sampling completed" in window:
                         seen_sampling_done = True
-                if "total params memory size" in window or "sampling started" in window:
-                    next_phase = max(next_phase, 1)
                 if "] sample " in window or "sampling started" in window:
+                    next_phase = max(next_phase, 1)
                     seen_sampling_start = True
 
                 if phase == 0 and next_phase >= 1:
