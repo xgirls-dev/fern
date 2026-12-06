@@ -252,7 +252,8 @@ try {
   if (clone) {
     step = "transcript-conditioned CPU clone";
     await speech.getByRole("textbox", { name: /^Words spoken in the clip/ }).fill(referenceText);
-    await synthesize("transcript", warm.job.id, referenceText);
+    const withTranscript = await synthesize("transcript", warm.job.id, referenceText);
+    await synthesize("transcript-warm", withTranscript.job.id, referenceText);
   }
   await page.reload();
   await expect(page.locator(`[data-output-name="${cold.job.output.name}"]`)).toBeAttached({ timeout: 30_000 });
@@ -263,7 +264,7 @@ try {
   report.failure = { step, message: String(error) };
   if (page) await page.screenshot({ path: path.join(artifacts, "speech-failure.png"), timeout: 10_000 }).catch(() => {});
   await copyFile(path.join(profile, "logs", "fern-main.log"), path.join(artifacts, "fern-main.log")).catch(() => {});
-  if (clone && report.phases.transcript?.status === "failed") {
+  if (clone && [report.phases.transcript, report.phases["transcript-warm"]].some((phase) => phase?.status === "failed")) {
     const tokenizer = path.join(root, "models", "qwen3-tts", catalog.folder, "speech_tokenizer");
     await copyFile(path.join(tokenizer, "openvino_speech_tokenizer_encoder_model.xml"), path.join(artifacts, "encoder.xml")).catch(() => {});
     const python = path.join(root, ".venv-qwen3-tts", "Scripts", "python.exe");

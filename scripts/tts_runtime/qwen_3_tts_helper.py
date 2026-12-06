@@ -1620,11 +1620,11 @@ class OVQwen3TTSSpeechTokenizer:
 
         # Load encoder (OV)
         encoder_path = self.model_dir / SPEECH_TOKENIZER_ENCODER_NAME
-
-        if encoder_path.exists():
-            self.encoder_model = core.compile_model(encoder_path, device)
-        else:
-            self.encoder_model = None
+        self.encoder_path = encoder_path if encoder_path.is_file() else None
+        self.encoder_input_samples = None
+        self.encoder_model = None
+        if self.encoder_path is not None and device.upper() != "CPU":
+            self.encoder_model = core.compile_model(self.encoder_path, device)
 
         # Load decoder (OV)
         self.decoder_model = None
@@ -1723,7 +1723,7 @@ class OVQwen3TTSSpeechTokenizer:
         Returns:
             Object with audio_codes attribute containing list of code tensors
         """
-        if self.encoder_model is None:
+        if self.encoder_path is None:
             raise RuntimeError("Speech tokenizer encoder not loaded")
 
         import librosa
@@ -1750,6 +1750,14 @@ class OVQwen3TTSSpeechTokenizer:
         for wav in audio_list:
             # Prepare input: [batch=1, channels=1, seq_len]
             input_values = wav.reshape(1, 1, -1)
+            if self.device.upper() == "CPU" and self.encoder_input_samples != wav.size:
+                # The dynamic OpenVINO CPU graph can fail inside its residual
+                # convolution blocks. Compile the exact waveform shape and
+                # reuse it for follow-up takes with the same reference length.
+                graph = core.read_model(self.encoder_path)
+                graph.reshape({graph.input("input_values"): list(input_values.shape)})
+                self.encoder_model = core.compile_model(graph, self.device)
+                self.encoder_input_samples = wav.size
 
             # Run encoder
             result = self.encoder_model({"input_values": input_values})[0]
