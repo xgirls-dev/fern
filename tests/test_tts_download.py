@@ -1,4 +1,4 @@
-import hashlib,io,json,sys,tempfile,threading,unittest
+import hashlib,io,json,os,sys,tempfile,threading,unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -44,8 +44,42 @@ class TtsDownloadTests(unittest.TestCase):
    with patch.object(download.shutil,'disk_usage',return_value=SimpleNamespace(free=10**10)),patch.object(download,'catalog_spec',return_value=spec),patch.object(download.urllib.request,'urlopen',side_effect=lambda *a,**k:Response(b'IR-fixture')) as fetch:
     folder=download.install_model('base-0.6b',root,lambda _:None);count=fetch.call_count
     download.install_model('base-0.6b',root,lambda _:None);self.assertEqual(fetch.call_count,count)
-   self.assertTrue(download.model_ready(folder,'base-0.6b'));self.assertTrue(json.loads((folder/'.fern-tts-model.json').read_text())['verifiedSha256'])
-   (folder/'openvino_talker_language_model.bin').unlink();self.assertFalse(download.model_ready(folder,'base-0.6b'))
+    self.assertTrue(download.model_ready(folder,'base-0.6b'));self.assertTrue(json.loads((folder/'.fern-tts-model.json').read_text())['verifiedSha256'])
+    (folder/'openvino_talker_language_model.bin').unlink();self.assertFalse(download.model_ready(folder,'base-0.6b'))
+ def test_damage_and_interrupted_repair_keep_other_verified_speech_files(self):
+  model='base-0.6b'
+  original=b'IR-fixture'
+  files=[self.file(name,original) for name in download.required_files(model)]
+  spec={'repo':'xgirls/fixture','revision':'a'*40,'folder':f'{model}-OV','bytes':sum(f['size'] for f in files),'files':files}
+  with (
+   tempfile.TemporaryDirectory() as tmp,
+   patch.object(download,'catalog_spec',return_value=spec),
+   patch.object(download.shutil,'disk_usage',return_value=SimpleNamespace(free=10**10)),
+   patch.object(download.urllib.request,'urlopen',side_effect=lambda *a,**k:Response(original)) as fetch,
+  ):
+   root=Path(tmp)
+   folder=download.install_model(model,root,lambda _:None)
+   damaged=folder/'openvino_talker_language_model.bin'
+   kept=folder/'speech_tokenizer'/'config.json'
+   old_time=damaged.stat().st_mtime_ns
+   kept_time=kept.stat().st_mtime_ns
+   damaged.write_bytes(b'corrupt IR')
+   os.utime(damaged,ns=(old_time+2_000_000_000,old_time+2_000_000_000))
+   self.assertEqual(damaged.stat().st_size,len(original))
+   self.assertFalse(download.model_ready(folder,model))
+   fetch.reset_mock(side_effect=True)
+   fetch.return_value=Response(original[:4])
+   with self.assertRaisesRegex(RuntimeError,'interrupted'):
+    download.install_model(model,root,lambda _:None)
+   self.assertFalse(download.model_ready(folder,model))
+   fetch.return_value=Response(original[4:],206,{'Content-Range':f'bytes 4-{len(original)-1}/{len(original)}'})
+   self.assertEqual(download.install_model(model,root,lambda _:None),folder)
+   self.assertEqual(fetch.call_count,2)
+   self.assertEqual(fetch.call_args.args[0].get_header('Range'),'bytes=4-')
+   self.assertEqual(kept.stat().st_mtime_ns,kept_time)
+   self.assertEqual(damaged.read_bytes(),original)
+   self.assertTrue(download.model_ready(folder,model))
+   self.assertEqual(list(root.resolve().iterdir()),[folder])
  def test_catalog_reports_model_space_and_required_companions(self):
   with patch.object(api_server, 'tts_environment_ready', return_value=False):
    models = {model['id']: model for model in api_server.tts_snapshot()['models']}

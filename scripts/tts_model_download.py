@@ -4,6 +4,7 @@ import hashlib,json,math,os,re,shutil,time,urllib.request
 from pathlib import Path,PurePosixPath
 CATALOG_PATH=Path(__file__).with_name('tts_model_catalog.json')
 DOWNLOAD_RESERVE_BYTES = 512 * 1024**2
+MODEL_MARKER = '.fern-tts-model.json'
 COMPONENTS=(
  'openvino_talker_language_model','openvino_talker_embedding_model',
  'openvino_talker_text_embedding_model','openvino_talker_text_projection_model',
@@ -14,8 +15,37 @@ def required_files(model):
  components=COMPONENTS+('openvino_speaker_encoder_model',) if model.startswith('base-') else COMPONENTS
  return [name+ext for name in components for ext in ('.xml','.bin')]+['config.json','tokenizer_config.json','tokenizer.json','speech_tokenizer/config.json','speech_tokenizer/preprocessor_config.json']
 def model_ready(folder,model):
- try:return all((folder/name).is_file() and (folder/name).stat().st_size>0 for name in required_files(model))
- except OSError:return False
+    marker = folder / MODEL_MARKER
+    try:
+        if not marker.is_file():
+            # Model folders created by the external OpenVINO setup predate the managed catalog.
+            return all((folder / name).is_file() and (folder / name).stat().st_size > 0 for name in required_files(model))
+        spec = catalog_spec(model)
+        metadata = json.loads(marker.read_text(encoding='utf-8'))
+        if not managed_revision(metadata, spec):
+            return False
+        return files_match_receipt(folder, spec, metadata.get('fileTimestamps'))
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return False
+
+
+def managed_revision(metadata, spec):
+    return (isinstance(metadata, dict) and metadata.get('revision') == spec['revision']
+            and metadata.get('repo') == spec['repo'] and metadata.get('verifiedSha256') is True)
+
+
+def files_match_receipt(folder, spec, timestamps):
+    for file in spec['files']:
+        name = file['path']
+        path = folder / name
+        if not path.is_file():
+            return False
+        info = path.stat()
+        if info.st_size != file['size']:
+            return False
+        if timestamps is not None and (not isinstance(timestamps, dict) or timestamps.get(name) != info.st_mtime_ns):
+            return False
+    return True
 
 def catalog_spec(model):
  catalog=json.loads(CATALOG_PATH.read_text(encoding='utf-8'))
@@ -65,7 +95,7 @@ def require_fresh_install_space(model, model_root):
     spec = catalog_spec(model)
     root = Path(model_root).resolve()
     folder, stage = model_directories(root, spec)
-    if model_ready(folder, model) or stage.exists():
+    if model_ready(folder, model) or (folder / MODEL_MARKER).is_file() or stage.exists():
         return
     root.mkdir(parents=True, exist_ok=True)
     require_download_space(root, spec["bytes"])
@@ -111,37 +141,55 @@ def download_file(url,target,file,progress):
  os.replace(partial,target)
 
 def install_model(model,model_root,progress=print):
- spec=catalog_spec(model);root=Path(model_root).resolve();root.mkdir(parents=True,exist_ok=True)
- folder,stage=model_directories(root,spec)
- marker=folder/'.fern-tts-model.json'
- if marker.is_file():
-  try:
-   metadata=json.loads(marker.read_text())
-   if metadata.get('revision')==spec['revision'] and model_ready(folder,model) and all((folder/f['path']).stat().st_size==f['size'] for f in spec['files']):
-    progress('OpenVINO speech model is already installed.');return folder
-  except (OSError,ValueError):pass
- stage.mkdir(exist_ok=True)
- missing=0
- for file in spec['files']:
-  target=stage/file['path']
-  if verified(target,file):continue
-  partial=target.with_name(target.name+'.part')
-  offset=partial.stat().st_size if partial.is_file() else 0
-  # A full but invalid partial will be restarted, so reserve its full size.
-  missing+=file['size']-offset if 0<offset<file['size'] else file['size']
- require_download_space(root,missing)
- progress(f'Downloading ready-made OpenVINO model · {spec["bytes"]/1024**3:.2f} GiB. No conversion is needed.')
- for file in spec['files']:
-  url=f'https://huggingface.co/{spec["repo"]}/resolve/{spec["revision"]}/{file["path"]}'
-  download_file(url,stage/file['path'],file,progress)
- if not model_ready(stage,model):raise RuntimeError('Downloaded speech model is incomplete.')
- (stage/'.fern-tts-model.json').write_text(json.dumps({'model':model,'repo':spec['repo'],'revision':spec['revision'],'format':'openvino-ir','verifiedSha256':True},indent=2))
- previous=None
- if folder.exists():
-  previous=root/(spec['folder']+f'.previous-{time.time_ns()}');os.replace(folder,previous)
- try:os.replace(stage,folder)
- except BaseException:
-  if previous:os.replace(previous,folder)
-  raise
- progress('OpenVINO speech model installed and verified. Ready to generate.')
- return folder
+    spec = catalog_spec(model)
+    root = Path(model_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    folder, stage = model_directories(root, spec)
+    try:
+        metadata = json.loads((folder / MODEL_MARKER).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        metadata = None
+    repair = managed_revision(metadata, spec) and folder.resolve() == folder and all(
+        (folder / file['path']).resolve().is_relative_to(folder) for file in spec['files']
+    )
+    if repair and metadata.get('fileTimestamps') is not None and files_match_receipt(folder, spec, metadata['fileTimestamps']):
+        progress('OpenVINO speech model is already installed.')
+        return folder
+
+    # Repairs replace individual files atomically and preserve all verified weights.
+    target_folder = folder if repair else stage
+    target_folder.mkdir(exist_ok=True)
+    pending = [file for file in spec['files'] if not verified(target_folder / file['path'], file)]
+    missing = 0
+    for file in pending:
+        target = target_folder / file['path']
+        partial = target.with_name(target.name + '.part')
+        offset = partial.stat().st_size if partial.is_file() else 0
+        missing += file['size'] - offset if 0 < offset < file['size'] else file['size']
+    if missing:
+        require_download_space(root, missing)
+        progress(f'Downloading OpenVINO speech model files · {missing / 1e9:.2f} GB remaining.')
+    for file in pending:
+        url = f'https://huggingface.co/{spec["repo"]}/resolve/{spec["revision"]}/{file["path"]}'
+        download_file(url, target_folder / file['path'], file, progress)
+    if not files_match_receipt(target_folder, spec, None):
+        raise RuntimeError('Downloaded speech model is incomplete.')
+    timestamps = {file['path']: (target_folder / file['path']).stat().st_mtime_ns for file in spec['files']}
+    marker = target_folder / MODEL_MARKER
+    staged_marker = marker.with_suffix('.json.part')
+    staged_marker.write_text(json.dumps({'model': model, 'repo': spec['repo'], 'revision': spec['revision'],
+        'format': 'openvino-ir', 'verifiedSha256': True, 'fileTimestamps': timestamps}, indent=2), encoding='utf-8')
+    os.replace(staged_marker, marker)
+    if not repair:
+        previous = None
+        if folder.exists():
+            previous = root / (spec['folder'] + f'.previous-{time.time_ns()}')
+            os.replace(folder, previous)
+        try:
+            os.replace(stage, folder)
+        except BaseException:
+            if previous:
+                os.replace(previous, folder)
+            raise
+    progress('OpenVINO speech model installed and verified. Ready to generate.')
+    return folder

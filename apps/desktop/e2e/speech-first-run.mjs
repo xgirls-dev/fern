@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -259,6 +259,29 @@ try {
   await expect(page.locator(`[data-output-name="${cold.job.output.name}"]`)).toBeAttached({ timeout: 30_000 });
   await expect(page.locator(`[data-output-name="${warm.job.output.name}"]`)).toBeAttached();
   await page.screenshot({ path: path.join(artifacts, "speech-takes.png") });
+  if (modelId === "custom-0.6b") {
+    step = "repair one damaged Speech model file";
+    const installedDir = path.join(root, "models", "qwen3-tts", catalog.folder);
+    const changed = path.join(installedDir, "config.json");
+    const digest = await sha256(changed);
+    const config = await readFile(changed);
+    config[0] ^= 1;
+    await writeFile(changed, config);
+    const future = new Date(Date.now() + 5_000);
+    await utimes(changed, future, future);
+    const preserved = path.join(installedDir, "speech_tokenizer", "openvino_speech_tokenizer_decoder_model.bin");
+    const beforeRepair = await stat(preserved);
+    await expect.poll(async () => model(await status()).ready).toBe(false);
+    await setup.press("Enter");
+    const repaired = await waitForJob("repair", "setup", warm.job.id, 180_000);
+    assert(model(repaired).ready);
+    assert.equal(await sha256(changed), digest);
+    assert.equal((await stat(preserved)).mtimeMs, beforeRepair.mtimeMs);
+    assert.deepEqual(repaired.logs.flatMap((line) => line.match(/Downloading (\S+\.json) ·/)?.[1] ?? []), ["config.json"]);
+    await expect(composer).toHaveValue(draft);
+    await synthesize("after-repair", repaired.id);
+    report.repairPreservedVerifiedFiles = true;
+  }
   assert.deepEqual(errors, []);
 } catch (error) {
   report.failure = { step, message: String(error) };
