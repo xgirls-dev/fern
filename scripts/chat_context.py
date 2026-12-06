@@ -103,14 +103,18 @@ def _prefix_hash(messages: list[Message]) -> str:
     return hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()
 
 
-def recent_images(messages: list[Message]) -> list[Message]:
-    """Retain pixels for the latest two recent images while leaving older text intact."""
+def recent_images(
+    messages: list[Message], *, readable: Callable[[int, str], bool] | None = None,
+) -> list[Message]:
+    """Retain the newest distinct, readable recent images and keep all turn text."""
     seen = set()
     keep = set()
     for index in range(len(messages) - 1, max(-1, len(messages) - 9), -1):
         path = messages[index].get("imagePath")
-        if path and path not in seen:
-            seen.add(path)
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        if readable is None or readable(index, path):
             keep.add(index)
             if len(keep) == RECENT_IMAGE_LIMIT:
                 break

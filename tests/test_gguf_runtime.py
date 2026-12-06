@@ -166,8 +166,11 @@ class GGUFCompletionTests(unittest.TestCase):
             recovered = server.generate(payload, Mock())
             recovered_wire = server._completion.call_args.args[0]["messages"]
             self.assertEqual(recovered_wire[2]["content"], "Recent image.")
-            self.assertEqual(recovered["context"]["imageNames"], ["selected.png"])
+            self.assertEqual(recovered["context"]["images"], 2)
+            self.assertEqual(recovered["context"]["imageNames"], ["older.png", "selected.png"])
             self.assertEqual(recovered["context"]["unavailableImageNames"], ["recent.png"])
+            fallback = recovered_wire[0]["content"][0]["image_url"]["url"].split(",", 1)[1]
+            self.assertEqual(base64.b64decode(fallback), paths[0].read_bytes())
 
             paths[2].unlink()
             with self.assertRaisesRegex(ChatImageReadError, "image for this message"):

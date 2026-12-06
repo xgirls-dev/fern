@@ -185,12 +185,10 @@ def _prefill_percent(progress: dict) -> int | None:
 def _prepare_chat_images(
     messages: list[dict[str, Any]], cancellation: CompletionCancellation,
 ) -> tuple[list[dict[str, Any]], dict[str, bytes], list[str]]:
-    history = recent_images(messages)
     images = {}
     unavailable = []
-    for index, turn in enumerate(history):
-        if not (image_path := turn.get("imagePath")):
-            continue
+
+    def readable(index: int, image_path: str) -> bool:
         cancellation.check()
         path = Path(image_path)
         try:
@@ -202,12 +200,14 @@ def _prepare_chat_images(
         except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
             if text_runtime_error_code(error) == OUT_OF_MEMORY:
                 raise
-            if index == len(history) - 1:
+            if index == len(messages) - 1:
                 raise ChatImageReadError() from error
             unavailable.append(path.name)
-            history[index] = {key: value for key, value in turn.items() if key != "imagePath"}
-        else:
-            images[image_path] = data
+            return False
+        images[image_path] = data
+        return True
+
+    history = recent_images(messages, readable=readable)
     return history, images, unavailable
 
 
