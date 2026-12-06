@@ -10,7 +10,7 @@ import { PauseIcon as Pause } from "@phosphor-icons/react/dist/csr/Pause";
 import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
 import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import { WaveformIcon as AudioLines } from "@phosphor-icons/react/dist/csr/Waveform";
-import { resolveAssetUrl, type VideoClip } from "../lib/api";
+import { resolveAssetUrl, videoPosterUrl, type VideoClip } from "../lib/api";
 import { notify } from "../lib/notifications";
 import { trashName } from "../lib/trash";
 import type { AudioOutput } from "../lib/ttsThreads";
@@ -245,9 +245,9 @@ function LibraryVideoTile({
         {clip.unavailable ? <span className="library-card-fallback">Video file unavailable</span> : <ClipVideo
           controls={!selecting}
           playsInline
-          preload="metadata"
+          preload={clip.posterFromClip ? "none" : "metadata"}
           src={resolveAssetUrl(clip.url)}
-          poster={resolveAssetUrl(clip.posterUrl)}
+          poster={videoPosterUrl(clip)}
           aria-label={clip.prompt || clip.name}
         />}
         <span className="library-card-badge" aria-hidden="true">

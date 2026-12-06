@@ -495,6 +495,7 @@ export interface VideoClip {
   unavailable?: boolean;
   url: string;
   posterUrl: string;
+  posterFromClip?: boolean;
   prompt: string;
   seed: number;
   width: number;
@@ -512,6 +513,8 @@ export interface VideoClip {
     samplingMs?: number;
     videoDecodeMs?: number;
     audioDecodeMs?: number;
+    mp4EncodeMs?: number;
+    posterExtractionMs?: number;
   };
   modelLabel: string;
   createdAt?: number;
@@ -577,6 +580,16 @@ export interface VideoSnapshot {
 
 export function fetchVideoStatus(jobOnly: boolean): Promise<Omit<VideoSnapshot, "clips"> & { clips: VideoClip[] | null }> {
   return requestJson(jobOnly ? "/api/video/status?job=1" : "/api/video/status", { signal: AbortSignal.timeout(5000) });
+}
+
+export function videoPosterUrl(clip: VideoClip) {
+  return resolveAssetUrl(clip.posterUrl, clip.posterFromClip ? "frame" : undefined);
+}
+
+export function cacheVideoPoster(id: string, jpeg: Blob): Promise<{ ok: boolean }> {
+  return requestJson(`/api/video/poster?id=${encodeURIComponent(id)}`, {
+    method: "POST", body: jpeg, signal: AbortSignal.timeout(5000),
+  });
 }
 
 export const VIDEO_REQUEST_TIMEOUT_MS = 30_000;

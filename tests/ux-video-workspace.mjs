@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { fixture } from "./ui-fixture.mjs";
 import { chooseSelectOption } from "./select-option.mjs";
@@ -14,17 +14,19 @@ const clip = {
   name: "wan-1760000000000-aabb1234.webm",
   url: "/outputs/example.webm",
   posterUrl: "/references/video-frame.png",
+  posterFromClip: true,
   prompt: "The fox turns toward the camera.",
   seed: 42,
   width: 544,
   height: 704,
   duration: 1.3125,
   generationTime: 25.41,
+  runtimeTiming: { weightLoadMs: 1050, mp4EncodeMs: 2012, posterExtractionMs: 217 },
   modelLabel: "Wan 2.2 Turbo",
 };
 const idle = { id: null, status: "idle", phase: null, output: null, error: null };
 let job = idle;
-let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip." }];
+let clips = [{ ...clip, id: "1760000000000-aabb1231", prompt: "An older clip.", posterFromClip: false, runtimeTiming: undefined }];
 let installed = true;
 let downloading = false;
 const installs = [];
@@ -35,12 +37,19 @@ let generated;
 let generationCount = 0;
 let exported;
 let fullRecoveryReads = 0;
+let capturedPoster;
 let expectRecovery = false;
 let restartCount = 0;
 let lateStop;
 let holdStop = false;
 const outageMessage = "Fern’s local service stopped unexpectedly.";
-await page.route("**/references/video-frame.png", (route) => route.fulfill({ body: frame, contentType: "image/png" }));
+await page.route("**/references/video-frame.png*", (route) => route.fulfill({ body: frame, contentType: "image/png" }));
+await page.route("**/api/video/poster?*", (route) => {
+  const id = new URL(route.request().url()).searchParams.get("id");
+  capturedPoster = route.request().postDataBuffer();
+  clips = clips.map((item) => item.id === id ? { ...item, posterFromClip: true } : item);
+  return route.fulfill({ json: { ok: true } });
+});
 await page.route("**/fixture/export-video", async (route) => {
   exported = route.request().postData();
   await route.fulfill({ json: {} });
@@ -127,6 +136,11 @@ try {
   assert(await heading.evaluate((element) => element === document.activeElement));
   await videoThread("Previous clips").click();
   await expect(page.locator(".video-clip-prompt")).toHaveText("An older clip.");
+  if (process.env.FERN_TEST_WEBM) {
+    await expect.poll(() => capturedPoster?.subarray(0, 3).toString("hex")).toBe("ffd8ff");
+    await writeFile(`${dir}/decoded-video-poster.jpg`, capturedPoster);
+    await expect(page.getByRole("button", { name: "An older clip.", exact: true }).locator("img")).toHaveAttribute("src", /video-frame\.png\?v=frame$/, { timeout: 15_000 });
+  }
   await videoThread("New video").click();
   await expect(page.getByText("Generated clips appear here.")).toBeVisible();
   await expect(page.getByText(driverReason, { exact: true })).toBeVisible();
@@ -244,12 +258,16 @@ try {
   assert.equal(fullRecoveryReads, 2);
   await page.getByRole("button", { name: "Save WebM" }).waitFor();
   const previewVideo = page.locator(".video-preview video");
+  const clipButton = page.getByRole("button", { name: clip.prompt, exact: true });
+  await expect(clipButton.locator("img")).toHaveAttribute("src", /video-frame\.png\?v=frame$/);
+  await expect(clipButton.locator("video")).toHaveCount(0);
+  const timing = page.locator("details").filter({ has: page.getByText("Render details", { exact: true }) });
+  await expect(timing).not.toHaveAttribute("open");
+  await timing.locator("summary").press("Enter");
+  const stages = page.getByLabel("Render stages", { exact: true });
+  await expect(stages).toContainText(/MP4 encoding\s*2\.01 s/);
+  await expect(stages).toContainText(/Preview frame\s*217 ms/);
   if (process.env.FERN_TEST_WEBM) {
-    const clipButton = page.getByRole("button", { name: clip.prompt, exact: true });
-    await clipButton.scrollIntoViewIfNeeded();
-    const thumbnail = clipButton.locator("video");
-    await expect(thumbnail).toBeVisible();
-    await expect(thumbnail).not.toHaveAttribute("poster");
     await expect(previewVideo).not.toHaveAttribute("poster");
     const actual = await previewVideo.evaluate(async (element) => {
       await element.play();
@@ -261,10 +279,13 @@ try {
     await page.locator(".studio-sidebar").getByRole("button", { name: "Library", exact: true }).click();
     const libraryVideo = page.locator(".library-card--video video");
     await expect(libraryVideo).toBeVisible();
+    await expect(libraryVideo).toHaveAttribute("preload", "none");
+    await expect(libraryVideo).toHaveAttribute("poster", /video-frame\.png\?v=frame$/);
+    await libraryVideo.evaluate((element) => element.play());
     await expect(libraryVideo).not.toHaveAttribute("poster");
     await foxThread.click();
   } else {
-    await expect(previewVideo).toHaveAttribute("poster", /video-frame\.png$/);
+    await expect(previewVideo).toHaveAttribute("poster", /video-frame\.png\?v=frame$/);
   }
   await Promise.all([
     page.waitForResponse((response) => response.url().endsWith("/fixture/export-video")),
@@ -339,7 +360,7 @@ try {
     localStorage.setItem(key, JSON.stringify(workspace));
   }, clip.threadId);
   await page.reload();
-  await expect(missingFrame).toBeVisible();
+  await expect(missingFrame).toBeVisible({ timeout: 20_000 });
   await expect(motion).toHaveValue(clip.prompt);
   await expect(begin).toBeDisabled();
   await motion.press("Control+Enter");

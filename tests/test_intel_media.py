@@ -265,8 +265,19 @@ class IntelMediaTests(unittest.TestCase):
             self.assertEqual(record["threadId"], thread_id)
             self.assertEqual((record["frames"], record["duration"]), (161, 161 / 16))
             self.assertEqual(record["device"], "INTEL_GPU")
+            poster = BytesIO()
+            Image.new("RGB", (16, 12), "red").save(poster, format="JPEG")
+            jpeg = poster.getvalue()
+            with self.assertRaisesRegex(ValueError, "Invalid video preview image"):
+                jobs.cache_poster(record["id"], b"not an image")
+            jobs.cache_poster(record["id"], jpeg)
+            self.assertEqual(jobs.snapshot()["output"], {**record, "posterFromClip": True})
+            self.assertEqual(restored.history(), [{**record, "posterFromClip": True}])
+            self.assertEqual((root / "data" / record["posterUrl"].lstrip("/")).read_bytes(), jpeg)
             restored.remove(record["id"])
             self.assertEqual(restored.history(), [])
+            with self.assertRaisesRegex(ValueError, "video file is unavailable"):
+                jobs.cache_poster(record["id"], jpeg)
 
     def test_video_request_replay_returns_the_original_clip_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -531,14 +542,21 @@ class IntelMediaTests(unittest.TestCase):
 
     def test_video_publication_recovers_after_any_interrupted_move(self):
         replace = Path.replace
-        for destination in ("outputs", "references", "videos"):
-            with self.subTest(destination=destination), tempfile.TemporaryDirectory() as directory:
+        cases = (("outputs", False), ("references", False), ("videos", False), ("references", True), ("videos", True))
+        for destination, rendered_poster in cases:
+            with self.subTest(destination=destination, rendered_poster=rendered_poster), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 runtime = Mock()
 
                 def render(request, stage, event, progress):
                     source = stage / "render.webm"
                     source.write_bytes(b"rendered")
+                    if rendered_poster:
+                        Image.new("RGB", (12, 8), "red").save(stage / "frame.jpg")
+                        (stage / "runtime.log").write_text(
+                            "[I] Fern MP4 encoding completed, taking 2000ms\n"
+                            "[I] Fern preview extraction completed, taking 150ms\n", encoding="utf-8",
+                        )
                     return source, 25.41
 
                 def interrupt(source, target):
@@ -567,7 +585,10 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertEqual((record["frames"], record["duration"]), (65, 65 / 16))
                 self.assertEqual((root / "outputs" / record["name"]).read_bytes(), b"rendered")
                 with Image.open(root / "data" / record["posterUrl"].lstrip("/")) as poster:
-                    self.assertEqual(poster.size, (8, 8))
+                    self.assertEqual(poster.size, (12, 8) if rendered_poster else (8, 8))
+                self.assertEqual(record.get("posterFromClip") is True, rendered_poster)
+                if rendered_poster:
+                    self.assertEqual(record["runtimeTiming"], {"mp4EncodeMs": 2000, "posterExtractionMs": 150})
                 self.assertFalse((root / "cache" / f"video-{job['id']}").exists())
                 self.assertEqual(VideoJobs(runtime, *paths).history(), [record])
 

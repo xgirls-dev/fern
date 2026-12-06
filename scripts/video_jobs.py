@@ -1,6 +1,7 @@
 """Track local video jobs and publish clips only after a successful render."""
 
 import errno
+import io
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ VIDEO_JOB_ID = re.compile(r"[0-9]{13}-[a-f0-9]{8}")
 VIDEO_THREAD_ID = re.compile(r"video-(?:previous|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})")
 MAX_ACTIVITY_LINES = 120
 MAX_RUNTIME_LOG_BYTES = 128 * 1024
+MAX_VIDEO_POSTER_BYTES = 256 * 1024
 MISSING_VIDEO = "The saved video file is unavailable."
 VIDEO_REQUEST_USED = "This video request was already used. Check Video history before trying again."
 READY_CLIP = re.compile(r"ready-([0-9]+)\.(mp4|webm)")
@@ -37,6 +39,8 @@ def video_runtime_timings(log: str) -> dict[str, float]:
         "samplingMs": ("sampling",),
         "videoDecodeMs": ("decode_first_stage", "computing vae decode graph"),
         "audioDecodeMs": ("ltx audio vae decode",),
+        "mp4EncodeMs": ("Fern MP4 encoding",),
+        "posterExtractionMs": ("Fern preview extraction",),
     }
     # Some runtimes time both the enclosing stage and its nested graph.
     timings = {}
@@ -253,6 +257,47 @@ class VideoJobs:
             if self.job["id"] == identifier:
                 self.job.update(id=None, threadId=None, startedAt=None, status="idle", phase=None, logs=[], output=None, error=None)
 
+    def cache_poster(self, identifier, jpeg: bytes) -> None:
+        from PIL import Image
+
+        if not isinstance(identifier, str) or not VIDEO_JOB_ID.fullmatch(identifier):
+            raise ValueError("Choose a saved Fern video.")
+        if not 0 < len(jpeg) <= MAX_VIDEO_POSTER_BYTES:
+            raise ValueError("Invalid video preview size.")
+        try:
+            with Image.open(io.BytesIO(jpeg)) as image:
+                if image.format != "JPEG" or max(image.size) > 480:
+                    raise ValueError("Invalid video preview image.")
+                image.load()
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ValueError("Invalid video preview image.") from error
+
+        with self.lock:
+            record = self._read_record(identifier)
+            if record is None or not self._output_exists(record["name"]):
+                raise ValueError(MISSING_VIDEO)
+            if record.get("posterFromClip") is True:
+                return
+            poster = self.posters / f"wan-{identifier}.jpg"
+            metadata = self.metadata / f"{identifier}.json"
+            suffix = f".{uuid.uuid4().hex}.tmp"
+            poster_draft = poster.with_suffix(suffix)
+            metadata_draft = metadata.with_suffix(suffix)
+            record["posterFromClip"] = True
+            try:
+                self.posters.mkdir(parents=True, exist_ok=True)
+                with poster_draft.open("xb") as stream:
+                    stream.write(jpeg)
+                with metadata_draft.open("x", encoding="utf-8") as stream:
+                    json.dump(record, stream)
+                poster_draft.replace(poster)
+                metadata_draft.replace(metadata)
+            finally:
+                poster_draft.unlink(missing_ok=True)
+                metadata_draft.unlink(missing_ok=True)
+            if self.job["id"] == identifier and self.job["status"] == "complete":
+                self.job["output"] = record
+
     def _save_diagnostics(self, stage, request, error, *, cancelled):
         destination = self.diagnostics.with_name("last-stopped.log") if cancelled else self.diagnostics
         encoder_log = stage / "text-encoder-vulkan.log"
@@ -337,7 +382,8 @@ class VideoJobs:
                     continue
                 if ready is not None and ready.suffix != ext:
                     continue
-                self._publish(stage, identifier, ext, ready if durable else stage / f"video{ext}")
+                self._publish(stage, identifier, ext, ready if durable else stage / f"video{ext}",
+                              poster_from_clip=record.get("posterFromClip") is True)
             except (OSError, ValueError) as error:
                 if isinstance(record, dict) and record.get("id") == identifier and self.job["id"] in (None, identifier):
                     self.job.update(id=identifier, threadId=record.get("threadId"), status="failed",
@@ -369,6 +415,9 @@ class VideoJobs:
                     record["runtimeTiming"] = timings
         except OSError:
             pass
+        rendered_poster = stage / "render" / "frame.jpg"
+        if rendered_poster.is_file() and not rendered_poster.is_symlink():
+            record["posterFromClip"] = True
         elapsed, format_name = READY_CLIP.fullmatch(ready.name).groups()
         name = f"wan-{record['id']}.{format_name}"
         return {**record, "name": name, "url": f"/outputs/{name}", "format": format_name,
@@ -380,10 +429,11 @@ class VideoJobs:
         draft.write_text(json.dumps(record), encoding="utf-8")
         draft.replace(stage / "publish.json")
 
-    def _publish(self, stage, identifier, ext, clip):
+    def _publish(self, stage, identifier, ext, clip, *, poster_from_clip):
+        poster = stage / ("render/frame.jpg" if poster_from_clip else "poster.jpg")
         for source, destination in (
             (clip, self.outputs / f"wan-{identifier}{ext}"),
-            (stage / "poster.jpg", self.posters / f"wan-{identifier}.jpg"),
+            (poster, self.posters / f"wan-{identifier}.jpg"),
         ):
             destination.parent.mkdir(parents=True, exist_ok=True)
             if source is not None and source.is_file() and not source.is_symlink():
@@ -447,7 +497,7 @@ class VideoJobs:
                 publishing = True
                 record = self._publication_record(stage, ready)
                 self._write_publication(stage, record)
-                self._publish(stage, identifier, ext, ready)
+                self._publish(stage, identifier, ext, ready, poster_from_clip=record.get("posterFromClip") is True)
                 publishing = False
                 audio_tag = " · Audio" if record["enableAudio"] else ""
                 self._record_activity(

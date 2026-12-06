@@ -185,21 +185,10 @@ def _ffmpeg_executable() -> str | None:
     return shutil.which("ffmpeg")
 
 
-def _transcode_webm_to_mp4(source: Path, target: Path, event) -> bool:
-    ffmpeg = _ffmpeg_executable()
-    if not ffmpeg:
-        return False
-    cmd = [
-        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(source),
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(target),
-    ]
+def _run_optional_video_encode(cmd, target: Path, event, *, timeout: int) -> bool:
     log_file = target.with_suffix(".ffmpeg.log")
     try:
-        run_process(cmd, event, log_file, cwd=source.parent, timeout=300)
+        run_process(cmd, event, log_file, cwd=target.parent, timeout=timeout)
     except InterruptedError:
         target.unlink(missing_ok=True)
         raise
@@ -208,6 +197,20 @@ def _transcode_webm_to_mp4(source: Path, target: Path, event) -> bool:
         return False
     finally:
         log_file.unlink(missing_ok=True)
+    return target.is_file()
+
+
+def _transcode_webm_to_mp4(ffmpeg: str, source: Path, target: Path, event) -> bool:
+    cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(source),
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(target),
+    ]
+    if not _run_optional_video_encode(cmd, target, event, timeout=300):
+        return False
     if not target.is_file() or target.stat().st_size < 16:
         target.unlink(missing_ok=True)
         return False
@@ -217,6 +220,38 @@ def _transcode_webm_to_mp4(source: Path, target: Path, event) -> bool:
         target.unlink(missing_ok=True)
         return False
     return True
+
+
+def _extract_video_poster(ffmpeg: str, source: Path, target: Path, event) -> bool:
+    draft = target.with_name("poster-draft.jpg")
+    cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-threads", "1", "-i", str(source),
+        "-map", "0:v:0", "-frames:v", "1", "-filter_threads", "1",
+        "-vf", r"scale=min(480\,iw):min(480\,ih):force_original_aspect_ratio=decrease",
+        "-q:v", "3", "-threads", "1", "-update", "1", str(draft),
+    ]
+    if not _run_optional_video_encode(cmd, draft, event, timeout=15):
+        return False
+    try:
+        with Image.open(draft) as poster:
+            if poster.format != "JPEG":
+                return False
+            poster.verify()
+        draft.replace(target)
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+def _record_video_timing(log_path: Path, stage: str, started: float) -> None:
+    elapsed_ms = (time.perf_counter() - started) * 1_000
+    try:
+        with log_path.open("a", encoding="utf-8") as stream:
+            stream.write(f"\n[I] {stage} completed, taking {elapsed_ms:.3f}ms\n")
+    except OSError:
+        pass
 
 
 def verify_vulkan_residency(log):
@@ -1028,10 +1063,16 @@ class IntelMedia:
             raise RuntimeError(f"{label} did not create a video.")
         if not has_webm():
             raise RuntimeError(f"{label} did not return a playable WebM file.")
-        mp4_output = stage / "video.mp4"
-        if _ffmpeg_executable():
+        if ffmpeg := _ffmpeg_executable():
+            mp4_output = stage / "video.mp4"
             log("Encoding MP4…")
-            if _transcode_webm_to_mp4(output, mp4_output, event):
+            encode_started = time.perf_counter()
+            if _transcode_webm_to_mp4(ffmpeg, output, mp4_output, event):
+                _record_video_timing(runtime_log, "Fern MP4 encoding", encode_started)
                 output.unlink(missing_ok=True)
-                return mp4_output, time.perf_counter() - started
+                output = mp4_output
+            log("Preparing preview…")
+            poster_started = time.perf_counter()
+            if _extract_video_poster(ffmpeg, output, stage / "frame.jpg", event):
+                _record_video_timing(runtime_log, "Fern preview extraction", poster_started)
         return output, time.perf_counter() - started

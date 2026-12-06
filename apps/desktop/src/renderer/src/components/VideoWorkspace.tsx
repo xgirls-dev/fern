@@ -6,7 +6,7 @@ import { PlayIcon as Play } from "@phosphor-icons/react/dist/csr/Play";
 import { StopIcon as Square } from "@phosphor-icons/react/dist/csr/Stop";
 import { TrashIcon as Trash2 } from "@phosphor-icons/react/dist/csr/Trash";
 import type { BackendFailure } from "../../../preload/types";
-import { getApiBaseUrl, resolveAssetUrl } from "../lib/api";
+import { cacheVideoPoster, getApiBaseUrl, resolveAssetUrl, videoPosterUrl } from "../lib/api";
 import { notify } from "../lib/notifications";
 import { readReference } from "../lib/reference";
 import { alignVideoDimension, dimensionsForAspect, MAX_VIDEO_STEPS, MIN_VIDEO_STEPS, VIDEO_ASPECT_RATIOS, type useVideo } from "../hooks/useVideo";
@@ -14,6 +14,7 @@ import { isComposingKey } from "../lib/keyboard";
 import { ClipThumbnail, ClipVideo } from "./ClipVideo";
 import { GenerationTimer } from "./GenerationTimer";
 import { Button, Checkbox, ErrorMessage, InlineConfirmation, Input, ProgressBar, Select } from "./ui/controls";
+import { Disclosure } from "./ui/Disclosure";
 import {
   ComposerClearButton,
   ComposerEditor,
@@ -27,6 +28,16 @@ import {
 } from "./ui/Composer";
 import { TooltipScope } from "./ui/Tooltip";
 import "./VideoWorkspace.css";
+
+const VIDEO_RENDER_STAGES = [
+  ["weightLoadMs", "Model load"],
+  ["promptEncodingMs", "Prompt encoding"],
+  ["samplingMs", "Sampling"],
+  ["videoDecodeMs", "Video decoding"],
+  ["audioDecodeMs", "Audio decoding"],
+  ["mp4EncodeMs", "MP4 encoding"],
+  ["posterExtractionMs", "Preview frame"],
+] as const;
 
 const VIDEO_MOTION_GROUPS: readonly QuickModifierGroup[] = [
   {
@@ -83,6 +94,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const [restarting, setRestarting] = useState(false);
   const [installingModel, setInstallingModel] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const attemptedPoster = useRef<string | undefined>(undefined);
   const [widthDraft, setWidthDraft] = useState(() => String(video.width));
   const [heightDraft, setHeightDraft] = useState(() => String(video.height));
   useEffect(() => {
@@ -115,12 +127,39 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
   const allClips = job?.output && !clips?.some((clip) => clip.id === job.output?.id)
     ? [job.output, ...(clips ?? [])] : clips ?? [];
   const clip = allClips.find((item) => item.id === selectedClipId) ?? allClips[0];
+  const renderStages = VIDEO_RENDER_STAGES.flatMap(([key, label]) => {
+    const ms = clip?.runtimeTiming?.[key];
+    return typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? [{ key, label, ms }] : [];
+  });
   const canGenerate = available && model?.runtimeReady && device !== "CPU" && !running && !busyElsewhere
     && !pending && !video.loadingReference && !video.referenceUnavailable && video.stepsValid;
   const stepSummary = video.stepsValid && video.steps !== undefined ? ` · ${video.steps} steps` : "";
   const serviceStatus = backendConnecting ? "Connecting to the local service…"
     : video.starting ? "Starting video…" : recovering ? "Checking for your last clip…" : null;
   useEffect(() => heading.current?.focus(), []);
+
+  function capturePreview(element: HTMLVideoElement) {
+    if (!active || !available || !clip || clip.posterFromClip || attemptedPoster.current === clip.id
+      || !element.videoWidth || !element.videoHeight) return;
+    const id = clip.id;
+    attemptedPoster.current = id;
+    const scale = Math.min(1, 480 / Math.max(element.videoWidth, element.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(element.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(element.videoHeight * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    try {
+      context.drawImage(element, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((jpeg) => {
+        if (jpeg) void cacheVideoPoster(id, jpeg).catch(() => {
+          if (attemptedPoster.current === id) attemptedPoster.current = undefined;
+        });
+      }, "image/jpeg", 0.85);
+    } catch {
+      // The playable clip remains available if its preview cannot be captured.
+    }
+  }
 
   async function attach(file: File | undefined) {
     if (!file || running) return;
@@ -529,8 +568,9 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
               <strong>Video file unavailable</strong>
               <span>Restore the original file to the output folder to play it again.</span>
             </div> : <div className="video-preview">
-              <ClipVideo key={clip.id} controls playsInline preload="metadata" src={resolveAssetUrl(clip.url)}
-                poster={resolveAssetUrl(clip.posterUrl)} aria-label="Generated video" onError={() => setPlaybackError(clip.id)}
+              <ClipVideo key={clip.id} controls playsInline preload="metadata" crossOrigin="anonymous" src={resolveAssetUrl(clip.url)}
+                poster={videoPosterUrl(clip)} aria-label="Generated video" onError={() => setPlaybackError(clip.id)}
+                onLoadedData={(event) => capturePreview(event.currentTarget)}
                 onLoadedMetadata={() => setPlaybackError((previous) => previous === clip.id ? null : previous)} />
             </div>}
             {available && !clip.unavailable && playbackError === clip.id ? <ErrorMessage>Video playback failed. You can still save the file.</ErrorMessage> : null}
@@ -577,6 +617,14 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                 <dd>{clip.seed}</dd>
               </div>
             </dl>
+            {renderStages.length > 0 && <Disclosure key={clip.id} label="Render details">
+              <dl className="video-details-grid" aria-label="Render stages">
+                {renderStages.map(({ key, label, ms }) => <div key={key}>
+                  <dt>{label}</dt>
+                  <dd>{ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`}</dd>
+                </div>)}
+              </dl>
+            </Disclosure>}
             <div className="video-clip-details">
               <span className="video-spec-line">{clip.name}</span>
               <Button ref={deleteButton} variant="ghost" className="ui-button--sm" disabled={!available} onClick={() => setRemoving(clip.id)}>
@@ -598,9 +646,9 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
               {allClips.map((item) => <button key={item.id} type="button" className="video-history-clip"
                 aria-label={item.unavailable ? `${item.prompt} · file unavailable` : item.prompt} aria-pressed={clip?.id === item.id}
                 onClick={() => { setSelectedClipId(item.id); setRemoving(null); }}>
-                {item.unavailable ? <span className="video-history-thumbnail" aria-hidden="true">
-                  <img src={resolveAssetUrl(item.posterUrl)} alt="" loading="lazy" />
-                </span> : <ClipThumbnail src={resolveAssetUrl(item.url)} poster={resolveAssetUrl(item.posterUrl)} />}
+                {item.unavailable || item.posterFromClip ? <span className="video-history-thumbnail" aria-hidden="true">
+                  <img src={videoPosterUrl(item)} alt="" loading="lazy" />
+                </span> : <ClipThumbnail src={resolveAssetUrl(item.url)} poster={videoPosterUrl(item)} />}
                 <span className="video-history-title" title={item.prompt}>{item.prompt}</span>
               </button>)}
             </div>

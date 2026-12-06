@@ -125,7 +125,7 @@ from model_manager import ModelManager, remove_tree
 from model_catalog import APPLE_IMAGE_ID, APPLE_IMAGE_SPEC, INTEL_MEDIA_CATALOG, model_spec
 import apple_image
 from intel_media import IntelMedia, PLATFORM_NOTE as INTEL_MEDIA_PLATFORM_NOTE, SANA_RUNTIME_RESERVE_BYTES, VIDEO_ID, Z_IMAGE_ID, supported as intel_media_supported, uses_intel_media
-from video_jobs import VideoJobs, align_video_dimension
+from video_jobs import MAX_VIDEO_POSTER_BYTES, VideoJobs, align_video_dimension
 from PIL import ImageOps
 import gallery_store
 from media_http import byte_range
@@ -3467,6 +3467,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
             return
+        if path == "/api/video/poster":
+            self.cache_video_poster()
+            return
         if path == "/api/flux2/stop":
             self._handle_flux_stop()
             return
@@ -3843,6 +3846,30 @@ class Handler(BaseHTTPRequestHandler):
                 "enableAudio": enable_audio,
             }, release_models)
         self.send_json(202, {"job": job_snapshot})
+
+    def cache_video_poster(self) -> None:
+        try:
+            parsed = urllib.parse.urlsplit(self.path)
+            identifier = urllib.parse.parse_qs(parsed.query).get("id", [None])[0]
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_VIDEO_POSTER_BYTES:
+                raise ValueError("Invalid video preview size.")
+            previous_timeout = self.connection.gettimeout()
+            self.connection.settimeout(5)
+            try:
+                jpeg = self.rfile.read(length)
+            finally:
+                self.connection.settimeout(previous_timeout)
+            if len(jpeg) != length:
+                raise ValueError("The video preview was incomplete.")
+            VIDEO_JOBS.cache_poster(identifier, jpeg)
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
+            return
+        except OSError:
+            self.send_json(503, {"error": "Could not save the video preview."})
+            return
+        self.send_json(200, {"ok": True})
 
     def handle_post(self) -> None:
         global CHAT_ATTACHMENT_STORAGE_REVISION, FLUX_CANCEL_EVENT, TTS_CANCEL_EVENT
