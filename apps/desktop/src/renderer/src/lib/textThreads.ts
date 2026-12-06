@@ -289,6 +289,7 @@ export interface TextModelInstall {
   status: "idle" | "downloading" | "pausing" | "paused" | "preparing" | "complete" | "failed";
   phase: string | null;
   error: string | null;
+  transferProgress?: { receivedBytes: number; totalBytes: number } | null;
   timings?: {
     elapsedMs: number;
     downloadedBytes: number;
@@ -306,6 +307,14 @@ export interface TextModelInstall {
 export function isTextModelInstalling(install: TextModelInstall | undefined):
   install is TextModelInstall & { status: "downloading" | "pausing" | "preparing" } {
   return install?.status === "downloading" || install?.status === "pausing" || install?.status === "preparing";
+}
+
+export function textModelTransferPercent(install: TextModelInstall | undefined): number | undefined {
+  if (!isTextModelInstalling(install) || install.status === "preparing") return undefined;
+  const progress = install.transferProgress;
+  if (!progress || !Number.isSafeInteger(progress.totalBytes) || progress.totalBytes <= 0 ||
+      !Number.isSafeInteger(progress.receivedBytes) || progress.receivedBytes < 0) return undefined;
+  return Math.floor(100 * Math.min(progress.receivedBytes, progress.totalBytes) / progress.totalBytes);
 }
 
 export interface RecommendedTextModel {

@@ -475,7 +475,8 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
             if TEXT_MODEL_INSTALL.get("id") == job_id:
                 check_download_pause(pause)
                 preparing = phase == PREPARING_MODEL_FILES or TEXT_MODEL_INSTALL["status"] == "preparing"
-                TEXT_MODEL_INSTALL.update(status="preparing" if preparing else "downloading", phase=phase)
+                TEXT_MODEL_INSTALL.update(status="preparing" if preparing else "downloading", phase=phase,
+                                          transferProgress=timings.transfer_progress())
     try:
         check_download_pause(pause)
         with timings.measure("unloadMs"):
@@ -492,7 +493,7 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
         fields = {"status": "failed", "phase": None, "error": str(error)[:1000]}
     with TEXT_MODEL_INSTALL_LOCK:
         if TEXT_MODEL_INSTALL.get("id") == job_id:
-            TEXT_MODEL_INSTALL.update(fields, timings=timings.snapshot())
+            TEXT_MODEL_INSTALL.update(fields, timings=timings.snapshot(), transferProgress=timings.transfer_progress())
 QWEN_JOB_LOCK = threading.Lock()
 QWEN_PROCESS_LOCK = threading.Lock()
 QWEN_ACTIVE_PROCESS: subprocess.Popen[str] | None = None
@@ -3883,7 +3884,7 @@ class Handler(BaseHTTPRequestHandler):
                     TEXT_MODEL_DOWNLOAD_PAUSE = pause
                     TEXT_MODEL_INSTALL.update(id=job_id, status="downloading", error=None, modelId=model_id,
                                               phase="Checking downloaded files…" if repair else "Preparing download…",
-                                              operation="repair" if repair else "install", timings=None)
+                                              operation="repair" if repair else "install", timings=None, transferProgress=None)
                 threading.Thread(target=run_text_model_install, args=(model_id, job_id, pause, repair), daemon=True).start()
                 self.send_json(202, text_runtime_snapshot())
             except Exception as error:

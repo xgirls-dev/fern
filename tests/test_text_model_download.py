@@ -488,6 +488,55 @@ class TextModelDownloadTests(unittest.TestCase):
                     download.download_file("https://example.invalid/file", target, file, lambda _: None, pause=pause)
             self.assertEqual(partial.read_bytes(), content[:3])
 
+    def test_transfer_progress_resets_when_the_server_restarts_a_partial_file(self):
+        content = b"abcdef"
+        item = {"path": "small.bin", "size": len(content), "algorithm": "sha256", "digest": hashlib.sha256(content).hexdigest()}
+        timings = download.ModelInstallTimings()
+        timings.transfer_total_bytes = len(content)
+        timings.transfer_file_bytes[item["path"]] = 4
+        pause = Event()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / item["path"]
+            partial = target.with_name(target.name + ".part")
+            partial.write_bytes(content[:4])
+            with patch.object(download.urllib.request, "urlopen", return_value=FakeResponse(content[:2], 200)) as fetch:
+                with self.assertRaises(download.TextModelDownloadPaused):
+                    download.download_file("https://example.invalid/file", target, item, lambda _: pause.set(),
+                                           pause=pause, timings=timings)
+            self.assertEqual(fetch.call_args.args[0].get_header("Range"), "bytes=4-")
+            self.assertEqual(partial.read_bytes(), content[:2])
+            self.assertEqual(timings.transfer_progress(), {"receivedBytes": 2, "totalBytes": 6})
+
+    def test_package_progress_includes_verified_files_and_saved_partial_bytes(self):
+        model_id = "gemma-4-e4b-gguf"
+        spec = download.model_spec(model_id)
+        model_bytes, projector_bytes = b"weights", b"abcde"
+        spec["files"] = [
+            {"path": name, "size": len(data), "algorithm": "sha256", "digest": hashlib.sha256(data).hexdigest()}
+            for name, data in ((spec["modelFile"], model_bytes), (spec["projectorFile"], projector_bytes))
+        ]
+        timings = download.ModelInstallTimings()
+        progress = []
+        response = FakeResponse(projector_bytes[2:], 206, {"Content-Range": "bytes 2-4/5"})
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(download, "model_spec", return_value=spec),
+            patch.object(download.shutil, "disk_usage", return_value=SimpleNamespace(free=download.MINIMUM_FREE_BYTES + 3)),
+            patch.object(download.urllib.request, "urlopen", return_value=response) as fetch,
+            patch.object(download, "inspect_model"),
+        ):
+            root = Path(directory)
+            stage = root / (spec["folder"] + ".download")
+            stage.mkdir()
+            (stage / spec["modelFile"]).write_bytes(model_bytes)
+            (stage / (spec["projectorFile"] + ".part")).write_bytes(projector_bytes[:2])
+            download.install_model(model_id, root, lambda phase: progress.append((phase, timings.transfer_progress())), timings=timings)
+            fetch.assert_called_once()
+            self.assertEqual(fetch.call_args.args[0].get_header("Range"), "bytes=2-")
+            self.assertEqual(progress[0][1], {"receivedBytes": 9, "totalBytes": 12})
+            self.assertEqual(progress[-1][1], {"receivedBytes": 12, "totalBytes": 12})
+            self.assertEqual(timings.snapshot()["downloadedBytes"], 3)
+
     def test_recommended_manifest_is_pinned_and_complete(self):
         spec = download.model_spec(download.DEFAULT_MODEL_ID)
         self.assertEqual(spec["repo"], "xgirls/Qwen3-4B-Instruct-2507-openvino")

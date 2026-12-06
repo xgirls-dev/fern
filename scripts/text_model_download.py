@@ -48,6 +48,8 @@ class ModelInstallTimings:
     def __init__(self) -> None:
         self.started_ns = time.perf_counter_ns()
         self.downloaded_bytes = 0
+        self.transfer_total_bytes = 0
+        self.transfer_file_bytes: dict[str, int] = {}
         self.durations_ns = dict.fromkeys((
             "unloadMs", "requestMs", "readMs", "writeMs", "checksumMs", "prepareMs", "publishMs", "registrationMs",
         ), 0)
@@ -66,6 +68,11 @@ class ModelInstallTimings:
             "downloadedBytes": self.downloaded_bytes,
             **{stage: round(duration / 1_000_000) for stage, duration in self.durations_ns.items()},
         }
+
+    def transfer_progress(self) -> dict[str, int] | None:
+        if not self.transfer_total_bytes:
+            return None
+        return {"receivedBytes": sum(self.transfer_file_bytes.values()), "totalBytes": self.transfer_total_bytes}
 
 
 def _measure(timings: ModelInstallTimings | None, stage: str):
@@ -317,6 +324,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
             return
         partial.unlink()
         offset = 0
+    if timings is not None:
+        timings.transfer_file_bytes[file["path"]] = offset
     headers = {"User-Agent": "Fern-Text-Model-Installer/1", "Accept-Encoding": "identity"}
     if offset:
         headers["Range"] = f"bytes={offset}-"
@@ -341,6 +350,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
         else:
             raise RuntimeError(f"Unexpected download response for {file['path']}: HTTP {status}.")
         downloaded = offset
+        if timings is not None:
+            timings.transfer_file_bytes[file["path"]] = downloaded
         last_update = 0.0
         with partial.open("ab" if offset else "wb") as stream:
             read = response.read1 if pause is not None else response.read
@@ -363,9 +374,10 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
                     stream.write(block)
                 if timings is not None:
                     timings.downloaded_bytes += len(block)
+                    timings.transfer_file_bytes[file["path"]] = downloaded
                 now = time.monotonic()
                 if now - last_update >= 1.5:
-                    progress(f"Downloading {file['path']} · {downloaded / file['size']:.0%}")
+                    progress(f"Downloading {file['path']}…")
                     last_update = now
     check_download_pause(pause)
     if partial.stat().st_size != file["size"]:
@@ -373,6 +385,8 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
     progress(f"Verifying {file['path']}…")
     if not verified(partial, file, pause, timings=timings):
         partial.unlink(missing_ok=True)
+        if timings is not None:
+            timings.transfer_file_bytes[file["path"]] = 0
         raise RuntimeError(f"Checksum verification failed for {file['path']}. Retry the download.")
     os.replace(partial, target)
 
@@ -451,12 +465,14 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         item for item in files
         if item["path"] not in reused and not verified(stage / item["path"], item, pause, timings=timings)
     ]
-    required_missing = sum(
-        max(0, item["size"] - ((stage / item["path"]).with_name(Path(item["path"]).name + ".part").stat().st_size
-                              if (stage / item["path"]).with_name(Path(item["path"]).name + ".part").is_file()
-                              else 0))
-        for item in needed
-    )
+    bytes_on_disk = {item["path"]: item["size"] for item in files}
+    required_missing = 0
+    for item in needed:
+        target = stage / item["path"]
+        partial = target.with_name(target.name + ".part")
+        length = partial.stat().st_size if partial.is_file() else 0
+        bytes_on_disk[item["path"]] = length if length <= item["size"] else 0
+        required_missing += max(0, item["size"] - length)
     required_free = required_missing + (MINIMUM_FREE_BYTES if not repair or needed or not preconverted else 0)
     if runtime_root is not None and not qwen4_openvino.installed_runtime(runtime_root):
         required_free += qwen4_openvino.RUNTIME_RESERVE_BYTES
@@ -466,6 +482,9 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
         raise RuntimeError(f"Free at least {needed_gb:.2f} GB before {action} this text model.")
     if runtime_root is not None:
         qwen4_openvino.ensure_runtime(runtime_root, progress, lambda: check_download_pause(pause))
+    if timings is not None:
+        timings.transfer_total_bytes = sum(item["size"] for item in files)
+        timings.transfer_file_bytes = bytes_on_disk
     if repair:
         if needed:
             progress(f"Repairing {spec['name']}…")
@@ -484,6 +503,8 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                     writer.write(block)
         url = f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{file['path']}"
         download_file(url, target, file, progress, pause=pause, timings=timings)
+        if timings is not None:
+            timings.transfer_file_bytes[file["path"]] = file["size"]
     check_download_pause(pause)
     progress(PREPARING_MODEL_FILES)
     model, projector = model_files(stage, spec)

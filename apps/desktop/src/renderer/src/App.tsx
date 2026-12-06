@@ -41,7 +41,7 @@ import { useExternalDownloads } from "./lib/downloadActivity";
 import { notify } from "./lib/notifications";
 import { validateReference } from "./lib/reference";
 import { loadModelSetup, saveModelSetup, type SetupSelection, type SetupTask } from "./lib/modelSetup";
-import { hasTextThreadWork, isTextModelInstalling, metalChatDeviceLabel, residentTextModel, resolveTextModel, textRuntimeIssue,
+import { hasTextThreadWork, isTextModelInstalling, metalChatDeviceLabel, residentTextModel, resolveTextModel, textModelTransferPercent, textRuntimeIssue,
   type ChatModelLoadSettings } from "./lib/textThreads";
 import { hasAudioThreadWork } from "./lib/ttsThreads";
 import { chatModelShortcut, loadLastWorkspace, matchesShortcut, saveLastWorkspace, shortcuts } from "./lib/workspaceNavigation";
@@ -979,9 +979,12 @@ export function App() {
         text.status.recommendedModels?.find((m) => m.id === install.modelId)?.name ??
         install.modelId ??
         "Chat model";
+      const percent = install.status === "downloading" ? textModelTransferPercent(install) : undefined;
+      const action = install.status === "preparing" ? "Preparing" : install.status === "pausing" ? "Pausing"
+        : install.phase?.startsWith("Verifying ") ? "Verifying" : install.operation === "repair" ? "Repairing" : "Downloading";
       return {
-        label: `Downloading ${modelName}`,
-        detail: install.phase ?? undefined,
+        label: `${action} ${modelName}`,
+        detail: percent === undefined ? install.phase ?? undefined : `${percent}%`,
         onClick: () => {
           setModelCategory("text");
           setActiveSection("models");

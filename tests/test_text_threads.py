@@ -627,6 +627,8 @@ os._exit(0)
             pauses.append(pause)
             if len(pauses) == 1:
                 timings.downloaded_bytes = 12
+                timings.transfer_total_bytes = 60
+                timings.transfer_file_bytes = {"model.bin": 24}
                 progress("Downloading model weights…")
                 downloading.set()
                 if not allow_pause.wait(5):
@@ -688,7 +690,9 @@ os._exit(0)
                     self.assertTrue(downloading.wait(5))
                     first = initial["modelInstall"]["id"]
                     self.assertEqual(post({"jobId": "older-job"}, "/pause")[1]["modelInstall"]["status"], "downloading")
-                    self.assertEqual(post({"jobId": first}, "/pause")[1]["modelInstall"]["status"], "pausing")
+                    pausing = post({"jobId": first}, "/pause")[1]["modelInstall"]
+                    self.assertEqual(pausing["status"], "pausing")
+                    self.assertEqual(pausing["transferProgress"], {"receivedBytes": 24, "totalBytes": 60})
                     self.assertEqual(post(model)[0], 400)
                     register.assert_not_called()
                     allow_pause.set()

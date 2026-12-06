@@ -67,7 +67,7 @@ import { notify } from "../lib/notifications";
 import { canContinueTextReply, canRelinkTextModel, countTextPromptCharacters, findChatImage, formatTextModelDownloadSize, formatTextModelFreeSpace, latestTextPrompt, matchesTextMessage, messageImages, replyVersions, resolveTextModel, savedVersionForDeletedReply, showReplyVersion, smallestRecommendedTextDownload, TEXT_MESSAGE_CHARACTER_LIMIT, textModelReadiness, textPromptExceedsLimit, textSetupDownloads, type GeneratedChatImage, type TextMessage } from "../lib/textThreads";
 import type { BackendFailure } from "../../../preload/types";
 import { chatImageErrors, chatImageSettings, type ChatImageSettings } from "../lib/chatImageSettings";
-import { chatTokenLimits, isTextModelInstalling, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
+import { chatTokenLimits, isTextModelInstalling, textModelTransferPercent, type ChatPane, type TextMode, type TextSamplingSettings, type TextThread } from "../lib/textThreads";
 import type { SetupTask } from "../lib/modelSetup";
 import type { ImageRecord } from "../lib/types";
 
@@ -1520,14 +1520,15 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                   {!installing && starterRequirements ? <p id={starterRequirementsId}>{starterRequirements}</p> : null}
                   {installing ? (
                     <div className="text-ftue-progress" role="status" aria-live="polite">
-                      <ProgressBar aria-label={installName ? `${installName} download progress` : "Chat model download progress"} />
+                      <ProgressBar aria-label={installName ? `${installName} download progress` : "Chat model download progress"}
+                        value={textModelTransferPercent(install)} />
                     </div>
                   ) : null}
                 </div>
                 <div className="text-ftue-card-actions">
                   {installing ? (
                     <>
-                      <Button
+                      {install?.status !== "preparing" ? <Button
                         variant="secondary"
                         disabled={Boolean(studio.modelAction) || !install?.id || install.status === "pausing"}
                         onClick={() => {
@@ -1535,7 +1536,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
                         }}
                       >
                         {install?.status === "pausing" ? "Pausing…" : "Pause"}
-                      </Button>
+                      </Button> : null}
                       <Button ref={bindModelAction} variant="ghost" onClick={openModels}>
                         View in Models
                       </Button>

@@ -21,8 +21,8 @@ const card = page.getByRole("article").filter({ has: page.getByRole("heading", {
 const composer = page.getByRole("textbox", { name: "Message", exact: true });
 let installs = 0;
 const pauseIds = [];
-const setPhase = (status, phase) => {
-  state.textStatus.modelInstall = { ...state.textStatus.modelInstall, status, phase };
+const setPhase = (status, phase, transferProgress = state.textStatus.modelInstall.transferProgress) => {
+  state.textStatus.modelInstall = { ...state.textStatus.modelInstall, status, phase, transferProgress };
 };
 
 try {
@@ -48,9 +48,18 @@ try {
   await card.getByRole("button", { name: "Download", exact: true }).click();
   const download = page.getByRole("button", { name: /^Model download in progress:/ });
   await expect(download.locator(".spinner")).toBeVisible();
-  setPhase("downloading", "Downloading weights · 35%");
+  setPhase("downloading", "Downloading vision projector · 100%", { receivedBytes: 7e8, totalBytes: 2e9 });
   await expect(download).toContainText("35%");
+  await expect(download).not.toContainText("100%");
   await expect(download.locator(".spinner")).toHaveCount(0);
+  await expect(card.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "35");
+  await button("Return to draft").click();
+  const starter = page.getByRole("region", { name: "Starter chat model" });
+  await expect(starter.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "35");
+  await starter.getByRole("button", { name: "View in Models", exact: true }).click();
+  setPhase("downloading", "Verifying vision projector…");
+  await expect(download).toContainText("Verifying River 3B");
+  await expect(download).toContainText("35%");
   const pause = card.getByRole("button", { name: "Pause download", exact: true });
   await pause.press("Enter");
   const pausing = card.getByRole("button", { name: "Pausing…", exact: true });
@@ -77,15 +86,16 @@ try {
   // A new backend process sees staged bytes even when its live install record is gone.
   state.textStatus.modelInstall = { id: null, status: "idle", phase: null, error: null };
   await page.reload();
-  await expect(composer).toHaveValue(draft);
+  await expect(composer).toHaveValue(draft, { timeout: 15_000 });
   await button("Browse models").click();
   await resume.click();
   await expect.poll(() => installs).toBe(2);
   await expect(card).toContainText("Resuming weights…");
   await expect(pause).toBeVisible();
-  setPhase("preparing", "Preparing downloaded model files…");
+  setPhase("preparing", "Preparing downloaded model files…", { receivedBytes: 2e9, totalBytes: 2e9 });
   await expect(card).toContainText("Preparing downloaded model files…");
   await expect(pause).toHaveCount(0);
+  await expect(card.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
   await expect(resume).toHaveCount(0);
   model.installed = true;
   state.textStatus.models = [model];

@@ -5,7 +5,7 @@ import { Button, ErrorMessage, InlineConfirmation, ModelCard, ModelCardActions, 
 import { Dropdown, DropdownItem, useDropdownActions } from "./ui/Dropdown";
 import type { useTextChat } from "../hooks/useTextChat";
 import { useReturnFocus } from "../hooks/useReturnFocus";
-import { canRelinkTextModel, formatTextModelDownloadSize, formatTextModelFreeSpace, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness } from "../lib/textThreads";
+import { canRelinkTextModel, formatTextModelDownloadSize, formatTextModelFreeSpace, isTextModelInstalling, metalChatDeviceLabel, recommendedTextModelIssue, textModelReadiness, textModelTransferPercent } from "../lib/textThreads";
 
 export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEditLoadDefaults }: {
   studio: ReturnType<typeof useTextChat>; recommendedId?: string; onOpenDiscover?: () => void;
@@ -130,7 +130,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           {repairing && install.status === "complete" && model.installed && <p>Repaired and verified.</p>}
           {paused ? <p>Downloaded files are kept for when you resume.</p> : null}
           {install?.status === "failed" ? <ErrorMessage>{install.error}</ErrorMessage> : null}
-          {installing ? <ProgressBar aria-label="Text model installation" /> : null}
+          {installing ? <ProgressBar aria-label="Text model installation" value={textModelTransferPercent(install)} /> : null}
           {isExpanded && unavailable && !model.installed ? <p>{unavailable}</p> : null}
           <ModelCardActions>
             {pauseId || pausing || canDownload ? <Button variant={canDownload && !model.installed && model.id === recommendedId ? "primary" : "secondary"}
