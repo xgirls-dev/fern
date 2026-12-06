@@ -2506,22 +2506,20 @@ class OVQwen3TTSModel:
         # Normalize audio inputs
         normalized = self._normalize_audio_inputs(ref_audio_list)
 
-        # Encode reference audio to codes
-        ref_wavs = [wav for wav, sr in normalized]
-        ref_srs = [sr for wav, sr in normalized]
+        # Only transcript-conditioned prompts use speech codes. An embedding-
+        # only prompt takes its voice from the separate speaker encoder.
+        code_inputs = [(wav, sr) for (wav, sr), xvec_only in zip(normalized, xvec_list) if not xvec_only]
+        ref_srs = {sr for _, sr in code_inputs}
 
-        if len(set(ref_srs)) == 1:
-            enc = self.speech_tokenizer.encode(ref_wavs, sr=ref_srs[0])
-            ref_codes = enc.audio_codes
+        if len(ref_srs) == 1:
+            enc = self.speech_tokenizer.encode([wav for wav, _ in code_inputs], sr=next(iter(ref_srs)))
+            ref_codes = iter(enc.audio_codes)
         else:
-            ref_codes = []
-            for wav, sr in normalized:
-                enc = self.speech_tokenizer.encode(wav, sr=sr)
-                ref_codes.append(enc.audio_codes[0])
+            ref_codes = iter([self.speech_tokenizer.encode(wav, sr=sr).audio_codes[0] for wav, sr in code_inputs])
 
         # Build prompt items
         items = []
-        for i, ((wav, sr), code, rtext, xvec_only) in enumerate(zip(normalized, ref_codes, ref_text_list, xvec_list)):
+        for i, ((wav, sr), rtext, xvec_only) in enumerate(zip(normalized, ref_text_list, xvec_list)):
             if not xvec_only:
                 if rtext is None or rtext == "":
                     raise ValueError(f"ref_text is required when x_vector_only_mode=False (ICL mode). Bad index={i}")
@@ -2536,7 +2534,7 @@ class OVQwen3TTSModel:
 
             items.append(
                 {
-                    "ref_code": None if xvec_only else code,
+                    "ref_code": None if xvec_only else next(ref_codes),
                     "ref_spk_embedding": spk_emb,
                     "x_vector_only_mode": bool(xvec_only),
                     "icl_mode": bool(not xvec_only),

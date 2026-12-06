@@ -163,7 +163,6 @@ try {
   } else if (clone) {
     await source.getByRole("button", { name: /^Clone a voice/ }).click();
     await speech.locator("#tts-reference-file").setInputFiles(referencePath);
-    await speech.getByRole("textbox", { name: /^Words spoken in the clip/ }).fill(referenceText);
   }
   if (modelId.endsWith("1.7b") && !design) {
     await speech.getByRole("group", { name: "Model size", exact: true }).getByRole("button", { name: /^1\.7B/ }).click();
@@ -194,7 +193,7 @@ try {
   await expect(composer).toBeFocused();
   assert.deepEqual(installed.outputs, []);
 
-  const synthesize = async (name, after) => {
+  const synthesize = async (name, after, transcript = "") => {
     const generate = speech.getByRole("button", { name: "Generate speech", exact: true });
     await expect(generate).toBeEnabled({ timeout: 30_000 });
     const posted = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/tts/generate" && request.method() === "POST");
@@ -207,7 +206,7 @@ try {
     assert.equal(payload.threadId, installed.threadId);
     if (design) assert.equal(payload.instruction, voiceDescription);
     if (clone) {
-      assert.equal(payload.referenceText, referenceText);
+      assert.equal(payload.referenceText ?? "", transcript);
       assert(Buffer.from(payload.referenceAudio, "base64").equals(referenceBytes), "Expected the exact reference take bytes.");
     }
     const job = await waitForJob(name, "generate", after, 360_000);
@@ -218,7 +217,7 @@ try {
     assert.equal(wav.duration, job.output.duration);
     report.phases[name].wav = { ...wav, sha256: await sha256(original) };
     report.phases[name].timing = synthesisTiming(job.logs);
-    if (name === "warm") await copyFile(original, path.join(artifacts, "speech-warm.wav"));
+    if (name !== "cold") await copyFile(original, path.join(artifacts, `speech-${name}.wav`));
     const take = page.locator(`[data-output-name="${job.output.name}"]`);
     await expect(take).toBeVisible({ timeout: 30_000 });
     return { job, take };
@@ -250,6 +249,11 @@ try {
   const warm = await synthesize("warm", cold.job.id);
   assert.match(warm.job.logs.join("\n"), /Model is warm and ready/);
   assert.notEqual(warm.job.output.name, cold.job.output.name);
+  if (clone) {
+    step = "transcript-conditioned CPU clone";
+    await speech.getByRole("textbox", { name: /^Words spoken in the clip/ }).fill(referenceText);
+    await synthesize("transcript", warm.job.id, referenceText);
+  }
   await page.reload();
   await expect(page.locator(`[data-output-name="${cold.job.output.name}"]`)).toBeAttached({ timeout: 30_000 });
   await expect(page.locator(`[data-output-name="${warm.job.output.name}"]`)).toBeAttached();
@@ -259,7 +263,7 @@ try {
   report.failure = { step, message: String(error) };
   if (page) await page.screenshot({ path: path.join(artifacts, "speech-failure.png"), timeout: 10_000 }).catch(() => {});
   await copyFile(path.join(profile, "logs", "fern-main.log"), path.join(artifacts, "fern-main.log")).catch(() => {});
-  if (clone && report.phases.cold?.status === "failed") {
+  if (clone && report.phases.transcript?.status === "failed") {
     const tokenizer = path.join(root, "models", "qwen3-tts", catalog.folder, "speech_tokenizer");
     await copyFile(path.join(tokenizer, "openvino_speech_tokenizer_encoder_model.xml"), path.join(artifacts, "encoder.xml")).catch(() => {});
     const python = path.join(root, ".venv-qwen3-tts", "Scripts", "python.exe");
