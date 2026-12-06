@@ -60,7 +60,8 @@ export default defineConfig({
         output: {
           manualChunks(id) {
             if (!id.includes("node_modules")) return undefined;
-            if (id.includes("katex")) {
+            // Keep rehype-katex with the Markdown parser and its HAST helpers.
+            if (/node_modules[\\/]katex[\\/]/.test(id)) {
               return "vendor-katex";
             }
             if (id.includes("highlight.js") || id.includes("lowlight")) {

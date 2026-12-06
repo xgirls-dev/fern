@@ -261,6 +261,8 @@ try {
   await page.screenshot({ path: path.join(artifacts, "speech-takes.png") });
   if (modelId === "custom-0.6b") {
     step = "repair one damaged Speech model file";
+    const generate = speech.getByRole("button", { name: "Generate speech", exact: true });
+    await expect(generate).toBeEnabled({ timeout: 30_000 });
     const installedDir = path.join(root, "models", "qwen3-tts", catalog.folder);
     const changed = path.join(installedDir, "config.json");
     const digest = await sha256(changed);
@@ -272,6 +274,14 @@ try {
     const preserved = path.join(installedDir, "speech_tokenizer", "openvino_speech_tokenizer_decoder_model.bin");
     const beforeRepair = await stat(preserved);
     await expect.poll(async () => model(await status()).ready).toBe(false);
+    const rejected = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/tts/generate"
+      && response.request().method() === "POST");
+    await generate.press("Enter");
+    const rejection = await rejected;
+    assert.equal(rejection.status(), 400);
+    assert.match((await rejection.json()).error, /set up this Qwen3-TTS model/i);
+    assert.equal((await status()).id, warm.job.id);
+    await expect(composer).toHaveValue(draft);
     await setup.press("Enter");
     const repaired = await waitForJob("repair", "setup", warm.job.id, 180_000);
     assert(model(repaired).ready);
