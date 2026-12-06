@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, expect } from "@playwright/test";
-import { chatApi } from "./chat-reply-timing.mjs";
-import { savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
+import { chatApi, verifyReplyStages } from "./chat-reply-timing.mjs";
+import { chooseMessageAction, savedTextWorkspace } from "../../../tests/ui-fixture.mjs";
 import { chooseSelectOption } from "../../../tests/select-option.mjs";
 
 const [modelFolder, outputFolder] = process.argv.slice(2).map(value => path.resolve(value));
@@ -106,9 +106,15 @@ try {
     assert.equal(completed.result.device, "CPU");
     assert(completed.result.outputTokens > 0);
     await expect(composer).toHaveValue(unsent);
+    const coldTiming = completed.result.runtimeTiming;
+    for (const key of ["runtimeSetupMs", "deviceDiscoveryMs", "modelReadyMs"]) {
+      assert(Number.isFinite(coldTiming[key]) && coldTiming[key] >= 0, `Cold OpenVINO reply should record ${key}.`);
+    }
+    await chooseMessageAction(failedReply, "Response details");
+    const coldStages = await verifyReplyStages(failedReply.getByRole("region", { name: "Response details" }), coldTiming);
     report.computeRecovery = { code: failed.errorCode, stage: failed.failureDiagnostics.stage,
       originalDevice: firstRequest.device, retryDevice: completed.result.device, outputTokens: completed.result.outputTokens,
-      sameThreadAndPrompt: true, draftRetained: true, retryExplicit: true };
+      sameThreadAndPrompt: true, draftRetained: true, retryExplicit: true, coldTiming, coldStages };
     console.log("Recovered a native OpenVINO GPU error on CPU from the same chat.");
   }
 
@@ -233,11 +239,13 @@ try {
     await expect(details).toContainText("2 earlier images were unavailable when this reply ran.");
     await expect(details).toContainText(`Selected image used for this reply · ${selected.prompt}`);
     await expect(details).toContainText(`No excerpt was sent from ${archive.name}.`);
+    return verifyReplyStages(details, result.runtimeTiming);
   }
-  await checkDetails();
+  const stages = await checkDetails();
   await page.reload();
   await expect(copiedTitle).toBeVisible();
-  await checkDetails();
+  assert.deepEqual(await checkDetails(), stages);
+  report.replyTiming = { source: result.runtimeTiming, shown: stages, preservedAfterReload: true };
   await reply.getByText("Document sources", { exact: true }).click();
   await reply.locator(".text-document-sources").getByRole("button", {
     name: `Open source [${source.number}], ${source.name}, ${source.location}`, exact: true,

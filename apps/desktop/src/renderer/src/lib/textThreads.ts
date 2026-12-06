@@ -94,6 +94,16 @@ export interface ChatToolCallEvent {
   latencyMs?: number | null;
 }
 
+const textRuntimeDurations = [
+  "runtimeSetupMs", "deviceDiscoveryMs", "modelReadyMs", "serverReadyMs", "engineInitializationMs",
+  "memoryFitMs", "weightLoadMs", "contextSetupMs", "postContextSetupMs", "placementVerificationMs",
+  "contextPreparationMs", "firstOutputChunkMs", "prefillMs", "decodeMs",
+] as const;
+
+export type TextRuntimeTiming = Partial<Record<
+  typeof textRuntimeDurations[number] | "evaluatedPromptTokens" | "cachedPromptTokens", number
+>>;
+
 export interface TextMessage {
   id: string;
   role: "user" | "assistant";
@@ -139,7 +149,7 @@ export interface TextMessage {
     visionChecked?: boolean;
     documentSources?: ChatDocumentSource[];
     omittedDocumentNames?: string[];
-    runtimeTiming?: { prefillMs?: number; evaluatedPromptTokens?: number; cachedPromptTokens?: number };
+    runtimeTiming?: TextRuntimeTiming;
     context?: {
       size?: number; compactedMessages?: number; omittedMessages?: number; images?: number; imageNames?: string[];
       omittedImages?: number; unavailableImages?: number; reusedImageName?: string;
@@ -444,11 +454,17 @@ export function textResponseMetrics(metrics: TextMessage["metrics"] | null): Tex
   const { inputTokens, outputTokens, generationSeconds, tokensPerSecond, modelName, device, backend,
     mode, seed, temperature, topP, maxNewTokens, visionChecked, context, finishReason } = metrics;
   const timing = metrics.runtimeTiming;
-  const prefillMs = hasNumber(timing?.prefillMs, 0, Number.MAX_SAFE_INTEGER) ? timing.prefillMs : undefined;
-  const evaluatedPromptTokens = hasNumber(timing?.evaluatedPromptTokens, 0, Number.MAX_SAFE_INTEGER, true) ? timing.evaluatedPromptTokens : undefined;
-  const cachedPromptTokens = hasNumber(timing?.cachedPromptTokens, 0, Number.MAX_SAFE_INTEGER, true) ? timing.cachedPromptTokens : undefined;
-  const runtimeTiming = prefillMs !== undefined || evaluatedPromptTokens !== undefined || cachedPromptTokens !== undefined
-    ? { prefillMs, evaluatedPromptTokens, cachedPromptTokens } : undefined;
+  let runtimeTiming: TextRuntimeTiming | undefined;
+  if (timing) {
+    for (const key of textRuntimeDurations) {
+      const value = timing[key];
+      if (hasNumber(value, 0, Number.MAX_SAFE_INTEGER)) (runtimeTiming ??= {})[key] = value;
+    }
+    for (const key of ["evaluatedPromptTokens", "cachedPromptTokens"] as const) {
+      const value = timing[key];
+      if (hasNumber(value, 0, Number.MAX_SAFE_INTEGER, true)) (runtimeTiming ??= {})[key] = value;
+    }
+  }
   const contextCount = (value: number | undefined) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
   const imageNames = Array.isArray(context?.imageNames) ? context.imageNames.filter(isOutputImage) : undefined;
   const omittedDocumentNames = Array.isArray(metrics.omittedDocumentNames)

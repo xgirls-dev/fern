@@ -158,6 +158,25 @@ export async function verifyPromptDetails(reply, timing) {
   return expected;
 }
 
+export async function verifyReplyStages(details, timing) {
+  const list = details.locator('dl[aria-label="Reply timings"]');
+  const expected = [];
+  for (const [metric, label] of [
+    ["runtimeSetupMs", "Runtime setup"], ["deviceDiscoveryMs", "Device discovery"],
+    ["modelReadyMs", "Model startup"], ["weightLoadMs", "Weight loading"],
+    ["contextPreparationMs", "Conversation preparation"], ["firstOutputChunkMs", "Inference to first output"],
+    ["decodeMs", "Decoding"],
+  ]) {
+    const ms = timing[metric];
+    if (!Number.isFinite(ms) || ms < 0) continue;
+    expected.push([label, ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`]);
+  }
+  assert(expected.length > 0, "Expected measured reply stages.");
+  await expect(list.locator("dt")).toHaveText(expected.map(([label]) => label));
+  await expect(list.locator("dd")).toHaveText(expected.map(([, value]) => value));
+  return expected;
+}
+
 export async function chatApi(page, base, route, body) {
   const response = await page.evaluate(async ({ url, body }) => {
     const response = await fetch(url, body === undefined ? {} : {

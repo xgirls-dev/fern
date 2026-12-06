@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
-import { measureWarmStop, observeChatReply, readReplyTiming, verifyPromptDetails } from "../apps/desktop/e2e/chat-reply-timing.mjs";
+import { measureWarmStop, observeChatReply, readReplyTiming, verifyPromptDetails, verifyReplyStages } from "../apps/desktop/e2e/chat-reply-timing.mjs";
 import { fixture, savedTextWorkspace } from "./ui-fixture.mjs";
 
 let stream;
@@ -70,7 +70,12 @@ try {
   await reply.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   }));
-  state.textStatus.job = { ...running, partialText: "The measured answer.", status: "complete", finishedAt: Date.now() / 1000 };
+  const coldTiming = { runtimeSetupMs: 0, deviceDiscoveryMs: 250, modelReadyMs: 8240, weightLoadMs: 5100,
+    serverReadyMs: 7710, contextPreparationMs: 3.2, firstOutputChunkMs: 153, prefillMs: 98, decodeMs: 120,
+    evaluatedPromptTokens: 32, cachedPromptTokens: 0 };
+  state.textStatus.job = { ...running, partialText: "The measured answer.", status: "complete", finishedAt: Date.now() / 1000,
+    result: { inputTokens: 32, outputTokens: 6, generationSeconds: 0.4, tokensPerSecond: 15, backend: "OpenVINO", device: "GPU",
+      runtimeTiming: { ...coldTiming, futureMetric: 456 } } };
   emit({ job: state.textStatus.job });
   stream.end();
 
@@ -109,7 +114,8 @@ try {
     state.textStatus.job = {
       ...state.textStatus.job, partialText: "ORCHID-42", status: "complete", finishedAt: Date.now() / 1000,
       result: { inputTokens: 37, outputTokens: 6, generationSeconds: 0.4, tokensPerSecond: 15, backend: "OpenVINO", device: "GPU",
-        runtimeTiming: { prefillMs: 20, decodeMs: 80, evaluatedPromptTokens: 5, cachedPromptTokens: 32 } },
+        runtimeTiming: { prefillMs: 20, decodeMs: 80, firstOutputChunkMs: 120, contextPreparationMs: 1.12,
+          evaluatedPromptTokens: 5, cachedPromptTokens: 32, runtimeSetupMs: -14, weightLoadMs: "1400" } },
     };
     emit({ job: state.textStatus.job });
     stream.end();
@@ -137,8 +143,20 @@ try {
     .toBe(state.textRequests[2].requestId);
   await page.reload();
   await expect(stoppedReply.locator("li strong")).toHaveText("Woodworking", { timeout: 15_000 });
+  const coldReply = page.getByRole("article", { name: "Model response", exact: true }).filter({ hasText: "The measured answer." });
+  await verifyPromptDetails(coldReply, coldTiming);
+  const coldDetails = coldReply.getByRole("region", { name: "Response details" });
+  await verifyReplyStages(coldDetails, coldTiming);
+  const workspace = await savedTextWorkspace(page);
+  const messages = workspace.threads.find(({ id }) => id === running.threadId).messages;
+  assert.deepEqual(messages.find(({ jobId }) => jobId === running.id).metrics.runtimeTiming, coldTiming);
+  const warmTiming = messages.find(({ jobId }) => jobId === state.textRequests[2].requestId).metrics.runtimeTiming;
+  assert.equal(warmTiming.weightLoadMs, undefined);
+  assert.equal(warmTiming.runtimeSetupMs, undefined);
+  assert.equal(warmTiming.modelReadyMs, undefined);
   await expect(reply.locator(".text-message-content")).toContainText("ORCHID-42");
   assert.equal(await verifyPromptDetails(reply, warm.followUp.runtime), "Prompt processing 20 ms · 5 tokens processed · 32 tokens reused");
+  await verifyReplyStages(reply.getByRole("region", { name: "Response details" }), warmTiming);
   assert.deepEqual(errors, []);
   console.log("The benchmark distinguishes loading, first answer, backend Stop, composer readiness, and the warm follow-up.");
 } finally {

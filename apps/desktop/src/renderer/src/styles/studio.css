@@ -428,6 +428,8 @@ body {
 .text-icon-button { flex-shrink: 0; }
 .text-response-details { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; padding: 12px 14px; border-radius: var(--ui-radius-surface); background: var(--secondary-bg); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; animation: ui-surface-enter var(--duration-fast) var(--ease-out-desktop); }
 .text-response-details--context { margin-bottom: 10px; }
+.text-reply-timings { flex: 1 0 100%; display: grid; grid-template-columns: minmax(0, max-content) max-content; gap: 2px 16px; margin: 0; }
+.text-reply-timings dd { margin: 0; text-align: end; }
 .text-message-label { font-weight: 600; }
 @keyframes fern-shimmer {
   0% { background-position: 100% 0; }

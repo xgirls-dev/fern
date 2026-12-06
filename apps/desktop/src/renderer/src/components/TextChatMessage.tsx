@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
 import { GitBranchIcon as GitBranch } from "@phosphor-icons/react/dist/csr/GitBranch";
@@ -14,7 +14,7 @@ import type { ChatSearchMatch } from "../lib/chatSearch";
 import type { ChatDocumentSource } from "../lib/chatDocuments";
 import { notify } from "../lib/notifications";
 import { formatTextFailure } from "../lib/textFailure";
-import { replyVersions, type TextMessage } from "../lib/textThreads";
+import { replyVersions, type TextMessage, type TextRuntimeTiming } from "../lib/textThreads";
 import { ChatDocumentSourcePreview, ChatDocumentSources } from "./ChatDocuments";
 import { TextMarkdown } from "./TextMarkdown";
 import { TextMessageMenu, type MessageAction } from "./TextMessageMenu";
@@ -24,6 +24,20 @@ import { Disclosure } from "./ui/Disclosure";
 import { InlineNotice } from "./ui/InlineNotice";
 import { VersionStepper } from "./ui/VersionStepper";
 import { Button, InlineConfirmation } from "./ui/controls";
+
+const REPLY_TIMING_LABELS = [
+  ["runtimeSetupMs", "Runtime setup"],
+  ["deviceDiscoveryMs", "Device discovery"],
+  ["modelReadyMs", "Model startup"],
+  ["weightLoadMs", "Weight loading"],
+  ["contextPreparationMs", "Conversation preparation"],
+  ["firstOutputChunkMs", "Inference to first output"],
+  ["decodeMs", "Decoding"],
+] as const satisfies readonly (readonly [keyof TextRuntimeTiming, string])[];
+
+function formatReplyDuration(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
 
 export type TextReplyProgress = { kind: "status" | "reasoning" | "answer" | "image-check"; label: string };
 
@@ -230,10 +244,14 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
 
   const timing = showDetails ? message.metrics?.runtimeTiming : undefined;
   const promptDetails = timing && [
-    timing.prefillMs === undefined ? undefined : `Prompt processing ${timing.prefillMs < 1000 ? `${Math.round(timing.prefillMs)} ms` : `${(timing.prefillMs / 1000).toFixed(1)} s`}`,
+    timing.prefillMs === undefined ? undefined : `Prompt processing ${formatReplyDuration(timing.prefillMs)}`,
     timing.evaluatedPromptTokens === undefined ? undefined : `${timing.evaluatedPromptTokens.toLocaleString()} ${timing.evaluatedPromptTokens === 1 ? "token" : "tokens"} processed`,
     timing.cachedPromptTokens === undefined ? undefined : `${timing.cachedPromptTokens.toLocaleString()} ${timing.cachedPromptTokens === 1 ? "token" : "tokens"} reused`,
   ].filter(Boolean).join(" · ");
+  const replyStages = timing && REPLY_TIMING_LABELS.flatMap(([key, label]) => {
+    const ms = timing[key];
+    return ms === undefined ? [] : [{ key, label, ms }];
+  });
   const contextDetails = showDetails && runtimeContext && [
     runtimeContext.size === undefined ? undefined : `${runtimeContext.size.toLocaleString()} token context`,
     runtimeContext.images === undefined ? undefined : `${runtimeContext.images} ${runtimeContext.images === 1 ? "image" : "images"}`,
@@ -246,6 +264,11 @@ export const TextChatMessage = memo(function TextChatMessage({ message, selectio
       <br />Temperature {message.metrics.temperature ?? "unknown"} · Top P {message.metrics.topP ?? "unknown"} · Seed {message.metrics.seed ?? "unknown"} · Max tokens {message.metrics.maxNewTokens ?? "unknown"}
       {contextDetails && <><br />{contextDetails}</>}
     </span>}
+    {!!replyStages?.length && <dl className="text-reply-timings" aria-label="Reply timings">
+      {replyStages.map(({ key, label, ms }) => <Fragment key={key}>
+        <dt>{label}</dt><dd>{formatReplyDuration(ms)}</dd>
+      </Fragment>)}
+    </dl>}
     {(requestContext || runtimeContext?.compactedMessages || runtimeContext?.omittedMessages || runtimeContext?.omittedImages ||
       runtimeContext?.unavailableImages || reusedImage || omittedDocumentCount > 0) ? <ul className="text-context-details-list">
       {!!requestContext?.omittedMessages && <li>{describeContextCount(requestContext.omittedMessages, "earlier message", "left out of the request")}</li>}
