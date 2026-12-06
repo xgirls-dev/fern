@@ -191,6 +191,7 @@ export function MemoryDeckView({
   };
 
   const budget = deck?.budget;
+  const hasGpuBudget = (budget?.gpuAvailableBytes ?? 0) > 0;
   const slots = deck?.slots;
   const slotA = slots?.[0];
   const slotB = slots?.[1];
@@ -207,7 +208,7 @@ export function MemoryDeckView({
     const total = Math.max(budget?.gpuAvailableBytes || 1, 1);
     const aBytes = budget?.slotABytes || 0;
     const bBytes = budget?.slotBBytes || 0;
-    const imgBytes = deck?.residentImageModel?.estimatedTotalBytes || 0;
+    const imgBytes = Math.max(0, (budget?.usedByModelsBytes ?? 0) - aBytes - bBytes);
     const aPct = Math.min(100, (aBytes / total) * 100);
     const bPct = Math.min(Math.max(0, 100 - aPct), (bBytes / total) * 100);
     const imgPct = Math.min(Math.max(0, 100 - aPct - bPct), (imgBytes / total) * 100);
@@ -218,28 +219,27 @@ export function MemoryDeckView({
     let previewFit: "fits" | "partial" | "over" | null = null;
     let previewLabel = "";
 
-    if (hoveredModel && budget) {
+    if (hoveredModel && budget && hasGpuBudget) {
       previewBytes = estimateForContext(hoveredModel, ESTIMATE_CONTEXT);
-      const remaining = budget.remainingGpuBytes;
       const projectedUsed = budget.usedByModelsBytes + previewBytes;
-      if (previewBytes <= remaining * 0.94) {
+      const { verdict, label } = hoveredModel.remainingFit;
+      if (verdict === "fits-remaining") {
         previewFit = "fits";
         const left = Math.max(0, budget.gpuAvailableBytes - projectedUsed);
         previewLabel = `+${formatGb(previewBytes)} (${hoveredModel.name}) · ${formatGb(left)} GPU left`;
-      } else if (remaining > 0 && previewBytes <= remaining * 1.35) {
+      } else if (verdict === "partial-offload") {
         previewFit = "partial";
         const spill = Math.max(0, projectedUsed - budget.gpuAvailableBytes);
         previewLabel = `+${formatGb(previewBytes)} (${hoveredModel.name}) · ~${formatGb(spill)} RAM offload`;
       } else {
         previewFit = "over";
-        const shortBy = Math.max(0, projectedUsed - budget.gpuAvailableBytes);
-        previewLabel = `+${formatGb(previewBytes)} (${hoveredModel.name}) · needs ${formatGb(shortBy)} — eject a slot`;
+        previewLabel = `+${formatGb(previewBytes)} (${hoveredModel.name}) · ${label}`;
       }
       previewPct = Math.min(Math.max(0, 100 - usedPct), (previewBytes / total) * 100);
     }
 
     return { aPct, bPct, imgPct, imgBytes, previewPct, previewFit, previewLabel };
-  }, [budget, deck?.residentImageModel?.estimatedTotalBytes, hoveredModel]);
+  }, [budget, hasGpuBudget, hoveredModel]);
 
   const anyLoadedOrLoading = Boolean(slots?.some((s) => s.status === "loaded" || s.status === "loading") || deck?.residentImageModel);
   const canSwap = Boolean(slots && (slotA?.status === "loaded" || slotB?.status === "loaded") && !anySlotLoading);
@@ -476,9 +476,9 @@ export function MemoryDeckView({
             </div>
             <div className="deck-gpu-numbers">
               <span className="deck-gpu-used">
-                {budget
+                {budget && hasGpuBudget
                   ? `${formatGb(budget.usedByModelsBytes)} / ${formatGb(budget.gpuAvailableBytes)}`
-                  : "— / —"}
+                  : budget ? "GPU memory unavailable" : "— / —"}
               </span>
               <span
                 className="deck-gpu-free"
@@ -490,7 +490,7 @@ export function MemoryDeckView({
                       : undefined
                 }
               >
-                {budget
+                {budget && hasGpuBudget
                   ? budget.overBudget
                     ? `Over budget (${budget.utilizationPct}%)`
                     : `${formatGb(budget.remainingGpuBytes)} free · ${budget.utilizationPct}%`
@@ -499,68 +499,74 @@ export function MemoryDeckView({
             </div>
           </div>
 
-          <div
-            className="deck-bar-track"
-            role="meter"
-            aria-label="Estimated GPU memory use"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.min(100, budget?.utilizationPct ?? 0)}
-          >
-            {gaugeMetrics.aPct > 0 ? (
-              <div
-                className="deck-bar-seg deck-bar-seg--a"
-                style={{ width: `${gaugeMetrics.aPct}%` }}
-                title={`Slot A: ${formatGb(budget?.slotABytes)}`}
-              />
-            ) : null}
-            {gaugeMetrics.bPct > 0 ? (
-              <div
-                className="deck-bar-seg deck-bar-seg--b"
-                style={{ width: `${gaugeMetrics.bPct}%` }}
-                title={`Slot B: ${formatGb(budget?.slotBBytes)}`}
-              />
-            ) : null}
-            {gaugeMetrics.imgPct > 0 ? (
-              <div
-                className="deck-bar-seg deck-bar-seg--img"
-                style={{ width: `${gaugeMetrics.imgPct}%` }}
-                title={`Image GPU: ${formatGb(gaugeMetrics.imgBytes)}`}
-              />
-            ) : null}
-            {gaugeMetrics.previewPct > 0 && gaugeMetrics.previewFit ? (
-              <div
-                className="deck-bar-seg deck-bar-seg--preview"
-                data-fit={gaugeMetrics.previewFit}
-                style={{ width: `${gaugeMetrics.previewPct}%` }}
-              />
-            ) : null}
-          </div>
+          {hasGpuBudget ? (
+            <div
+              className="deck-bar-track"
+              role="meter"
+              aria-label="Estimated GPU memory use"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, budget?.utilizationPct ?? 0)}
+            >
+              {gaugeMetrics.aPct > 0 ? (
+                <div
+                  className="deck-bar-seg deck-bar-seg--a"
+                  style={{ width: `${gaugeMetrics.aPct}%` }}
+                  title={`Slot A: ${formatGb(budget?.slotABytes)}`}
+                />
+              ) : null}
+              {gaugeMetrics.bPct > 0 ? (
+                <div
+                  className="deck-bar-seg deck-bar-seg--b"
+                  style={{ width: `${gaugeMetrics.bPct}%` }}
+                  title={`Slot B: ${formatGb(budget?.slotBBytes)}`}
+                />
+              ) : null}
+              {gaugeMetrics.imgPct > 0 ? (
+                <div
+                  className="deck-bar-seg deck-bar-seg--img"
+                  style={{ width: `${gaugeMetrics.imgPct}%` }}
+                  title={`Image GPU: ${formatGb(gaugeMetrics.imgBytes)}`}
+                />
+              ) : null}
+              {gaugeMetrics.previewPct > 0 && gaugeMetrics.previewFit ? (
+                <div
+                  className="deck-bar-seg deck-bar-seg--preview"
+                  data-fit={gaugeMetrics.previewFit}
+                  style={{ width: `${gaugeMetrics.previewPct}%` }}
+                />
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="deck-gauge-legend">
             <div className="deck-legend-items">
-              <span className="deck-legend-item">
-                <span className="deck-swatch deck-swatch--a" aria-hidden="true" />
-                Slot A: {formatGb(budget?.slotABytes)}
-              </span>
-              <span className="deck-legend-item">
-                <span className="deck-swatch deck-swatch--b" aria-hidden="true" />
-                Slot B: {formatGb(budget?.slotBBytes)}
-              </span>
-              {gaugeMetrics.imgBytes > 0 ? (
-                <span className="deck-legend-item">
-                  <span className="deck-swatch deck-swatch--img" aria-hidden="true" />
-                  Image: {formatGb(gaugeMetrics.imgBytes)}
-                </span>
-              ) : null}
-              <span className="deck-legend-item">
-                <span className="deck-swatch deck-swatch--free" aria-hidden="true" />
-                Free: {formatGb(budget?.remainingGpuBytes)}
-              </span>
-              {budget?.gpuTotalBytes && budget.gpuTotalBytes > budget.gpuAvailableBytes ? (
-                <span className="deck-legend-item">
-                  {budget.gpuIntegrated ? "Shared GPU cap" : "VRAM"}: {formatGb(budget.gpuTotalBytes)}
-                </span>
+              {hasGpuBudget ? (
+                <>
+                  <span className="deck-legend-item">
+                    <span className="deck-swatch deck-swatch--a" aria-hidden="true" />
+                    Slot A: {formatGb(budget?.slotABytes)}
+                  </span>
+                  <span className="deck-legend-item">
+                    <span className="deck-swatch deck-swatch--b" aria-hidden="true" />
+                    Slot B: {formatGb(budget?.slotBBytes)}
+                  </span>
+                  {gaugeMetrics.imgBytes > 0 ? (
+                    <span className="deck-legend-item">
+                      <span className="deck-swatch deck-swatch--img" aria-hidden="true" />
+                      Image: {formatGb(gaugeMetrics.imgBytes)}
+                    </span>
+                  ) : null}
+                  <span className="deck-legend-item">
+                    <span className="deck-swatch deck-swatch--free" aria-hidden="true" />
+                    Free: {formatGb(budget?.remainingGpuBytes)}
+                  </span>
+                  {budget?.gpuTotalBytes && budget.gpuTotalBytes > budget.gpuAvailableBytes ? (
+                    <span className="deck-legend-item">
+                      {budget.gpuIntegrated ? "Shared GPU cap" : "VRAM"}: {formatGb(budget.gpuTotalBytes)}
+                    </span>
+                  ) : null}
+                </>
               ) : null}
               {budget?.ramTotalBytes ? (
                 <span className="deck-legend-item">
@@ -568,15 +574,11 @@ export function MemoryDeckView({
                 </span>
               ) : null}
             </div>
-            {gaugeMetrics.previewLabel && gaugeMetrics.previewFit ? (
-              <span className="deck-preview-caption" data-fit={gaugeMetrics.previewFit}>
-                {gaugeMetrics.previewLabel}
+            {hasGpuBudget ? (
+              <span className="deck-preview-caption" data-fit={gaugeMetrics.previewFit ?? undefined}>
+                {gaugeMetrics.previewLabel || "Hover any model below to preview its GPU footprint"}
               </span>
-            ) : (
-              <span className="deck-preview-caption">
-                Hover any model below to preview its GPU footprint
-              </span>
-            )}
+            ) : null}
           </div>
         </section>
 
@@ -657,28 +659,11 @@ export function MemoryDeckView({
             <div className="deck-catalog-list">
               {deck.installedModels.map((model) => {
                 const estBytes = estimateForContext(model, ESTIMATE_CONTEXT);
-                const remGpu = budget?.remainingGpuBytes ?? 0;
-                const availGpu = budget?.gpuAvailableBytes ?? 0;
                 const loadedSlot = model.loadedSlot;
-
-                let fitClass = "ui-mono-badge";
-                let fitText = model.remainingFit.label;
-                if (loadedSlot) {
-                  fitClass = "ui-mono-badge ui-mono-badge--brand";
-                  fitText = loadedSlot === "slot-a" ? "In Slot A" : "In Slot B";
-                } else if (availGpu > 0 && estBytes <= remGpu * 0.94) {
-                  fitClass = "ui-mono-badge ui-mono-badge--brand";
-                  fitText = "Fits remaining GPU";
-                } else if (remGpu > 0 && estBytes <= remGpu * 1.35) {
-                  fitClass = "ui-mono-badge ui-mono-badge--warn";
-                  fitText = "Partial offload";
-                } else if (availGpu > 0 && estBytes <= availGpu * 0.94) {
-                  fitClass = "ui-mono-badge ui-mono-badge--warn";
-                  fitText = "Fits after eject";
-                } else {
-                  fitClass = "ui-mono-badge ui-mono-badge--danger";
-                  fitText = "Exceeds GPU";
-                }
+                const { verdict, label } = model.remainingFit;
+                const fitTone = verdict === "loaded" || verdict === "fits-remaining" ? " ui-mono-badge--brand"
+                  : verdict === "partial-offload" || verdict === "needs-eject" ? " ui-mono-badge--warn"
+                  : verdict === "too-large" ? " ui-mono-badge--danger" : "";
 
                 return (
                   <div
@@ -712,7 +697,7 @@ export function MemoryDeckView({
                     </div>
 
                     <span className="deck-model-footprint">{formatGb(estBytes)}</span>
-                    <span className={fitClass}>{fitText}</span>
+                    <span className={`ui-mono-badge${fitTone}`}>{label}</span>
 
                     <div className="deck-model-actions">
                       {loadedSlot ? (

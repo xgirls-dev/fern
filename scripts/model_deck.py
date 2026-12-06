@@ -846,16 +846,17 @@ class ModelDeck:
         primary_gpu = hw.get("primaryGpu")
         mem = hw.get("memory") or {}
         ram_total = int(mem.get("totalBytes") or 0)
-        ram_avail = int(mem.get("availableBytes") or ram_total)
+        reported_ram_available = mem.get("availableBytes")
+        ram_avail = int(reported_ram_available if reported_ram_available is not None else ram_total)
         gpu_total = int((primary_gpu or {}).get("totalMemoryBytes") or 0)
-        gpu_avail = int((primary_gpu or {}).get("availableMemoryBytes") or gpu_total)
-        # Fallback to 70% of system RAM budget on CPU-only machines so the gauge stays informative.
-        effective_budget = gpu_avail if gpu_avail > 0 else int(ram_total * 0.70)
+        reported_gpu_available = (primary_gpu or {}).get("availableMemoryBytes")
+        gpu_budget = int(reported_gpu_available if reported_gpu_available is not None else gpu_total)
+        ram_headroom = min(ram_avail, int(ram_total * 0.80))
 
         slot_a_bytes, slot_b_bytes = map(_slot_gpu_bytes, slots)
         used_gpu_bytes = slot_a_bytes + slot_b_bytes + image_gpu_bytes
-        remaining_gpu_bytes = max(0, effective_budget - used_gpu_bytes)
-        utilization_pct = min(999, int(round((used_gpu_bytes / effective_budget) * 100))) if effective_budget > 0 else 0
+        remaining_gpu_bytes = max(0, gpu_budget - used_gpu_bytes)
+        utilization_pct = min(999, int(round((used_gpu_bytes / gpu_budget) * 100))) if gpu_budget > 0 else 0
         loaded_count = sum(1 for s in slots if s["status"] == "loaded") + (1 if image_resident else 0)
 
         loaded_slot_by_model = {
@@ -879,21 +880,24 @@ class ModelDeck:
             if loaded_in:
                 rem_verdict = "loaded"
                 rem_label = "In Slot A" if loaded_in == "slot-a" else "In Slot B"
-            elif effective_budget > 0 and total_8k <= int(remaining_gpu_bytes * 0.94):
+            elif gpu_budget > 0 and total_8k <= int(remaining_gpu_bytes * 0.94):
                 rem_verdict = "fits-remaining"
                 rem_label = "Fits remaining GPU"
-            elif effective_budget > 0 and remaining_gpu_bytes > 0 and total_8k <= int(remaining_gpu_bytes * 1.35) and total_8k <= int(max(ram_avail, ram_total * 0.80)):
+            elif remaining_gpu_bytes > 0 and total_8k <= int(remaining_gpu_bytes * 1.35) and total_8k <= ram_headroom:
                 rem_verdict = "partial-offload"
                 rem_label = "Partial GPU offload"
-            elif effective_budget > 0 and total_8k <= int(effective_budget * 0.94):
+            elif gpu_budget > 0 and total_8k <= int(gpu_budget * 0.94):
                 rem_verdict = "needs-eject"
                 rem_label = "Fits after eject"
-            elif ram_total > 0 and total_8k <= int(ram_total * 0.80):
+            elif ram_headroom > 0 and total_8k <= ram_headroom:
                 rem_verdict = "cpu-only"
-                rem_label = "CPU RAM only"
+                rem_label = "Fits available RAM"
+            elif not gpu_budget and not ram_total:
+                rem_verdict = "unknown"
+                rem_label = "Memory estimate unavailable"
             else:
                 rem_verdict = "too-large"
-                rem_label = "Exceeds memory"
+                rem_label = "Exceeds memory" if gpu_budget else "Exceeds available RAM"
 
             catalog.append({
                 "id": mid,
@@ -930,7 +934,7 @@ class ModelDeck:
                 "gpuDeviceType": (primary_gpu or {}).get("deviceType") or "CPU",
                 "gpuIntegrated": bool((primary_gpu or {}).get("integrated")),
                 "gpuTotalBytes": gpu_total,
-                "gpuAvailableBytes": effective_budget,
+                "gpuAvailableBytes": gpu_budget,
                 "ramTotalBytes": ram_total,
                 "ramAvailableBytes": ram_avail,
                 "slotABytes": slot_a_bytes,
@@ -938,7 +942,7 @@ class ModelDeck:
                 "usedByModelsBytes": used_gpu_bytes,
                 "remainingGpuBytes": remaining_gpu_bytes,
                 "utilizationPct": utilization_pct,
-                "overBudget": used_gpu_bytes > effective_budget if effective_budget > 0 else False,
+                "overBudget": gpu_budget > 0 and used_gpu_bytes > gpu_budget,
                 "loadedCount": loaded_count,
             },
             "slots": slots,

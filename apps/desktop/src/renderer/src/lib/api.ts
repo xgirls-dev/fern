@@ -1001,7 +1001,7 @@ export interface DeckCatalogModel {
   contextEstimates: Record<string, number>;
   loadedSlot: DeckSlotId | null;
   remainingFit: {
-    verdict: "loaded" | "fits-remaining" | "partial-offload" | "needs-eject" | "cpu-only" | "too-large";
+    verdict: "loaded" | "fits-remaining" | "partial-offload" | "needs-eject" | "cpu-only" | "too-large" | "unknown";
     label: string;
   };
 }

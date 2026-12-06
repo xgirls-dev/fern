@@ -13,6 +13,7 @@ const models = [
 
 const loads = [];
 const estimates = [];
+let reportGpuBudget = true;
 const slotState = {
   "slot-a": {
     slotId: "slot-a",
@@ -51,11 +52,11 @@ const slotState = {
 };
 
 function buildDeckSnapshot() {
-  const gpuAvail = Math.round(14.5 * GB);
+  const gpuAvail = reportGpuBudget ? Math.round(14.5 * GB) : 0;
   const slotA = slotState["slot-a"];
   const slotB = slotState["slot-b"];
-  const aBytes = slotA.status === "loaded" ? (slotA.estimatedGpuBytes ?? slotA.estimatedTotalBytes) : 0;
-  const bBytes = slotB.status === "loaded" ? (slotB.estimatedGpuBytes ?? slotB.estimatedTotalBytes) : 0;
+  const aBytes = slotA.status === "loaded" && slotA.device === "GPU" ? (slotA.estimatedGpuBytes ?? slotA.estimatedTotalBytes) : 0;
+  const bBytes = slotB.status === "loaded" && slotB.device === "GPU" ? (slotB.estimatedGpuBytes ?? slotB.estimatedTotalBytes) : 0;
   const used = aBytes + bBytes;
   const remaining = Math.max(0, gpuAvail - used);
   const loadedByModel = new Map();
@@ -64,18 +65,18 @@ function buildDeckSnapshot() {
 
   return {
     budget: {
-      gpuName: "Intel Arc B390",
-      gpuVendor: "intel",
-      gpuDeviceType: "INTEL_GPU",
-      gpuTotalBytes: 16 * GB,
+      gpuName: reportGpuBudget ? "Intel Arc B390" : "System Memory (CPU)",
+      gpuVendor: reportGpuBudget ? "intel" : "cpu",
+      gpuDeviceType: reportGpuBudget ? "INTEL_GPU" : "CPU",
+      gpuTotalBytes: reportGpuBudget ? 16 * GB : 0,
       gpuAvailableBytes: gpuAvail,
       ramTotalBytes: 32 * GB,
-      ramAvailableBytes: 20 * GB,
+      ramAvailableBytes: (reportGpuBudget ? 20 : 8) * GB,
       slotABytes: aBytes,
       slotBBytes: bBytes,
       usedByModelsBytes: used,
       remainingGpuBytes: remaining,
-      utilizationPct: Math.round((used / gpuAvail) * 100),
+      utilizationPct: gpuAvail > 0 ? Math.round((used / gpuAvail) * 100) : 0,
       overBudget: used > gpuAvail,
       loadedCount: (slotA.status === "loaded" ? 1 : 0) + (slotB.status === "loaded" ? 1 : 0),
     },
@@ -83,6 +84,10 @@ function buildDeckSnapshot() {
     installedModels: models.map((m) => {
       const est8k = Math.round(m.weightsBytes + 0.9 * GB + 0.5 * GB);
       const loadedSlot = loadedByModel.get(m.id) ?? null;
+      const remainingFit = loadedSlot ? { verdict: "loaded", label: loadedSlot === "slot-a" ? "In Slot A" : "In Slot B" }
+        : est8k <= remaining ? { verdict: "fits-remaining", label: "Fits remaining GPU" }
+        : reportGpuBudget || est8k <= 8 * GB ? { verdict: "cpu-only", label: "Fits available RAM" }
+        : { verdict: "too-large", label: "Exceeds available RAM" };
       return {
         id: m.id,
         name: m.name,
@@ -99,10 +104,7 @@ function buildDeckSnapshot() {
           "32768": Math.round(m.weightsBytes + 3.6 * GB + 0.5 * GB),
         },
         loadedSlot,
-        remainingFit: {
-          verdict: loadedSlot ? "loaded" : est8k <= remaining ? "fits-remaining" : "needs-eject",
-          label: loadedSlot ? (loadedSlot === "slot-a" ? "In Slot A" : "In Slot B") : est8k <= remaining ? "Fits remaining GPU" : "Fits after eject",
-        },
+        remainingFit,
       };
     }),
     idleTtlSeconds: 0,
@@ -208,6 +210,8 @@ try {
   await expect(page.getByRole("heading", { name: "GPU Memory & Active Slots", exact: true })).toBeVisible();
   await expect(page.getByText("Intel Arc B390")).toBeVisible();
   await expect(page.getByText("Active Slots (1 / 2)")).toBeVisible();
+  const largeRow = page.locator(".deck-model-row", { hasText: "Mistral Small 24B" });
+  await expect(largeRow).toContainText("Fits available RAM");
 
   // Hovering an unloaded model projects a live What-If ghost slice onto the GPU bar.
   const gemmaRow = page.locator(".deck-model-row", { hasText: "Gemma 4 E4B" });
@@ -279,6 +283,17 @@ try {
   await page.locator(".studio-sidebar").getByRole("button", { name: "Models", exact: true }).click();
   await page.getByRole("article", { name: "Slot B · Secondary" }).getByRole("button", { name: "Eject", exact: true }).click();
   await expect(page.getByText("Active Slots (1 / 2)")).toBeVisible();
+
+  reportGpuBudget = false;
+  slotState["slot-a"].device = "CPU";
+  await expect(page.getByText("GPU memory unavailable", { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("meter", { name: "Estimated GPU memory use" })).toHaveCount(0);
+  await expect(page.getByText(/System RAM: .* free/)).toBeVisible();
+  const qwenRow = page.locator(".deck-model-row", { hasText: "Qwen3 8B" });
+  await expect(qwenRow).toContainText("Fits available RAM");
+  await expect(largeRow).toContainText("Exceeds available RAM");
+  await qwenRow.hover();
+  await expect(page.locator(".deck-bar-seg--preview")).toHaveCount(0);
 
   assert.deepEqual(errors, []);
   console.log("Model Deck passed: GPU fuel gauge, hover ghost preview, dual-slot load, A/B swap, Split Chat handoff, and slot eject.");

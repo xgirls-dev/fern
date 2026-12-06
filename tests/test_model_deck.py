@@ -236,6 +236,29 @@ class ModelDeckTests(unittest.TestCase):
                 self.assertEqual(w_a.idle_ttl_seconds(), 300.0)
                 self.assertEqual(w_b.idle_ttl_seconds(), 300.0)
 
+    def test_snapshot_keeps_system_ram_separate_from_gpu_capacity(self) -> None:
+        gib = 1024**3
+        with tempfile.TemporaryDirectory() as directory:
+            deck, _, _ = self._make_deck(Path(directory))
+            with mock.patch.object(model_deck.hardware_inventory, "probe_hardware") as probe, \
+                 mock.patch.object(model_deck, "measure_model_bytes", return_value=3 * gib):
+                gpu = {"name": "Intel GPU", "vendor": "intel", "totalMemoryBytes": 8 * gib, "availableMemoryBytes": 0}
+                probe.return_value = {"primaryGpu": None, "memory": {"totalBytes": 16 * gib, "availableBytes": 8 * gib}}
+                snapshot = deck.snapshot()
+                self.assertEqual(snapshot["budget"]["gpuAvailableBytes"], 0)
+                self.assertEqual(snapshot["budget"]["remainingGpuBytes"], 0)
+                self.assertEqual(snapshot["installedModels"][0]["remainingFit"],
+                                 {"verdict": "cpu-only", "label": "Fits available RAM"})
+
+                probe.return_value = {"primaryGpu": gpu, "memory": {"totalBytes": 16 * gib, "availableBytes": 0}}
+                snapshot = deck.snapshot()
+                self.assertEqual(snapshot["budget"]["gpuAvailableBytes"], 0)
+                self.assertEqual(snapshot["budget"]["ramAvailableBytes"], 0)
+                self.assertEqual(snapshot["installedModels"][0]["remainingFit"]["verdict"], "too-large")
+
+                probe.return_value = {"primaryGpu": None, "memory": {}}
+                self.assertEqual(deck.snapshot()["installedModels"][0]["remainingFit"]["verdict"], "unknown")
+
     def test_gpu_budget_uses_observed_automatic_placement(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             deck, worker, cpu_worker = self._make_deck(Path(td))
