@@ -434,8 +434,10 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
         return run_gguf(folder, device, projector)
 
     vlm = projector_path == "--qwen4-openvino"
+    runtime_setup_ms = 0.0
     try:
         if vlm:
+            setup_started = time.perf_counter()
             import qwen4_openvino
 
             def runtime_progress(text: str) -> None:
@@ -443,8 +445,11 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
 
             packages = qwen4_openvino.ensure_runtime(qwen4_openvino.runtime_root(), runtime_progress)
             sys.path.insert(0, str(packages))
+            runtime_setup_ms = (time.perf_counter() - setup_started) * 1000
         emit({"type": "phase", "stage": "selecting-device"})
+        discovery_started = time.perf_counter()
         device = resolve_text_device(device)
+        device_discovery_ms = (time.perf_counter() - discovery_started) * 1000
     except Exception as error:
         emit({"type": "error", "error": str(error), "code": text_runtime_error_code(error)})
         return 1
@@ -454,7 +459,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
         emit({"type": "phase", "stage": "setting-up-runtime"})
         setup_started = time.perf_counter()
         import openvino_genai as genai
-        runtime_setup_ms = (time.perf_counter() - setup_started) * 1000
+        runtime_setup_ms += (time.perf_counter() - setup_started) * 1000
     except Exception as error:
         emit({"type": "error", "error": f"OpenVINO GenAI is unavailable: {error}", "code": text_runtime_error_code(error)})
         return 1
@@ -473,7 +478,7 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             emit({"type": "runtime", "backend": "openvino", "device": device})
             runtime_timing = {}
             if pipeline is None:
-                runtime_timing["runtimeSetupMs"] = runtime_setup_ms
+                runtime_timing.update(runtimeSetupMs=runtime_setup_ms, deviceDiscoveryMs=device_discovery_ms)
                 emit({"type": "phase", "stage": "loading-model", "text": "Loading the OpenVINO model…"})
                 load_started = time.perf_counter()
                 if vlm:

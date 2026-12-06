@@ -17,6 +17,8 @@ node benchmarks/qwen4-arc-b390.mjs
 
 The report at `artifacts/qwen4-openvino-arc-b390.json` includes the Windows GPU and driver, the GPU target named by the worker, the OpenVINO runtime build, and the completed samples even if a run stops early. Set `FERN_BENCH_INSTALLER` to include the installer SHA-256. Keep other GPU workloads idle for the comparison.
 
+For a cold OpenVINO reply, `runtimeSetupMs` measures preparing the pinned runtime and importing GenAI, `deviceDiscoveryMs` measures finding and selecting the requested OpenVINO device, and `modelReadyMs` measures constructing the pipeline. Pipeline construction includes model loading and compilation. Warm replies that reuse the loaded pipeline omit these startup timings.
+
 ## Vulkan baseline
 
 Fern ran Qwen4-35B-A3B through llama.cpp Vulkan on Windows with the ggml-org Q4_K_M checkpoint and a 4,096-token context. llama.cpp reported **41 of 41 layers offloaded**. The runtime held about 20.1 GiB of model weights in the Vulkan buffer and 13.1 GiB in system RAM. The Windows download is 36.9 GB including the BF16 vision projector.

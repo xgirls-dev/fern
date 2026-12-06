@@ -181,10 +181,12 @@ def main(model_dir: Path, output: Path) -> None:
                 output.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
         try:
-            run("load", {"op": "load"})
+            cold = run("load", {"op": "load"})["runtimeTiming"]
+            startup_metrics = ("runtimeSetupMs", "deviceDiscoveryMs", "modelReadyMs")
+            assert all(0 <= cold.get(metric, -1) < float("inf") for metric in startup_metrics), cold
             assert worker.resident_model()["backend"] == "openvino"
             first = run("text", {"op": "generate", "messages": [{"role": "user", "content": "Say hello."}]})
-            assert first["outputTokens"] > 0 and first["runtimeTiming"].get("modelReadyMs") is None
+            assert first["outputTokens"] > 0 and not any(metric in first["runtimeTiming"] for metric in startup_metrics), first
             second = run("vision", {"op": "generate", "messages": [
                 {"role": "user", "content": "What color is the image?", "imagePath": str(image)},
             ]})

@@ -332,10 +332,12 @@ os._exit(0)
         core = Mock()
         core.get_property.return_value = "Intel Arc B390"
         runtime = SimpleNamespace(Tensor=lambda pixels: pixels, Core=lambda: core, get_version=lambda: "2027.0.0-test")
+        startup_clock = iter((0, 0.125, 0.125, 0.375, 0.375, 0.5, 0.5, 0.75))
         with (
             patch.dict(sys.modules, {"openvino_genai": module, "openvino": runtime}),
             patch("qwen4_openvino.ensure_runtime", return_value=self.root),
             patch("text_generation_worker.resolve_text_device", return_value="GPU"),
+            patch("text_generation_worker.time", SimpleNamespace(perf_counter=lambda: next(startup_clock, 1.0))),
             patch("text_generation_worker.sys.path", list(sys.path)),
             patch("text_generation_worker.sys.stdin", input_stream),
             patch("text_generation_worker.emit") as emit,
@@ -360,7 +362,9 @@ os._exit(0)
         self.assertEqual([reply.get("backend") for reply in results], ["OpenVINO", "OpenVINO"])
         self.assertEqual(results[0]["context"], {"images": 1, "imageNames": ["red.png"]})
         self.assertEqual(results[1]["context"], {"images": 0, "imageNames": []})
-        self.assertNotIn("modelReadyMs", results[1]["runtimeTiming"])
+        for key in ("runtimeSetupMs", "deviceDiscoveryMs", "modelReadyMs"):
+            self.assertEqual(results[0]["runtimeTiming"][key], 250)
+            self.assertNotIn(key, results[1]["runtimeTiming"])
         self.assertEqual(build_text_worker_command(self.root, {"path": self.folder, "format": "openvino-vlm"}, "GPU")[-1],
                          "--qwen4-openvino")
 
@@ -426,6 +430,7 @@ os._exit(0)
         self.assertEqual({key: results[0][key] for key in ("type", "backend", "device")},
                          {"type": "result", "backend": "openvino", "device": "CPU"})
         self.assertGreaterEqual(load_timing["runtimeSetupMs"], 0)
+        self.assertGreaterEqual(load_timing["deviceDiscoveryMs"], 0)
         self.assertGreaterEqual(load_timing["modelReadyMs"], 0)
         for reply in results[1:]:
             self.assertEqual(reply.get("backend"), "OpenVINO")
