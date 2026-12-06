@@ -510,6 +510,10 @@ body {
 .text-composer .ui-composer-editor { min-height: 44px; }
 .text-composer-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .text-composer-model-controls { display: flex; flex: 1; min-width: 0; align-items: center; gap: 2px; }
+.text-composer-model-controls .composer-microphone-spinner { width: 14px; height: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .text-composer-model-controls .composer-microphone-spinner { animation: none; }
+}
 .text-composer-model-controls .text-response-mode { width: auto; min-width: 0; }
 .text-empty-footer { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .text-starter-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }

@@ -1,6 +1,7 @@
 import { memo, useRef } from "react";
 import { CheckIcon as Check } from "@phosphor-icons/react/dist/csr/Check";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/csr/CaretDown";
+import { CircleNotchIcon as CircleNotch } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { GlobeIcon as Globe } from "@phosphor-icons/react/dist/csr/Globe";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
 import { MicrophoneIcon as Microphone } from "@phosphor-icons/react/dist/csr/Microphone";
@@ -31,7 +32,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   mcpServers, selectedMcpServers, onToggleMcpServer, onOpenMcpSettings,
   webGrounding, onToggleWebGrounding,
   voiceMode, onToggleVoiceMode,
-  voiceRecording, voiceTranscribing, onToggleVoice,
+  voiceOpening, voiceRecording, voiceTranscribing, onToggleVoice,
   mode, modelName, responding, searchingWeb, sendTooltip, stopping,
   onAttachDocuments, onAttachImage, onChangeMode, onClearDraft, onOpenModelPicker, onStop, stopRef,
 }: {
@@ -51,6 +52,7 @@ export const TextComposerControls = memo(function TextComposerControls({
   onToggleWebGrounding?: () => void;
   voiceMode?: boolean;
   onToggleVoiceMode?: () => void;
+  voiceOpening?: boolean;
   voiceRecording?: boolean;
   voiceTranscribing?: boolean;
   onToggleVoice?: () => void;
@@ -101,14 +103,17 @@ export const TextComposerControls = memo(function TextComposerControls({
             onClick={() => attachmentInput.current?.click()}><ImagePlus size={16} aria-hidden="true" /></TooltipIconButton>
           {onToggleVoice ? (
             <TooltipIconButton
-              aria-label={voiceRecording ? "Stop voice dictation" : "Voice dictation"}
+              aria-label={voiceOpening ? "Opening microphone" : voiceRecording ? "Stop voice dictation" : "Voice dictation"}
               aria-pressed={Boolean(voiceRecording)}
-              tooltip={voiceTranscribing ? "Transcribing locally…" : voiceRecording ? `Click to stop recording · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M` : `Push-to-talk local voice dictation · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M`}
+              aria-busy={voiceOpening || voiceTranscribing || undefined}
+              aria-disabled={voiceOpening || undefined}
+              tooltip={voiceOpening ? "Opening microphone…" : voiceTranscribing ? "Transcribing locally…" : voiceRecording ? `Click to stop recording · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M` : `Push-to-talk local voice dictation · ${window.studio.platform === "darwin" ? "Cmd" : "Ctrl"}+Shift+M`}
               loading={Boolean(voiceTranscribing)}
               disabled={busy || voiceTranscribing}
-              onClick={onToggleVoice}
+              onClick={voiceOpening ? undefined : onToggleVoice}
             >
-              {voiceRecording ? <StopCircle size={16} weight="fill" aria-hidden="true" /> : <Microphone size={16} aria-hidden="true" />}
+              {voiceOpening ? <CircleNotch className="spinner composer-microphone-spinner" aria-hidden="true" /> : voiceRecording
+                ? <StopCircle size={16} weight="fill" aria-hidden="true" /> : <Microphone size={16} aria-hidden="true" />}
             </TooltipIconButton>
           ) : null}
           {onToggleVoiceMode ? (

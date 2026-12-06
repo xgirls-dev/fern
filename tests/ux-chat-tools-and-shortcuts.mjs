@@ -49,20 +49,34 @@ try {
   const voiceBtn = button("Voice dictation");
   await expect(voiceBtn).toBeVisible();
   await page.evaluate(() => {
-    window.voiceTest = { errorName: "NotAllowedError", browserStarts: 0 };
-    navigator.mediaDevices.getUserMedia = async () => {
-      throw new DOMException("Test microphone unavailable", window.voiceTest.errorName);
-    };
+    window.voiceTest = { errorName: "NotAllowedError", browserStarts: 0, microphoneRequests: 0 };
+    navigator.mediaDevices.getUserMedia = () => new Promise((_, reject) => {
+      window.voiceTest.microphoneRequests += 1;
+      window.voiceTest.rejectMicrophone = () => reject(new DOMException("Test microphone unavailable", window.voiceTest.errorName));
+    });
     window.SpeechRecognition = class {
       start() { window.voiceTest.browserStarts += 1; }
     };
     window.webkitSpeechRecognition = window.SpeechRecognition;
   });
   await voiceBtn.press("Enter");
+  const openingMicrophone = button("Opening microphone");
+  await expect(openingMicrophone).toBeFocused();
+  await expect(openingMicrophone).toHaveAttribute("aria-busy", "true");
+  await expect(openingMicrophone).toBeDisabled();
+  await expect(openingMicrophone.locator("svg.spinner")).toHaveCSS("width", "14px");
+  await expect(openingMicrophone.locator("svg.spinner")).toHaveCSS("animation-name", "none");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Control+Shift+M");
+  assert.equal(await page.evaluate(() => window.voiceTest.microphoneRequests), 1);
+  await page.evaluate(() => window.voiceTest.rejectMicrophone());
   await expect(page.getByText("Allow microphone access in system settings to use local dictation.", { exact: true })).toBeVisible();
+  await expect(voiceBtn).toBeFocused();
   await expect(voiceBtn).toHaveAttribute("aria-pressed", "false");
   await page.evaluate(() => { window.voiceTest.errorName = "NotFoundError"; });
   await voiceBtn.press("Enter");
+  await expect(openingMicrophone).toBeVisible();
+  await page.evaluate(() => window.voiceTest.rejectMicrophone());
   await expect(page.getByText("Connect a microphone to use local dictation.", { exact: true })).toBeVisible();
   assert.equal(await page.evaluate(() => window.voiceTest.browserStarts), 0);
   const toolsBtn = button("Chat tools and MCP servers");

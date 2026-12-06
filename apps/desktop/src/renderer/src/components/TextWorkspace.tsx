@@ -1849,6 +1849,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
             onToggleWebGrounding={handleToggleWebGrounding}
             voiceMode={voiceMode.enabled}
             onToggleVoiceMode={toggleVoiceMode}
+            voiceOpening={voice.opening}
             voiceRecording={voice.recording}
             voiceTranscribing={voice.transcribing}
             onToggleVoice={voice.toggle}

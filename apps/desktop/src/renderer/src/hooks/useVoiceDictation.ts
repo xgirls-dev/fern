@@ -16,6 +16,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export function useVoiceDictation(onTranscript: (text: string) => void) {
+  const [opening, setOpening] = useState(false);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -57,6 +58,7 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
   const start = useCallback(async () => {
     if (recording || transcribing || startingRef.current) return;
     startingRef.current = true;
+    setOpening(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mountedRef.current) {
@@ -118,6 +120,7 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
       notify(message, "error");
     } finally {
       startingRef.current = false;
+      if (mountedRef.current) setOpening(false);
     }
   }, [onTranscript, recording, transcribing]);
 
@@ -127,7 +130,7 @@ export function useVoiceDictation(onTranscript: (text: string) => void) {
   }, [recording, start, stop]);
 
   return useMemo(
-    () => ({ recording, transcribing, start, toggle, stop }),
-    [recording, start, stop, toggle, transcribing],
+    () => ({ opening, recording, transcribing, start, toggle, stop }),
+    [opening, recording, start, stop, toggle, transcribing],
   );
 }
