@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
+import { chooseSelectOption } from "./select-option.mjs";
 import { fixture } from "./ui-fixture.mjs";
 
 const { page, errors, close } = await fixture({ firstRun: true, viewport: { width: 960, height: 720 } });
@@ -13,7 +14,7 @@ try {
   let runs = 0;
   await page.route("**/api/developer/benchmark", async route => {
     assert.equal(route.request().method(), "POST");
-    assert.equal(route.request().postDataJSON().maxTokens, 128);
+    assert.deepEqual(route.request().postDataJSON(), { modelId: "", maxTokens: 128, device: runs === 0 ? "CPU" : "AUTO" });
     runs++;
     await route.fulfill({ json: runs === 1 ? { ...result, decodeTokensPerSecond: 18.25 } : result });
   });
@@ -24,8 +25,10 @@ try {
   await page.locator(".settings-rail").getByRole("button", { name: "Developer & MCP", exact: true }).press("Enter");
   const run = page.getByRole("button", { name: "Run benchmark", exact: true });
   const copy = page.getByRole("button", { name: "Copy result", exact: true });
+  const device = page.getByRole("combobox", { name: "Benchmark device", exact: true });
   const tile = label => page.locator(".dev-hw-tile").filter({ has: page.getByText(label, { exact: true }) });
 
+  await chooseSelectOption(device, "CPU");
   await run.press("Enter");
   await expect(tile("Decode speed")).toContainText("18.3 tok/s");
   await expect(tile("Model & Accelerator")).toContainText("CPU · llama.cpp CPU");
@@ -34,6 +37,7 @@ try {
   await expect.poll(() => page.evaluate(() => window.copiedBenchmark)).toContain("Decode speed `18.3 tok/s`");
   assert.match(await page.evaluate(() => window.copiedBenchmark), /on CPU · llama.cpp CPU/);
 
+  await chooseSelectOption(device, "Auto");
   await run.press("Enter");
   await expect(tile("Overall generation speed")).toContainText("9.4 tok/s");
   await expect(tile("Decode speed")).toHaveCount(0);

@@ -33,7 +33,7 @@ import {
   type McpToolCallResult,
 } from "../lib/api";
 import { notify } from "../lib/notifications";
-import { formatTextTokenRate } from "../lib/textThreads";
+import { formatTextTokenRate, type TextDevice } from "../lib/textThreads";
 import { Button, Input, PageHeader, SegmentedControl, Select, ToggleChip } from "./ui/controls";
 import "./DeveloperView.css";
 
@@ -53,6 +53,12 @@ const TTL_OPTIONS = [
 const HOST_OPTIONS = [
   { value: "127.0.0.1", label: "Localhost only (127.0.0.1)" },
   { value: "0.0.0.0", label: "Local network (0.0.0.0)" },
+] as const;
+
+const BENCHMARK_DEVICES = [
+  { value: "AUTO", label: "Auto" },
+  { value: "GPU", label: "GPU" },
+  { value: "CPU", label: "CPU" },
 ] as const;
 
 function benchmarkSpeed(result: BenchmarkResult) {
@@ -104,6 +110,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
   // Model benchmark state
   const [benchBusy, setBenchBusy] = useState(false);
   const [benchmark, setBenchmark] = useState<BenchmarkResult | null>(null);
+  const [benchmarkDeviceChoice, setBenchmarkDeviceChoice] = useState<TextDevice>("AUTO");
   const syncedServerConfig = useRef(false);
 
   const refreshAll = useCallback(async (forceHardware = false) => {
@@ -256,7 +263,7 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
   const handleRunBenchmark = async () => {
     setBenchBusy(true);
     try {
-      const result = await runModelBenchmark(undefined, 128);
+      const result = await runModelBenchmark(undefined, 128, benchmarkDeviceChoice);
       setBenchmark(result);
       const speed = benchmarkSpeed(result);
       notify(`${speed.label} ${speed.value} · First token ${result.ttftMs} ms`);
@@ -543,6 +550,8 @@ export function DeveloperView({ active, onServerStatusChange }: DeveloperViewPro
               </div>
             </div>
             <div className="dev-card-header-actions">
+              <Select aria-label="Benchmark device" options={BENCHMARK_DEVICES} value={benchmarkDeviceChoice}
+                disabled={benchBusy} onChange={setBenchmarkDeviceChoice} />
               {benchmark ? (
                 <Button variant="ghost" onClick={() => void copyText("bench-md", benchmarkMarkdown)}>
                   {copiedId === "bench-md" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}

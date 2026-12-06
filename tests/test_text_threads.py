@@ -75,13 +75,14 @@ class TextThreadsTests(unittest.TestCase):
         handler = api.Handler.__new__(api.Handler)
         handler.path = "/api/developer/benchmark"
         handler._validate_request_security = Mock(return_value=True)
-        handler.read_json_body = Mock(return_value={"modelId": self.model["id"]})
+        handler.read_json_body = Mock(return_value={"modelId": self.model["id"], "device": "CPU"})
         handler.send_json = Mock()
         result = {"device": "CPU", "backend": "OpenVINO", "inputTokens": 150, "outputTokens": 5,
                   "tokensPerSecond": 2.1, "runtimeTiming": {"decodeTokensPerSecond": 20.25}}
 
-        def complete(spec, on_token, _on_reasoning, _cancel):
+        def complete(spec, on_token, _on_reasoning, _cancel, *, device):
             self.assertEqual(spec["model"]["id"], self.model["id"])
+            self.assertEqual(device, result["device"])
             on_token("Reply.")
             return result
 
@@ -100,6 +101,7 @@ class TextThreadsTests(unittest.TestCase):
             hardware.assert_not_called()
 
             result.update(device="GPU", runtimeTiming={"decodeTokensPerSecond": -1})
+            handler.read_json_body.return_value["device"] = "GPU"
             handler.do_POST()
             status, gpu = handler.send_json.call_args.args
             self.assertEqual(status, 200)
@@ -111,6 +113,9 @@ class TextThreadsTests(unittest.TestCase):
             self.assertEqual(handler.send_json.call_args.args[1]["gpuName"], "GPU")
 
             handler.read_json_body.return_value = {"modelId": "missing"}
+            handler.do_POST()
+            self.assertEqual(handler.send_json.call_args.args[0], 400)
+            handler.read_json_body.return_value = {"device": "NPU"}
             handler.do_POST()
             self.assertEqual(handler.send_json.call_args.args[0], 400)
             self.assertEqual(worker.call_count, 3)
@@ -250,12 +255,13 @@ for line in sys.stdin:
     current = {"contextSize": request["contextSize"], "loadOptions": request.get("loadOptions", {})}
     if current != profile:
         print("FERN_TEXT_EVENT:" + json.dumps({"type": "residency", "model": {
-            "backend": "vulkan", "device": "CPU" if device == "CPU" else "GPU", "gguf": current,
+            "backend": "vulkan", "device": "CPU" if request.get("device", device) == "CPU" else "GPU", "gguf": current,
         }}), flush=True)
         profile = current
-    print("FERN_TEXT_EVENT:" + json.dumps({"type": "result", "workerPid": os.getpid(), "gguf": profile}), flush=True)
+    print("FERN_TEXT_EVENT:" + json.dumps({"type": "result", "workerPid": os.getpid(), "gguf": profile,
+                                          "requestDevice": request.get("device")}), flush=True)
 """, encoding="utf-8")
-        model = {**self.model, "format": "gguf", "maxContextSize": 32768}
+        model = {**self.model, "path": str(self.root / "model.gguf"), "format": "gguf", "maxContextSize": 32768}
         other = {**model, "id": "other-model", "path": str(self.root / "other.gguf")}
         profile = {"contextSize": 12289, "loadOptions": {"gpuLayers": 12, "microBatch": 256}}
         worker = TextGenerationProcess()
@@ -282,6 +288,12 @@ for line in sys.stdin:
             self.assertEqual(reply["workerPid"], loaded["workerPid"])
             self.assertEqual(reply["gguf"], profile)
             self.assertEqual(worker.residency_revision(), revision)
+            forced = api._run_developer_completion(
+                {"model": model, "messages": [{"role": "user", "content": "Hello."}]},
+                lambda _: None, lambda _: None, threading.Event(), device="CPU",
+            )
+            self.assertEqual(forced["requestDevice"], "CPU")
+            self.assertEqual(worker.resident_model()["device"], "CPU")
             cold = api._run_developer_completion(
                 {"model": other, "messages": [{"role": "user", "content": "Hello."}]},
                 lambda _: None, lambda _: None, threading.Event(),

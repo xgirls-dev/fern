@@ -16,7 +16,7 @@ import {
   assertStorageStatus,
   assertSttRuntimeStatus,
 } from "./apiGuards";
-import type { ChatModelLoadSettings, GeneratedChatImage, GgufLoadOptions, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextRuntimeTiming, TextSamplingOverrides } from "./textThreads";
+import type { ChatModelLoadSettings, GeneratedChatImage, GgufLoadOptions, TextDevice, TextJob, TextModel, TextModelRemoval, TextPromptMessage, TextRuntimeStatus, TextRuntimeTiming, TextSamplingOverrides } from "./textThreads";
 import type { ChatImageOverrides } from "./chatImageSettings";
 import type { ChatDocument, ChatDocumentPreview, ChatDocumentReference } from "./chatDocuments";
 
@@ -953,11 +953,11 @@ export interface BenchmarkResult {
   decodeTokensPerSecond?: number;
 }
 
-export function runModelBenchmark(modelId?: string, maxTokens = 128): Promise<BenchmarkResult> {
+export function runModelBenchmark(modelId?: string, maxTokens = 128, device: TextDevice = "AUTO"): Promise<BenchmarkResult> {
   return requestJson("/api/developer/benchmark", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ modelId: modelId || "", maxTokens }),
+    body: JSON.stringify({ modelId: modelId || "", maxTokens, device }),
     signal: AbortSignal.timeout(180_000),
   });
 }

@@ -329,6 +329,8 @@ def _run_developer_completion(
     on_token: Callable[[str], None],
     on_reasoning: Callable[[str], None],
     cancel: threading.Event,
+    *,
+    device: str = "AUTO",
 ) -> dict[str, Any]:
     busy = _developer_busy_reason()
     if busy:
@@ -340,7 +342,6 @@ def _run_developer_completion(
                 raise RuntimeError(busy)
         model = spec["model"]
         worker = MODEL_DECK.worker_for_model(model["id"])
-        device = "AUTO"
         max_ctx = int(model.get("maxContextSize") or DEFAULT_CONTEXT_SIZE)
         load_options: dict[str, Any] = {}
         if str(model.get("format") or "gguf").lower() == "gguf":
@@ -389,7 +390,7 @@ def _run_developer_completion(
             on_phase=lambda _phase: None,
             on_reasoning=on_reasoning,
             cancel_event=cancel,
-            reuse_resident_profile=True,
+            reuse_resident_profile=device == "AUTO",
         )
 
 
@@ -3580,6 +3581,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 payload = self.read_json_body()
                 requested_id = str(payload.get("modelId") or "").strip()
+                requested_device = payload.get("device", "AUTO")
+                if requested_device not in ("AUTO", "GPU", "CPU"):
+                    raise ValueError("Choose Auto, GPU, or CPU for the benchmark.")
                 max_tokens = max(32, min(int(payload.get("maxTokens") or 128), 512))
                 installed = [m for m in TEXT_MODEL_REGISTRY.snapshot() if m.get("installed")]
                 if not installed:
@@ -3615,6 +3619,7 @@ class Handler(BaseHTTPRequestHandler):
                     on_tok,
                     lambda _r: None,
                     cancel,
+                    device=requested_device,
                 )
                 total_ms = (time.perf_counter() - t0) * 1000.0
                 out_tokens = int(result.get("outputTokens") or 0)
