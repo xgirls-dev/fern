@@ -317,11 +317,16 @@ class TextGenerationProcess:
             if gguf_model:
                 validate_model_files(model_file)
                 request = {**request, "device": device}
+            if cancel_event is not None and cancel_event.is_set():
+                raise _GenerationStopped("Generation stopped.")
             process = self._process
-            if process is None or process.poll() is not None or self._key != key:
+            started_worker = process is None or process.poll() is not None or self._key != key
+            if started_worker:
                 self._stop_unlocked()
                 if on_diagnostic is not None:
                     on_diagnostic({"stage": "starting-worker"})
+                if cancel_event is not None and cancel_event.is_set():
+                    raise _GenerationStopped("Generation stopped.")
                 process = subprocess.Popen(
                     command,
                     cwd=str(cwd),
@@ -343,10 +348,14 @@ class TextGenerationProcess:
             assert process is not None and process.stdin is not None and process.stdout is not None
             active = _ActiveRequest(process, cancel_event)
             with self._control_lock:
-                self._cancel_idle_timer_locked()
-                if cancel_event is not None and cancel_event.is_set():
-                    raise _GenerationStopped("Generation stopped.")
-                self._active = active
+                cancelled_before_request = cancel_event is not None and cancel_event.is_set()
+                if not cancelled_before_request:
+                    self._cancel_idle_timer_locked()
+                    self._active = active
+            if cancelled_before_request:
+                if started_worker:
+                    self._stop_unlocked()
+                raise _GenerationStopped("Generation stopped.")
             reset_worker = False
             reported_memory_failure = False
             try:

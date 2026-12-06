@@ -991,10 +991,64 @@ for line in sys.stdin:
     def test_cancel_before_worker_launch(self):
         event = threading.Event()
         event.set()
+        worker = TextGenerationProcess()
+        self.addCleanup(worker.close)
+        args = dict(device="GPU", command=[], request={}, cwd=self.root, env={}, on_token=lambda _: None,
+                    on_phase=lambda _: None, cancel_event=event)
         with patch('text_generation_process.subprocess.Popen') as launch:
             with self.assertRaises(InterruptedError):
-                TextGenerationProcess().generate(model_path=str(self.folder), device="GPU", command=[], request={}, cwd=self.root, env={}, on_token=lambda _: None, on_phase=lambda _: None, cancel_event=event)
+                worker.generate(model_path=str(self.folder), **args)
+            event.clear()
+            with patch("text_generation_process.validate_model_files", side_effect=lambda _: event.set()):
+                with self.assertRaises(InterruptedError):
+                    worker.generate(model_path=str(self.root / "chat.gguf"), **args)
             launch.assert_not_called()
+
+    def test_stop_between_worker_launch_and_request_releases_the_child(self):
+        worker = TextGenerationProcess()
+        self.addCleanup(worker.close)
+        stop = threading.Event()
+        started = []
+
+        def stop_at_start(_phase):
+            started.append(worker._process)
+            stop.set()
+            worker.request_stop(stop)
+
+        args = dict(model_path=str(self.folder), device="GPU", request={}, cwd=self.root, env=dict(os.environ),
+                    command=[sys.executable, "-u", "-c", "import sys; sys.stdin.readline()"], on_token=lambda _: None)
+        with self.assertRaises(InterruptedError):
+            worker.generate(**args, on_phase=stop_at_start, cancel_event=stop)
+
+        child, = started
+        self.assertIsNotNone(child.poll())
+        self.assertIsNone(worker._process)
+
+    def test_stop_during_validation_keeps_a_resident_workers_idle_timer(self):
+        worker = TextGenerationProcess()
+        self.addCleanup(worker.close)
+        worker.set_idle_ttl(60)
+        stop = threading.Event()
+        script = (
+            "import sys\n"
+            "for request in sys.stdin:\n"
+            "    print('FERN_TEXT_EVENT:{\"type\":\"residency\",\"model\":{\"backend\":\"cpu\",\"device\":\"CPU\"}}', flush=True)\n"
+            "    print('FERN_TEXT_EVENT:{\"type\":\"result\",\"text\":\"ready\"}', flush=True)\n"
+        )
+        args = dict(model_path=str(self.root / "chat.gguf"), device="CPU", request={"modelId": self.model["id"]},
+                    cwd=self.root, env=dict(os.environ), command=[sys.executable, "-u", "-c", script],
+                    on_token=lambda _: None, on_phase=lambda _: None)
+        with patch("text_generation_process.validate_model_files") as validate:
+            self.assertEqual(worker.generate(**args)["text"], "ready")
+            resident = worker._process
+            idle_timer = worker._idle_timer
+            self.assertIsNotNone(idle_timer)
+            validate.side_effect = lambda _: stop.set()
+            with self.assertRaises(InterruptedError):
+                worker.generate(**args, cancel_event=stop)
+            self.assertIs(worker._idle_timer, idle_timer)
+            self.assertIs(worker._process, resident)
+            self.assertEqual(worker.resident_model()["modelId"], self.model["id"])
 
     def test_eof_after_stop_preserves_partial_output(self):
         event = threading.Event()
