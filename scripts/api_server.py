@@ -468,6 +468,21 @@ def text_model_install_running() -> bool:
         return TEXT_MODEL_INSTALL.get("status") in ("downloading", "pausing", "preparing")
 
 
+def release_text_models_using(folder: Path) -> None:
+    residents = MODEL_DECK.resident_models()
+    if not residents:
+        return
+    registered = {model["id"]: model for model in TEXT_MODEL_REGISTRY.snapshot()}
+    for resident in residents:
+        model_id = resident["modelId"]
+        model = registered.get(model_id)
+        draft = ((resident.get("gguf") or {}).get("loadOptions") or {}).get("draftModelPath")
+        if model is None or any(Path(path).is_relative_to(folder) for path in (
+            model["path"], model.get("projectorPath"), draft,
+        ) if path):
+            MODEL_DECK.unload_model(model_id)
+
+
 def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, repair: bool = False) -> None:
     timings = ModelInstallTimings()
 
@@ -478,13 +493,22 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
                 preparing = phase == PREPARING_MODEL_FILES or TEXT_MODEL_INSTALL["status"] == "preparing"
                 TEXT_MODEL_INSTALL.update(status="preparing" if preparing else "downloading", phase=phase,
                                           transferProgress=timings.transfer_progress())
+
+    def release_replaced_models(folder: Path) -> None:
+        with timings.measure("unloadMs"):
+            release_text_models_using(folder)
+
     try:
         check_download_pause(pause)
-        with timings.measure("unloadMs"):
-            MODEL_DECK.close_all()
-        folder = install_text_model(model_id, TEXT_MODEL_ROOT, progress, pause=pause, repair=repair, timings=timings)
+        spec = text_model_catalog()[model_id]
+        gguf = spec["format"] == "gguf"
+        if not gguf:
+            with timings.measure("unloadMs"):
+                MODEL_DECK.close_all()
+        folder = install_text_model(model_id, TEXT_MODEL_ROOT, progress, pause=pause, repair=repair,
+                                    timings=timings, before_publish=release_replaced_models if gguf else None)
         with timings.measure("registrationMs"):
-            model_path, projector_path = text_model_files(folder, text_model_catalog()[model_id])
+            model_path, projector_path = text_model_files(folder, spec)
             model = TEXT_MODEL_REGISTRY.add(str(model_path), str(projector_path) if projector_path else None)
         fields = {"status": "complete", "phase": "Repaired and verified." if repair else "Installed and verified.",
                   "error": None, "modelId": model_id if repair else model["id"]}
@@ -3873,7 +3897,8 @@ class Handler(BaseHTTPRequestHandler):
                     audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
                 with FLUX_JOB_LOCK:
                     image_busy = FLUX_JOB.get("status") == "running"
-                if audio_busy or image_busy or text_job_running() or ARENA_MANAGER.is_running() or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running():
+                if (audio_busy or image_busy or text_job_running() or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading()
+                        or tts_job_running() or qwen_turbo_setup_running() or text_model_install_running()):
                     raise ValueError("Finish the active generation or model setup before installing a text model.")
                 if repair and not any(managed_download_id(TEXT_MODEL_ROOT, model, {model_id: catalog[model_id]})
                                       for model in TEXT_MODEL_REGISTRY.snapshot()):

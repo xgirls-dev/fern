@@ -151,13 +151,23 @@ class TextModelDownloadTests(unittest.TestCase):
             fetch.reset_mock()
             self.assertEqual(download.install_model(model_id, root, lambda _: None), folder)
             fetch.assert_not_called()
-            self.assertEqual(download.install_model(model_id, root, lambda _: None, repair=True), folder)
+            published = []
+
+            def release_replaced_model(destination):
+                published.append(destination)
+                self.assertEqual(model.read_bytes(), b"incomplete")
+                self.assertEqual((root / (spec["folder"] + ".download") / model.name).read_bytes(), content)
+
+            self.assertEqual(download.install_model(model_id, root, lambda _: None, repair=True,
+                                                    before_publish=release_replaced_model), folder)
+            self.assertEqual(published, [])
             inspect_model.assert_called_with(model, projector_path=None)
             fetch.assert_not_called()
 
             model.write_bytes(b"incomplete")
             self.assertFalse(download.installed_model(model_id, root))
-            download.install_model(model_id, root, lambda _: None, repair=True)
+            download.install_model(model_id, root, lambda _: None, repair=True, before_publish=release_replaced_model)
+            self.assertEqual(published, [folder])
             fetch.assert_called_once()
             self.assertEqual(model.read_bytes(), content)
             self.assertTrue(download.installed_model(model_id, root))
@@ -520,6 +530,35 @@ class TextModelDownloadTests(unittest.TestCase):
                 with self.assertRaises(download.TextModelDownloadPaused):
                     download.download_file("https://example.invalid/file", target, file, lambda _: None, pause=pause)
             self.assertEqual(partial.read_bytes(), content[:3])
+
+    def test_pause_interrupts_the_wait_for_response_headers(self):
+        requested = Event()
+        release_peer = Event()
+
+        class WaitingHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested.set()
+                release_peer.wait(12)
+
+        pause = download.TextModelDownloadPause()
+        item = {"path": "small.bin", "size": 1, "algorithm": "sha256", "digest": hashlib.sha256(b"a").hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), WaitingHandler) as server:
+            serving = Thread(target=server.serve_forever, daemon=True)
+            serving.start()
+            target = Path(tmp) / item["path"]
+            url = f"http://127.0.0.1:{server.server_port}/waiting"
+            with ThreadPoolExecutor() as pool:
+                future = pool.submit(download.download_file, url, target, item, lambda _: None, pause=pause)
+                try:
+                    self.assertTrue(requested.wait(5))
+                    pause.set()
+                    with self.assertRaises(download.TextModelDownloadPaused):
+                        future.result(timeout=3)
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
+                finally:
+                    release_peer.set()
+                    server.shutdown()
+                    serving.join(5)
 
     def test_transfer_progress_resets_when_the_server_restarts_a_partial_file(self):
         content = b"abcdef"

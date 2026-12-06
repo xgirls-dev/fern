@@ -615,6 +615,23 @@ os._exit(0)
                 server.shutdown()
                 worker.join(timeout=5)
 
+    def test_gguf_publication_releases_loaded_weights_and_shared_companions_only(self):
+        folder = self.root / "managed"
+        unrelated = self.root / "managed-neighbor" / "another.gguf"
+        registered = [
+            {"id": "lang", "path": str(folder / "model.gguf")},
+            {"id": "vision", "path": str(unrelated), "projectorPath": str(folder / "projector.gguf")},
+            {"id": "draft-client", "path": str(unrelated)},
+            {"id": "unrelated", "path": str(unrelated)},
+        ]
+        active = [{"modelId": model["id"]} for model in registered]
+        active[2]["gguf"] = {"loadOptions": {"draftModelPath": str(folder / "draft.gguf")}}
+        with (patch.object(api.TEXT_MODEL_REGISTRY, "snapshot", return_value=registered),
+              patch.object(api.MODEL_DECK, "resident_models", return_value=active),
+              patch.object(api.MODEL_DECK, "unload_model") as unload):
+            api.release_text_models_using(folder)
+        self.assertEqual([call.args[0] for call in unload.call_args_list], ["lang", "vision", "draft-client"])
+
     def test_pause_is_job_scoped_and_finishes_before_resume_or_local_install(self):
         downloading = threading.Event()
         allow_pause = threading.Event()
@@ -622,8 +639,9 @@ os._exit(0)
         allow_install = threading.Event()
         pauses = []
 
-        def install(_model, _root, progress, *, pause, repair=False, timings):
+        def install(_model, _root, progress, *, pause, repair=False, timings, before_publish=None):
             self.assertFalse(repair)
+            self.assertIsNone(before_publish)
             pauses.append(pause)
             if len(pauses) == 1:
                 timings.downloaded_bytes = 12

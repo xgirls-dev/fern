@@ -45,44 +45,59 @@ class TextModelDownloadPaused(Exception):
 
 
 class TextModelDownloadPause(Event):
-    """Wake a response-body read when the download is paused."""
+    """Wake a response read when the download is paused."""
 
     def __init__(self) -> None:
         super().__init__()
         self._socket_lock = Lock()
-        self._read_socket: socket.socket | None = None
+        self._response_socket: socket.socket | None = None
 
     def set(self) -> None:
         super().set()
         with self._socket_lock:
-            if self._read_socket is not None:
+            if self._response_socket is not None:
                 try:
-                    self._read_socket.shutdown(socket.SHUT_RDWR)
+                    self._response_socket.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass  # The response may have already finished.
 
+    def bind_response(self, connection: socket.socket, *args, **kwargs) -> http.client.HTTPResponse:
+        with self._socket_lock:
+            check_download_pause(self)
+            self._response_socket = connection
+        return http.client.HTTPResponse(connection, *args, **kwargs)
+
     @contextmanager
-    def watch_response(self, response: http.client.HTTPResponse):
+    def watch_request(self):
         try:
-            # Duplicate the handle without changing the HTTP client's blocking mode or TLS state.
-            descriptor = socket.dup(response.fileno())
-            try:
-                connection = socket.socket(fileno=descriptor)
-            except BaseException:
-                socket.close(descriptor)
-                raise
-        except (AttributeError, OSError, ValueError):
-            yield  # Responses without a socket still use the existing read timeout.
-            return
-        with connection:
+            yield
+        finally:
             with self._socket_lock:
-                check_download_pause(self)
-                self._read_socket = connection
-            try:
-                yield
-            finally:
-                with self._socket_lock:
-                    self._read_socket = None
+                self._response_socket = None
+
+
+class _DownloadResponseHandler:
+    """Keep the original connection, including across redirects and proxies."""
+
+    def __init__(self, pause: TextModelDownloadPause) -> None:
+        super().__init__()
+        self.pause = pause
+
+    def do_open(self, http_class, request, **connection_args):
+        def make_connection(*args, **kwargs):
+            connection = http_class(*args, **kwargs)
+            connection.response_class = self.pause.bind_response
+            return connection
+
+        return super().do_open(make_connection, request, **connection_args)
+
+
+class _PausableHTTPHandler(_DownloadResponseHandler, urllib.request.HTTPHandler):
+    pass
+
+
+class _PausableHTTPSHandler(_DownloadResponseHandler, urllib.request.HTTPSHandler):
+    pass
 
 
 class ModelInstallTimings:
@@ -371,6 +386,28 @@ def verified(path: Path, file: dict, pause: Event | None = None, *,
         return False
 
 
+def _open_model_response(request: urllib.request.Request, pause: Event | None):
+    if isinstance(pause, TextModelDownloadPause):
+        opener = urllib.request.build_opener(_PausableHTTPHandler(pause), _PausableHTTPSHandler(pause))
+        return opener.open(request, timeout=10)
+    return urllib.request.urlopen(request, timeout=10 if pause is not None else 90)
+
+
+@contextmanager
+def _download_response(request: urllib.request.Request, name: str, pause: Event | None,
+                       timings: ModelInstallTimings | None):
+    watch = pause.watch_request() if isinstance(pause, TextModelDownloadPause) else nullcontext()
+    with watch:
+        try:
+            with _measure(timings, "requestMs"):
+                response = _open_model_response(request, pause)
+        except (OSError, http.client.HTTPException) as error:
+            check_download_pause(pause)
+            raise RuntimeError(f"Could not download {name}: {error}. Retry to resume.") from error
+        with response:
+            yield response
+
+
 def download_file(url: str, target: Path, file: dict, progress: Callable[[str], None], *,
                   pause: Event | None = None, timings: ModelInstallTimings | None = None) -> None:
     check_download_pause(pause)
@@ -396,15 +433,7 @@ def download_file(url: str, target: Path, file: dict, progress: Callable[[str], 
     if offset:
         headers["Range"] = f"bytes={offset}-"
     request = urllib.request.Request(url, headers=headers)
-    try:
-        # Interactive downloads yield promptly if the peer stops sending data.
-        with _measure(timings, "requestMs"):
-            response = urllib.request.urlopen(request, timeout=10 if pause is not None else 90)
-    except (OSError, urllib.error.URLError) as error:
-        check_download_pause(pause)
-        raise RuntimeError(f"Could not download {file['path']}: {error}. Retry to resume.") from error
-    response_watch = pause.watch_response(response) if isinstance(pause, TextModelDownloadPause) else nullcontext()
-    with response, response_watch:
+    with _download_response(request, file["path"], pause, timings) as response:
         check_download_pause(pause)
         status = response.getcode()
         if status == 200:
@@ -484,7 +513,8 @@ def convert_tokenizers(folder: Path, progress: Callable[[str], None]) -> None:
 
 def _install_model(model_id: str, model_root: str | Path, progress: Callable[[str], None], *,
                    pause: Event | None = None, repair: bool = False,
-                   timings: ModelInstallTimings | None = None) -> Path:
+                   timings: ModelInstallTimings | None = None,
+                   before_publish: Callable[[Path], None] | None = None) -> Path:
     check_download_pause(pause)
     spec = model_spec(model_id)
     root = Path(model_root).resolve()
@@ -602,9 +632,12 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
     with _measure(timings, "publishMs"):
         (stage / INSTALL_MARKER).write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     if repair:
+        replacements = names - reused
+        if before_publish is not None and replacements:
+            before_publish(folder)
         try:
             with _measure(timings, "publishMs"):
-                _publish_repaired_files(stage, folder, model_package_files(spec) - reused, progress)
+                _publish_repaired_files(stage, folder, replacements, progress)
         except OSError as error:
             raise RuntimeError("Fern could not replace the files. Close any other app using the model and retry.") from error
         for name in reused | {f"{item['path']}.part" for item in files}:
@@ -614,6 +647,9 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
                 pass
         progress("Model files repaired and verified.")
         return folder
+    if before_publish is not None:
+        check_install_destination(root, model_id, spec)
+        before_publish(folder)
     with _measure(timings, "publishMs"):
         check_install_destination(root, model_id, spec)
         previous = None
@@ -632,13 +668,15 @@ def _install_model(model_id: str, model_root: str | Path, progress: Callable[[st
 
 def install_model(model_id: str, model_root: str | Path, progress: Callable[[str], None] = print, *,
                   pause: Event | None = None, repair: bool = False,
-                  timings: ModelInstallTimings | None = None) -> Path:
+                  timings: ModelInstallTimings | None = None,
+                  before_publish: Callable[[Path], None] | None = None) -> Path:
     check_download_pause(pause)
     spec = model_spec(model_id)
     root = Path(model_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     with model_install_lock(root, spec):
-        return _install_model(model_id, root, progress, pause=pause, repair=repair, timings=timings)
+        return _install_model(model_id, root, progress, pause=pause, repair=repair,
+                              timings=timings, before_publish=before_publish)
 
 
 @contextmanager
