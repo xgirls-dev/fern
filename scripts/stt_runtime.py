@@ -120,6 +120,23 @@ def _install_command(command: list[str], *, timeout: int) -> None:
         raise RuntimeError(lines[-1] if lines else f"Whisper setup exited with code {result.returncode}.")
 
 
+def _install_whisper_packages(packages: Path) -> None:
+    arguments = [
+        "-m", "pip", "install", "--disable-pip-version-check", "--quiet",
+        "--only-binary=:all:", "--ignore-installed", "--target", str(packages), *_PACKAGES,
+    ]
+    if importlib.util.find_spec("pip") is not None:
+        _install_command([sys.executable, *arguments], timeout=480)
+        return
+
+    # Portable Python can omit pip. Bootstrap it in a disposable venv so
+    # installing optional dictation never writes to the bundled interpreter.
+    with tempfile.TemporaryDirectory(prefix="installer-", dir=packages.parent) as folder:
+        _install_command([sys.executable, "-m", "venv", folder], timeout=120)
+        python = Path(folder) / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        _install_command([str(python), *arguments], timeout=480)
+
+
 def start_stt_install() -> dict[str, Any]:
     """Install and verify an isolated CPU Whisper runtime."""
     with _INSTALL_LOCK:
@@ -138,13 +155,7 @@ def start_stt_install() -> dict[str, Any]:
             folder.mkdir(parents=True, exist_ok=True)
             previous = _managed_runtime()
             packages = Path(tempfile.mkdtemp(prefix="runtime-", dir=folder))
-            _install_command(
-                [
-                    sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--quiet",
-                    "--only-binary=:all:", "--ignore-installed", "--target", str(packages), *_PACKAGES,
-                ],
-                timeout=480,
-            )
+            _install_whisper_packages(packages)
             phase = "download and verify the Whisper model"
             with _INSTALL_LOCK:
                 _INSTALL_STATE.update(phase="Downloading and checking the Whisper model…")

@@ -468,8 +468,7 @@ for line in sys.stdin:
                 thread_holder.append(thread)
                 return thread
 
-            def install_packages(command, *, timeout):
-                packages = Path(command[command.index("--target") + 1])
+            def install_packages(packages):
                 for name in ("av", "ctranslate2", "faster_whisper"):
                     (packages / name).mkdir()
                     (packages / name / "__init__.py").touch()
@@ -487,7 +486,7 @@ for line in sys.stdin:
                     mock.patch.object(stt_runtime, "_INSTALL_STATE", install), \
                     mock.patch.object(stt_runtime, "_LEGACY_VERIFIED", False), \
                     mock.patch.object(stt_runtime.shutil, "which", return_value=None), \
-                    mock.patch.object(stt_runtime, "_install_command", side_effect=install_packages), \
+                    mock.patch.object(stt_runtime, "_install_whisper_packages", side_effect=install_packages), \
                     mock.patch.object(stt_runtime, "_managed_request", side_effect=verify):
                 # Capture the installer threads using a module shim so worker
                 # synchronization continues to use real threading primitives.
@@ -511,6 +510,24 @@ for line in sys.stdin:
                     self.assertTrue(stt_runtime.stt_status()["ready"])
                     (model / "model.bin").unlink()
                     self.assertFalse(stt_runtime.stt_status()["ready"])
+
+    def test_stt_setup_bootstraps_pip_without_modifying_the_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            packages = Path(tmp) / "runtime-example"
+            packages.mkdir()
+            with mock.patch.object(stt_runtime.importlib.util, "find_spec", return_value=None), \
+                    mock.patch.object(stt_runtime, "_install_command") as install:
+                stt_runtime._install_whisper_packages(packages)
+            bootstrap, install_packages = install.call_args_list
+            command = bootstrap.args[0]
+            self.assertEqual(command[1:3], ["-m", "venv"])
+            installer = Path(command[3])
+            self.assertEqual(installer.parent, packages.parent)
+            self.assertTrue(installer.name.startswith("installer-"))
+            pip_command = install_packages.args[0]
+            self.assertIn(installer, Path(pip_command[0]).parents)
+            self.assertEqual(Path(pip_command[pip_command.index("--target") + 1]), packages)
+            self.assertFalse(installer.exists())
 
     def test_chat_context_accepts_speculative_and_gpu_layers(self):
         validated = chat_context.validate_gguf_load_options(
