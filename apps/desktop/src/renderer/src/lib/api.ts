@@ -412,11 +412,26 @@ export function loadTextModel(payload: {
   return submitTextJob("/api/text/models/load", payload);
 }
 
-export function enhanceImagePrompt(prompt: string): Promise<{ prompt: string; source: "llm" | "craft" }> {
+export function installTextRuntime(payload: { modelId?: string; backend?: string } = {}): Promise<TextRuntimeStatus> {
+  return requestJson("/api/text/runtime/install", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(30_000),
+  });
+}
+
+export function enhanceImagePrompt(
+  prompt: string,
+  systemPrompt?: string,
+): Promise<{ prompt: string; source: "llm" | "craft"; modelName?: string }> {
   return requestJson("/api/enhance-prompt", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt }),
+    body: JSON.stringify({
+      prompt,
+      ...(systemPrompt?.trim() ? { systemPrompt: systemPrompt.trim() } : {}),
+    }),
     signal: AbortSignal.timeout(45_000),
   });
 }

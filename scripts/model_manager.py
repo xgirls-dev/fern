@@ -150,10 +150,20 @@ class ModelManager:
             stage.mkdir(parents=True, exist_ok=True)
             staged_files = []
             remaining = 0
+            destination = self.folder(model)
             for item in spec["files"]:
                 target = (stage / item["path"]).resolve()
                 if not target.is_relative_to(stage.resolve()):
                     raise ValueError("Invalid model asset path")
+                if not target.exists():
+                    existing = (destination / item["path"]).resolve()
+                    if existing.is_relative_to(destination.resolve()) and existing.is_file():
+                        try:
+                            if existing.stat().st_size == item["size"]:
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                os.link(existing, target)
+                        except OSError:
+                            pass
                 offset = target.stat().st_size if target.exists() else 0
                 if offset > item["size"]:
                     target.unlink()
@@ -224,14 +234,29 @@ class ModelManager:
                 json.dumps({"model": model, "revision": spec["revision"]})
             )
             destination = self.folder(model)
+            backup = destination.with_name(f"{destination.name}.previous")
+            if backup.exists():
+                remove_tree(backup)
+            moved_existing = False
             for attempt in range(6):
                 try:
+                    if destination.exists() and not moved_existing:
+                        destination.rename(backup)
+                        moved_existing = True
                     stage.rename(destination)
                     break
                 except PermissionError:
                     if attempt == 5:
+                        if moved_existing and backup.exists() and not destination.exists():
+                            backup.rename(destination)
                         raise
                     time.sleep(0.05 * (attempt + 1))
+                except Exception:
+                    if moved_existing and backup.exists() and not destination.exists():
+                        backup.rename(destination)
+                    raise
+            if moved_existing and backup.exists():
+                remove_tree(backup)
             if spec.get("temporarySources"):
                 # Downloaded inputs for a locally converted model can be removed
                 # only after the prepared installation is ready to use.

@@ -313,7 +313,7 @@ export function Qwen3TtsWorkspace({ studio, sidebarCollapsed, onOpenThreadSearch
                         script.current?.focus({ preventScroll: true });
                       }}
                     />
-                    <ComposerExpandButton visible={activeThread.text.length >= 160 || activeThread.text.split("\n").length >= 4} />
+                    <ComposerExpandButton visible={activeThread.text.length >= 120 || activeThread.text.split("\n").length >= 4} />
                   </>
                 }
               />

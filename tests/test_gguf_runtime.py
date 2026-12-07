@@ -421,7 +421,7 @@ class GGUFCompletionTests(unittest.TestCase):
         requests.append({"op": "shutdown"})
         stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
         phases = []
-        engine = Mock(backend="openvino", model_placement={"gpuLayers": 24, "totalLayers": 24},
+        engine = Mock(backend="vulkan", model_placement={"gpuLayers": 24, "totalLayers": 24},
                       context_size=4096, gpu_projector=False, load_options={}, startup_timing={"serverReadyMs": 500},
                       runtime_context={"allocatedTokens": 4096, "maxTokens": 4096})
         engine.process.poll.return_value = None
@@ -445,7 +445,8 @@ class GGUFCompletionTests(unittest.TestCase):
             self.assertEqual(run_gguf(Path("model.gguf"), "AUTO", None), 0)
         python_probe.assert_not_called()
         setup.assert_called_once()
-        self.assertEqual(setup.call_args.args[1], "openvino")
+        self.assertEqual(setup.call_args.args[1], "vulkan")
+        self.assertFalse(setup.call_args.kwargs["allow_download"])
         self.assertEqual([event["text"] for event in phases if event["type"] == "phase" and "text" in event],
                          ["Loading model…", "Preparing conversation…", "Preparing conversation…"])
         self.assertEqual([event["model"] for event in phases if event["type"] == "residency"],
@@ -475,7 +476,7 @@ class GGUFCompletionTests(unittest.TestCase):
             for profile in profiles
         ] + [{"op": "shutdown"}]
         servers = [
-            Mock(backend="openvino", context_size=4096, load_options=options, startup_timing={})
+            Mock(backend="vulkan", context_size=4096, load_options=options, startup_timing={})
             for options in (gpu, {"gpuLayers": 8})
         ]
         for server in servers:
@@ -512,7 +513,7 @@ class GGUFCompletionTests(unittest.TestCase):
             ("darwin", "AUTO", ["metal", "metal"]),
             ("linux", "CPU", ["cpu", "cpu"]),
             ("win32", "CPU", ["cpu", "cpu"]),
-            ("win32", "AUTO", ["openvino", "vulkan"]),
+            ("win32", "AUTO", ["vulkan", "vulkan"]),
         ):
             with self.subTest(platform=platform, device=device):
                 stream = io.StringIO("".join(json.dumps(request) + "\n" for request in requests))
@@ -566,33 +567,45 @@ class GGUFCompletionTests(unittest.TestCase):
         from text_generation_worker import run_gguf
 
         cases = (
-            ("win32", "AUTO", "gemma4", True, False, ["vulkan"]),
-            ("win32", "GPU", "gemma4", True, True, ["vulkan", "openvino"]),
-            ("win32", "GPU", "gemma4", False, False, ["openvino"]),
-            ("win32", "GPU", "qwen2", True, False, ["vulkan"]),
-            ("win32", "GPU", "qwen2", False, False, ["openvino"]),
-            ("win32", "GPU", "qwen3", True, False, ["openvino"]),
-            ("win32", "GPU", "qwen4exp", True, False, ["vulkan"]),
-            ("win32", "CPU", "qwen4exp", True, False, ["cpu"]),
-            ("win32", "GPU", "gpt-oss", True, False, ["vulkan"]),
-            ("win32", "GPU", "gpt-oss", False, False, ["openvino"]),
-            ("win32", "CPU", "gemma4", True, False, ["cpu"]),
-            ("linux", "GPU", "gemma4", True, False, ["openvino"]),
+            ("win32", "AUTO", "gemma4", True, False, False, ["vulkan"]),
+            ("win32", "GPU", "gemma4", True, True, True, ["vulkan", "openvino"]),
+            ("win32", "GPU", "gemma4", False, False, False, ["vulkan"]),
+            ("win32", "GPU", "gemma4", False, False, True, ["openvino"]),
+            ("win32", "GPU", "qwen2", True, False, True, ["vulkan"]),
+            ("win32", "GPU", "qwen2", False, False, False, ["vulkan"]),
+            ("win32", "GPU", "qwen3", True, False, False, ["vulkan"]),
+            ("win32", "GPU", "qwen4exp", True, False, True, ["vulkan"]),
+            ("win32", "CPU", "qwen4exp", True, False, False, ["cpu"]),
+            ("win32", "GPU", "gpt-oss", True, False, True, ["vulkan"]),
+            ("win32", "GPU", "gpt-oss", False, False, False, ["vulkan"]),
+            ("win32", "CPU", "gemma4", True, False, False, ["cpu"]),
+            ("linux", "GPU", "gemma4", True, False, False, ["vulkan"]),
         )
-        for platform, device, architecture, adapter, driver_failure, expected in cases:
-            with self.subTest(platform=platform, device=device, architecture=architecture, driver_failure=driver_failure):
+        for platform, device, architecture, adapter, driver_failure, has_openvino, expected in cases:
+            with self.subTest(platform=platform, device=device, architecture=architecture,
+                              driver_failure=driver_failure, has_openvino=has_openvino):
                 request = {"op": "generate", "ggufArchitecture": architecture,
                            "messages": [{"role": "user", "content": "Hello."}]}
                 stream = io.StringIO("".join(json.dumps(item) + "\n" for item in (request, request, {"op": "shutdown"})))
                 engine = Mock(backend=expected[-1], context_size=8192, load_options={}, startup_timing={})
                 engine.process.poll.return_value = None
                 engine.generate.side_effect = lambda *_args: {"type": "result", "runtimeTiming": {}}
+
+                def installed_lookup(_root, backend, **_kwargs):
+                    if backend == "openvino" and has_openvino:
+                        return Path("llama-server-ov")
+                    if backend == "vulkan" and (not has_openvino or driver_failure):
+                        return Path("llama-server-vk")
+                    return None
+
                 with (
                     patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
                     patch("text_generation_worker.sys.platform", platform),
                     patch("text_generation_worker.sys.stdin", stream),
+                    patch("text_generation_worker._prefers_vulkan_for_non_intel_gpu", return_value=False),
                     patch("text_generation_worker.emit") as emit,
-                    patch("gguf_runtime.windows_arc_b390", return_value=adapter) as probe,
+                    patch("gguf_runtime.windows_arc_b390", return_value=adapter),
+                    patch("gguf_runtime.find_installed_runtime", side_effect=installed_lookup),
                     patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")) as setup,
                     patch("gguf_runtime.GGUFServer",
                           side_effect=[VulkanDriverError("Driver unavailable"), engine] if driver_failure else [engine]),
@@ -601,7 +614,7 @@ class GGUFCompletionTests(unittest.TestCase):
                     self.assertEqual(run_gguf(Path("model.gguf"), device, None), 0)
                 self.assertEqual([call.args[1] for call in setup.call_args_list], expected)
                 self.assertEqual([call.kwargs["architecture"] for call in setup.call_args_list], [architecture] * len(expected))
-                self.assertEqual(probe.call_count, int(platform == "win32" and device != "CPU" and architecture in ("gemma4", "gpt-oss", "qwen2")))
+                self.assertTrue(all(call.kwargs["allow_download"] is False for call in setup.call_args_list))
                 self.assertEqual(engine.generate.call_count, 2)
                 self.assertEqual(sum(call.args[0]["type"] == "result" for call in emit.call_args_list), 2)
 
@@ -695,7 +708,7 @@ class GGUFCompletionTests(unittest.TestCase):
             ]),
         ):
             self.assertEqual(run_gguf(Path("model.gguf"), "AUTO", None), 0)
-        self.assertEqual([call.args[1] for call in setup.call_args_list], ["openvino", "cpu", "openvino"])
+        self.assertEqual([call.args[1] for call in setup.call_args_list], ["vulkan", "cpu", "vulkan"])
         self.assertEqual(cpu.generate.call_count, 2)
         errors = [call.args[0]["code"] for call in emit.call_args_list if call.args[0]["type"] == "error"]
         self.assertEqual(errors, [OUT_OF_MEMORY])
@@ -738,7 +751,10 @@ class GGUFCompletionTests(unittest.TestCase):
                     patch.dict(os.environ, {"FERN_GGUF_RUNTIME_ROOT": "scratch"}),
                     patch("text_generation_worker.sys.platform", "win32"),
                     patch("text_generation_worker.sys.stdin", stream),
+                    patch("text_generation_worker._prefers_vulkan_for_non_intel_gpu", return_value=False),
                     patch("text_generation_worker.emit") as emit,
+                    patch("gguf_runtime.find_installed_runtime",
+                          side_effect=lambda _root, backend, **_kw: Path("llama-ov") if backend == "openvino" else None),
                     patch("gguf_runtime.ensure_runtime", return_value=Path("llama-server")) as setup,
                     patch("gguf_runtime.GGUFServer", side_effect=engines),
                 ):
@@ -1048,16 +1064,53 @@ class VulkanRuntimeTests(unittest.TestCase):
             with patch("gguf_runtime.sys.platform", "win32"), \
                  patch("gguf_runtime.runtime_supported", return_value=True), \
                  patch("gguf_runtime.download_file", side_effect=download) as fetch:
+                existing = ensure_runtime(root, "vulkan", Mock(), architecture="qwen3")
+                self.assertEqual(existing.parent.name, "llama-b12498-vulkan")
                 qwen4 = ensure_runtime(root, "vulkan", Mock(), architecture="qwen4exp")
                 self.assertEqual(qwen4.parent.name, "llama-b12974-vulkan")
                 self.assertTrue(fetch.call_args.args[0].endswith("/b12974/llama-b12974-bin-win-vulkan-x64.zip"))
                 self.assertEqual(fetch.call_args.args[2]["size"], 38599402)
                 self.assertEqual(ensure_runtime(root, "cpu", Mock(), architecture="qwen4exp"), qwen4)
-                fetch.assert_called_once()
-                existing = ensure_runtime(root, "vulkan", Mock(), architecture="qwen3")
-                self.assertEqual(existing.parent.name, "llama-b12498-vulkan")
+                self.assertTrue(existing.is_file())
                 self.assertTrue(qwen4.is_file())
                 self.assertEqual(fetch.call_count, 2)
+
+    def test_reuses_existing_working_runtime_across_build_updates_and_blocks_chat_download(self) -> None:
+        from gguf_runtime import RuntimeMissingError, find_installed_runtime, inspect_runtime_status
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("gguf_runtime.sys.platform", "win32"), \
+                 patch("gguf_runtime.runtime_supported", return_value=True), \
+                 patch("gguf_runtime.download_file") as fetch:
+                # Without any runtime on disk, allow_download=False raises RuntimeMissingError.
+                self.assertFalse(inspect_runtime_status(root)["runtimeReady"])
+                with self.assertRaises(RuntimeMissingError) as missing:
+                    ensure_runtime(root, "vulkan", Mock(), allow_download=False)
+                self.assertEqual(missing.exception.code, "runtime-missing")
+                fetch.assert_not_called()
+
+                # Place an older working Vulkan build on disk (simulating a Fern update).
+                older = root / "llama-b11900-vulkan"
+                older.mkdir(parents=True)
+                (older / "llama-server.exe").write_bytes(b"server")
+                (older / "ggml-vulkan.dll").write_bytes(b"backend")
+                (older / ".fern-runtime.json").write_text(
+                    json.dumps({"llama-server.exe": 6, "ggml-vulkan.dll": 7}), encoding="utf-8"
+                )
+
+                # Must reuse the existing working build without downloading!
+                found = find_installed_runtime(root, "vulkan", architecture="gemma4")
+                self.assertEqual(found, older / "llama-server.exe")
+                reused = ensure_runtime(root, "vulkan", Mock(), architecture="gemma4", allow_download=False)
+                self.assertEqual(reused, older / "llama-server.exe")
+                self.assertTrue(inspect_runtime_status(root, architecture="gemma4")["runtimeReady"])
+                # CPU mode on Windows also reuses the installed Vulkan archive.
+                self.assertEqual(ensure_runtime(root, "cpu", Mock(), allow_download=False), older / "llama-server.exe")
+                fetch.assert_not_called()
+
+                # Qwen4 still requires >= b12974, so older b11900 is not enough for qwen4exp.
+                self.assertIsNone(find_installed_runtime(root, "vulkan", architecture="qwen4exp"))
+                self.assertFalse(inspect_runtime_status(root, architecture="qwen4exp")["runtimeReady"])
 
     @unittest.skipIf(os.name == "nt", "requires Unix permissions and symlinks")
     def test_linux_tar_preserves_executable_and_repairs_shared_library(self) -> None:

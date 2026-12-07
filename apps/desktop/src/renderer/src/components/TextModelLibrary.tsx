@@ -122,7 +122,7 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
               : !gguf && <><dt>Files</dt><dd>Fern prepares the tokenizer and detokenizer</dd></>}
           </dl>}
           {isExpanded && needsRepair && !installing && !paused && <p>Fern checks the download and replaces files that are missing or damaged.</p>}
-          {isExpanded && showRequirements && gguf && <p>Fern may download the GGUF runtime on first use.</p>}
+          {isExpanded && showRequirements && gguf && <p>Fern installs the GGUF runtime alongside the model.</p>}
           <ModelStatus installed={model.installed && readiness?.usable !== false && !installing && !paused} role="status">
             {paused ? repairing ? "Repair paused" : "Download paused" :
               installing ? install.phase || (repairing ? "Repairing…" : "Installing…") :
@@ -177,6 +177,9 @@ export function TextModelLibrary({ studio, recommendedId, onOpenDiscover, onEdit
           }}>
           {managed ? "Delete this download from disk? Your chats and drafts stay." : "Unlink this model? Its files stay on disk."}
         </InlineConfirmation> : <div className="models-installed-actions">
+          {readiness.runtimeMissing && <Button variant="primary" disabled={busy}
+            aria-label={`Install runtime for ${model.name}`}
+            onClick={() => void studio.installRuntime(model.id, model.runtimeBackend ?? undefined)}>Install runtime</Button>}
           {canRelinkTextModel(status, model) && <Button variant="secondary" aria-disabled={busy || undefined}
             aria-label={`Locate files for ${model.name}`} onClick={async () => {
               if (!busy && await studio.importModel("gguf", model.id)) heading.current?.focus({ preventScroll: true });

@@ -15,7 +15,9 @@ from typing import Any, TypeVar
 
 from chat_documents import add_document_context
 from chat_context import MAX_CHAT_IMAGE_PIXELS, OPENVINO_CHAT_CHARACTER_LIMIT
-from text_runtime_errors import ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavailable, has_memory_failure, text_runtime_error_code
+from text_runtime_errors import (
+    ChatImageReadError, OUT_OF_MEMORY, RUNTIME_MISSING, TextGpuUnavailable, has_memory_failure, text_runtime_error_code,
+)
 
 
 PREFIX = "FERN_TEXT_EVENT:"
@@ -117,7 +119,8 @@ def _effective_gguf_load_options(options: dict[str, Any]) -> dict[str, Any]:
 def run_gguf(file: Path, device: str, projector: Path | None) -> int:
     from chat_context import DEFAULT_CONTEXT_SIZE, RECENT_IMAGE_HISTORY_LENGTH
     from gguf_runtime import (
-        CompletionCancellation, GGUFComputeError, GGUFServer, QWEN4_GGUF_ARCHITECTURE, ensure_runtime, windows_arc_b390,
+        CompletionCancellation, GGUFComputeError, GGUFServer, QWEN4_GGUF_ARCHITECTURE,
+        ensure_runtime, find_installed_runtime, windows_arc_b390,
     )
 
     runtime_root = Path(os.environ["FERN_GGUF_RUNTIME_ROOT"])
@@ -140,6 +143,8 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 load_only = request.get("op") == "load"
                 if not load_only and request.get("op") != "generate":
                     raise ValueError("Unsupported text worker request.")
+                # Never download runtimes after a chat message has been sent.
+                allow_runtime_download = bool(load_only and request.get("allowRuntimeDownload"))
                 raw_messages = request.get("messages")
                 if not load_only:
                     if not isinstance(raw_messages, list) or not raw_messages:
@@ -194,23 +199,33 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                     backend = "vulkan"
                 elif vision:
                     # The pinned OpenVINO build cannot prefill Gemma 4 vision.
+                    preferred_vulkan = requires_vulkan = True
                     backend = "vulkan"
-                elif same_configuration and server.backend == "vulkan":
-                    # The vision runtime also handles plain text. Keep its model loaded.
-                    backend = "vulkan"
-                elif sys.platform == "win32" and architecture in ("gemma4", "gpt-oss", "qwen2"):
-                    if arc_b390 is None:
-                        arc_b390 = windows_arc_b390()
-                    preferred_vulkan = arc_b390
-                    # On the B390, the pinned OpenVINO engine crashed warming up GPT-OSS
-                    # and corrupted Qwen2.5 replies with partial offload.
-                    requires_vulkan = preferred_vulkan and architecture in ("gpt-oss", "qwen2")
-                    backend = "vulkan" if preferred_vulkan else ("vulkan" if _prefers_vulkan_for_non_intel_gpu() else "openvino")
-                elif _prefers_vulkan_for_non_intel_gpu():
-                    preferred_vulkan = True
-                    backend = "vulkan"
+                elif same_configuration and server.backend in ("vulkan", "openvino"):
+                    # Keep the active GPU backend warm across follow-up turns.
+                    backend = server.backend
+                    preferred_vulkan = backend == "vulkan"
                 else:
-                    backend = "openvino"
+                    # Prefer Vulkan by default on Windows and Linux for fast startup
+                    # (5-12s vs 60+s OpenVINO graph warmup) and unified text + vision support.
+                    # If a user only has an existing OpenVINO runtime installed from a prior
+                    # Fern version, preserve it instead of breaking a working model.
+                    if sys.platform == "win32" and architecture in ("gpt-oss", "qwen2"):
+                        if arc_b390 is None:
+                            arc_b390 = windows_arc_b390()
+                        requires_vulkan = bool(arc_b390)
+                    has_vulkan = find_installed_runtime(runtime_root, "vulkan", architecture=architecture) is not None
+                    has_openvino = (
+                        not requires_vulkan
+                        and not has_vulkan
+                        and not _prefers_vulkan_for_non_intel_gpu()
+                        and find_installed_runtime(runtime_root, "openvino", architecture=architecture) is not None
+                    )
+                    if has_openvino:
+                        backend = "openvino"
+                    else:
+                        preferred_vulkan = True
+                        backend = "vulkan"
                 requested_projector = projector if vision else None
 
                 def complete(engine: str, reuse: bool) -> dict[str, Any]:
@@ -235,7 +250,10 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
 
                         emit({"type": "phase", "stage": "setting-up-runtime"})
                         setup_started = time.perf_counter()
-                        executable = ensure_runtime(runtime_root, engine, setup_progress, architecture=architecture)
+                        executable = ensure_runtime(
+                            runtime_root, engine, setup_progress,
+                            architecture=architecture, allow_download=allow_runtime_download,
+                        )
                         load_timing["runtimeSetupMs"] = (time.perf_counter() - setup_started) * 1000
                         load_started = time.perf_counter()
                         server = GGUFServer(
@@ -272,7 +290,10 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                 except InterruptedError:
                     raise
                 except (OSError, RuntimeError) as error:
-                    out_of_memory = text_runtime_error_code(error) == OUT_OF_MEMORY
+                    error_code = text_runtime_error_code(error)
+                    if error_code == RUNTIME_MISSING:
+                        raise
+                    out_of_memory = error_code == OUT_OF_MEMORY
                     if out_of_memory and target == "GPU" and server is None and allow_cpu_fallback:
                         cancellation.check()
                         target = "CPU"
@@ -280,13 +301,11 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                         result = complete("cpu", False)
                     elif preferred_vulkan and server is None and not out_of_memory:
                         cancellation.check()
-                        if requires_vulkan:
-                            if not allow_cpu_fallback:
-                                raise
-                            target = "CPU"
-                            startup_phase("setting-up-runtime", "Vulkan GPU unavailable. Falling back to CPU…")
-                            result = complete("cpu", False)
-                        else:
+                        can_try_openvino = (
+                            not requires_vulkan
+                            and (allow_runtime_download or find_installed_runtime(runtime_root, "openvino", architecture=architecture) is not None)
+                        )
+                        if can_try_openvino:
                             arc_b390 = False
                             startup_phase("setting-up-runtime", "Vulkan setup failed. Trying OpenVINO…")
                             try:
@@ -298,18 +317,32 @@ def run_gguf(file: Path, device: str, projector: Path | None) -> int:
                                     result = complete("cpu", False)
                                 else:
                                     raise
+                        elif allow_cpu_fallback:
+                            target = "CPU"
+                            startup_phase("setting-up-runtime", "Vulkan GPU unavailable. Falling back to CPU…")
+                            result = complete("cpu", False)
+                        else:
+                            raise
                     elif backend == "openvino" and target == "GPU" and server is None and not out_of_memory:
                         cancellation.check()
-                        startup_phase("setting-up-runtime", "OpenVINO GPU unavailable. Trying Vulkan…")
-                        try:
-                            result = complete("vulkan", False)
-                        except (OSError, RuntimeError):
-                            if allow_cpu_fallback:
-                                target = "CPU"
-                                startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
-                                result = complete("cpu", False)
-                            else:
-                                raise
+                        can_try_vulkan = allow_runtime_download or find_installed_runtime(runtime_root, "vulkan", architecture=architecture) is not None
+                        if can_try_vulkan:
+                            startup_phase("setting-up-runtime", "OpenVINO GPU unavailable. Trying Vulkan…")
+                            try:
+                                result = complete("vulkan", False)
+                            except (OSError, RuntimeError):
+                                if allow_cpu_fallback:
+                                    target = "CPU"
+                                    startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
+                                    result = complete("cpu", False)
+                                else:
+                                    raise
+                        elif allow_cpu_fallback:
+                            target = "CPU"
+                            startup_phase("setting-up-runtime", "No compatible GPU found. Falling back to CPU…")
+                            result = complete("cpu", False)
+                        else:
+                            raise
                     elif (isinstance(error, GGUFComputeError) and backend == "openvino" and target == "GPU"
                           and not cancellation.streaming
                           and "argument shapes are inconsistent" in server.runtime_log_tail(after=log_offset or 0).lower()):
@@ -444,7 +477,9 @@ def run(model_path: str, device: str, projector_path: str = "") -> int:
             def runtime_progress(text: str) -> None:
                 emit({"type": "phase", "stage": "setting-up-runtime", "text": text})
 
-            packages = qwen4_openvino.ensure_runtime(qwen4_openvino.runtime_root(), runtime_progress)
+            packages = qwen4_openvino.ensure_runtime(
+                qwen4_openvino.runtime_root(), runtime_progress, allow_download=False,
+            )
             sys.path.insert(0, str(packages))
             runtime_setup_ms = (time.perf_counter() - setup_started) * 1000
         emit({"type": "phase", "stage": "selecting-device"})

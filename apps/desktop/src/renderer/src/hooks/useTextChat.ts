@@ -6,6 +6,7 @@ import {
   fetchTextStatus,
   inspectChatImage,
   installTextModel,
+  installTextRuntime,
   loadTextModel,
   pauseTextModelDownload,
   recoverChatImage,
@@ -520,7 +521,8 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
   const watchedThreadId = watchedJobId ? status.job.threadId : null;
   const attachmentReady = ready && storageReady;
   const savingAttachment = [...attachmentStates.values()].some((attachment) => attachment.status === "saving");
-  const busy = !!modelAction || attachingDocument || submitting || responding || isTextModelInstalling(status.modelInstall);
+  const busy = !!modelAction || attachingDocument || submitting || responding
+    || isTextModelInstalling(status.modelInstall) || status.runtimeInstall?.status === "installing";
 
   useEffect(() => {
     let mounted = true;
@@ -1274,7 +1276,12 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
       ? null : current);
   }, [updateThread]);
 
-  const loadModel = useCallback(async (threadId: string, settings?: ChatModelLoadSettings, loadSlotId?: "slot-b") => {
+  const loadModel = useCallback(async (
+    threadId: string,
+    settings?: ChatModelLoadSettings,
+    loadSlotId?: "slot-b",
+    deviceOverride?: "AUTO" | "CPU",
+  ) => {
     const status = statusRef.current;
     if (!ready || busy || !statusLoaded || statusError || !status.supportsModelLoad
       || modelActionRef.current || submission.current) return;
@@ -1283,6 +1290,13 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const modelId = settings?.modelId ?? resolveTextModel(status, thread);
     const model = status.models.find((item) => item.id === modelId && item.installed);
     if (!model || textRuntimeIssue(status, model)) return;
+    if (model.runtimeReady === false) {
+      setActionError(
+        model.runtimeMissingReason ?? `Install the ${model.runtimeLabel ?? "required"} runtime before loading this model.`,
+        threadId, "model-load", model.id, "runtime-missing",
+      );
+      return;
+    }
     const configuration = settings ? { ...thread, ...settings } : thread;
     const loadIssue = model.format === "gguf" && ggufLoadSettingsIssue(configuration.loadOptions);
     if (loadIssue) {
@@ -1300,7 +1314,7 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     try {
       const accepted = await loadTextModel({
         requestId, threadId, modelId: model.id, contextSize,
-        device: computeDevice === "CPU" ? "CPU" : "AUTO",
+        device: deviceOverride ?? (computeDevice === "CPU" ? "CPU" : "AUTO"),
         loadOptions, loadSlotId,
       });
       acceptJob(accepted, receipt);
@@ -1332,6 +1346,27 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     setActionError(job.error || "Could not load this model.", job.threadId ?? undefined, "model-load", job.modelId ?? undefined,
       textFailureCode(job.errorCode, job.error));
   }, [modelLoadAttempts, setActionError, status.job]);
+
+  const installRuntime = useCallback(async (modelId?: string, backend?: string) => {
+    if (modelActionRef.current) return false;
+    modelActionRef.current = true;
+    setModelAction("Installing runtime…");
+    setActionError(null);
+    try {
+      const result = await installTextRuntime({ modelId, backend });
+      invalidatePoll();
+      setStatus(result);
+      setStatusError(null);
+      setRefreshKey((value) => value + 1);
+      return true;
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not start runtime installation.");
+      return false;
+    } finally {
+      modelActionRef.current = false;
+      setModelAction(null);
+    }
+  }, [invalidatePoll, setActionError, setStatus]);
 
   const installRecommendedModel = useCallback(async (id: string, repair = false) => {
     if (modelActionRef.current) return;
@@ -1398,6 +1433,16 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
     const runtimeIssue = textRuntimeIssue(status, model);
     if (runtimeIssue) {
       setActionError(runtimeIssue, thread.id);
+      return;
+    }
+    if (model.runtimeReady === false && !residentTextModel(status, model.id)) {
+      setActionError(
+        model.runtimeMissingReason ?? `Install the ${model.runtimeLabel ?? "required"} runtime in the model loader before sending a message.`,
+        thread.id,
+        "model-load",
+        model.id,
+        "runtime-missing",
+      );
       return;
     }
     const loadIssue = model.format === "gguf" && ggufLoadSettingsIssue(thread.loadOptions);
@@ -1879,6 +1924,6 @@ export function useTextChat(ready: boolean, computeDevice: "GPU" | "CPU" = "GPU"
         && (status.job.id === stoppingId || status.job.phase === "Stopping generation…"),
     newThread, handoffQuickChat, selectThread, copyThread, exportTranscript, resetWorkspace, renameThread, archiveThread, deleteThread, deleteMessage,
     messageDeletions, undoMessageDeletion, dismissMessageDeletion,
-    updateThread, importModel, deleteModel, loadModel, unloadModel, installRecommendedModel, pauseRecommendedModel, attachImages, clearAttachment, send, retry, continueReply, retryInspection, selectReply, revisePrompt, restorePromptVersion, stop, refresh, refreshModels, selectModel, setDevice,
+    updateThread, importModel, deleteModel, loadModel, unloadModel, installRuntime, installRecommendedModel, pauseRecommendedModel, attachImages, clearAttachment, send, retry, continueReply, retryInspection, selectReply, revisePrompt, restorePromptVersion, stop, refresh, refreshModels, selectModel, setDevice,
   };
 }

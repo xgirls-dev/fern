@@ -111,13 +111,13 @@
     "folder": "wan-turbo-intel-vulkan",
     "repo": "xgirls/Wan2.2-TI2V-5B-Turbo-Intel-Vulkan",
     "revision": "9806f497503361492c26f9d87d48b515ba0878ec",
-    "description": "Fast text-to-video and image-to-video with the full Wan 2.2 VAE.",
+    "description": "Fast text-to-video and image-to-video with fast TAEHV decoding.",
     "category": "video",
     "generationDevices": ["INTEL_GPU"],
-    "downloadIncludes": ["UMT5 text encoder", "VAE"],
+    "downloadIncludes": ["UMT5 text encoder", "Fast TAEHV video decoder"],
     "runtimeBackend": "Vulkan",
     "quantization": "Q4_0 \u00b7 Vulkan",
-    "memoryGiB": 10,
+    "memoryGiB": 8,
     "defaultWidth": 544,
     "defaultHeight": 704,
     "defaultSteps": 6,
@@ -137,13 +137,13 @@
     "preset": {
       "flow_shift": 8,
       "scheduler": "simple",
-      "gpu_budget_gib": 10,
-      "vae_tile_size": 256
+      "gpu_budget_gib": 8,
+      "vae_tile_size": 128
     },
     "assets": {
       "diffusion": "Wan2_2-TI2V-5B-Turbo-Q4_0.gguf",
       "t5": "umt5-xxl-encoder-Q4_K_M.gguf",
-      "vae": "wan2.2_vae.safetensors"
+      "tae": "taew2_2.safetensors"
     },
     "files": [
       {
@@ -159,10 +159,10 @@
         "url": "https://huggingface.co/off-grid-ai/Video-Companions-GGUF/resolve/18b5ae5e93799acd6cd20819f898ff60f4b822d1/umt5-xxl-encoder-Q4_K_M.gguf"
       },
       {
-        "path": "wan2.2_vae.safetensors",
-        "size": 1409400960,
-        "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156",
-        "url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors"
+        "path": "taew2_2.safetensors",
+        "size": 22848048,
+        "sha256": "b84609b2a133d48434bd9636bfcb44bf05168dc436e2d3cecf26256faa1f5325",
+        "url": "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_2.safetensors"
       }
     ],
     "frames": 33,

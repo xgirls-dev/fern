@@ -155,8 +155,10 @@ try {
   await newThread("Chat");
   await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeFocused();
   await page.getByRole("button", { name: /^Text model:/ }).click();
-  await page.getByRole("dialog", { name: "Chat model loader" }).getByRole("button", { name: "Browse models", exact: true }).click();
-  await page.getByRole("heading", { name: "Text models", exact: true }).waitFor();
+  const modelLoader = page.getByRole("dialog", { name: "Chat model loader" });
+  await modelLoader.getByRole("button", { name: "Browse models", exact: true }).click();
+  await expect(modelLoader.getByRole("tab", { name: /Install/ })).toHaveAttribute("aria-selected", "true");
+  await expect(modelLoader.getByText("Add local model files", { exact: true })).toBeVisible();
   assert.deepEqual(errors, []);
   console.log("Navigation, Models view, single sidebar scroll, readable model items, multi-reference order/removal/persistence, and incompatible-model handling passed.");
 } finally { await close(); }

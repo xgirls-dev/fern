@@ -4,6 +4,7 @@ import { DiceFiveIcon as Dices } from "@phosphor-icons/react/dist/csr/DiceFive";
 import { ImagesSquareIcon as ImagePlus } from "@phosphor-icons/react/dist/csr/ImagesSquare";
 import { ImageBrokenIcon } from "@phosphor-icons/react/dist/csr/ImageBroken";
 import { MagicWandIcon as MagicWand } from "@phosphor-icons/react/dist/csr/MagicWand";
+import { PencilSimpleIcon as Pencil } from "@phosphor-icons/react/dist/csr/PencilSimple";
 import { SlidersHorizontalIcon as SlidersHorizontal } from "@phosphor-icons/react/dist/csr/SlidersHorizontal";
 import { XIcon as X } from "@phosphor-icons/react/dist/csr/X";
 import { ArrowLeftIcon as ArrowLeft } from "@phosphor-icons/react/dist/csr/ArrowLeft";
@@ -29,7 +30,7 @@ import {
   togglePromptModifier,
   type QuickModifierGroup,
 } from "./ui/Composer";
-import { Button, IconButton, Input } from "./ui/controls";
+import { Button, IconButton, Input, Textarea } from "./ui/controls";
 import { Popover } from "./ui/Popover";
 import { TooltipIconButton, TooltipScope } from "./ui/Tooltip";
 
@@ -68,6 +69,9 @@ interface PromptComposerProps {
   settings: StudioSettings;
   installedModels?: ComposerModel[];
   hasTextModel?: boolean;
+  hasLoadedTextModel?: boolean;
+  loadedTextModelName?: string;
+  onOpenModelLoader?: () => void;
   referenceImages: ReferenceAttachment[];
   restoringReferences: boolean;
   running: boolean;
@@ -83,11 +87,17 @@ interface PromptComposerProps {
   onManageModels: () => void;
 }
 
+const DEFAULT_ENHANCER_HINT =
+  "Rewrite the user's image prompt into a vivid, detailed visual prompt for an AI image generator. Preserve subject and intent, adding lighting, composition, texture, color palette, and style details. Return only the prompt.";
+
 export function PromptComposer({
   onReferenceBusy,
   settings,
   installedModels,
   hasTextModel = false,
+  hasLoadedTextModel = false,
+  loadedTextModelName,
+  onOpenModelLoader,
   referenceImages,
   restoringReferences,
   running,
@@ -105,14 +115,17 @@ export function PromptComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const replacementSlot = useRef<number | null>(null);
   const promptInput = useRef<HTMLTextAreaElement>(null);
+  const enhancerPromptInput = useRef<HTMLTextAreaElement>(null);
   const preSpecialSettings = useRef<Pick<StudioSettings, "width" | "height" | "steps" | "guidance" | "batchSize" | "device"> | null>(null);
   const [seedDraft, setSeedDraft] = useState(String(settings.seed));
   const [seedPopoverOpen, setSeedPopoverOpen] = useState(false);
+  const [enhancerPopoverOpen, setEnhancerPopoverOpen] = useState(false);
   const [modifiersOpen, setModifiersOpen] = useState(false);
   const composerSurface = useRef<HTMLElement>(null);
   const composerToolbar = useRef<HTMLDivElement>(null);
   const seedInput = useRef<HTMLInputElement>(null);
   const hasReferences = referenceImages.length > 0;
+  const hasCustomEnhancerPrompt = Boolean(settings.enhancerSystemPrompt?.trim());
   const generateModifier = window.studio.platform === "darwin" ? "Cmd" : "Ctrl";
   const submitStatus = running ? "Generation in progress"
     : checkingPreviousRender ? "Checking previous render"
@@ -136,14 +149,21 @@ export function PromptComposer({
     }
     setEnhancing(true);
     try {
-      const result = await enhanceImagePrompt(trimmed);
+      const result = await enhanceImagePrompt(trimmed, settings.enhancerSystemPrompt);
       if (result.prompt && result.prompt !== trimmed) {
         onSettingsChange({ prompt: result.prompt });
-        notify(result.source === "llm" ? "Prompt enhanced with local model." : "Prompt enhanced.");
+        const modelLabel = result.modelName ? ` with ${result.modelName}` : " with local model";
+        notify(result.source === "llm" ? `Prompt enhanced${modelLabel}.` : "Prompt enhanced.");
         promptInput.current?.focus({ preventScroll: true });
       }
     } catch (error) {
-      notify(error instanceof Error ? error.message : "Could not enhance prompt.", "error");
+      const message = error instanceof Error ? error.message : "Could not enhance prompt.";
+      const needsModelLoad = /no text model is loaded|load a text model/i.test(message);
+      notify(
+        message,
+        "error",
+        needsModelLoad && onOpenModelLoader ? { label: "Load model", run: onOpenModelLoader } : undefined,
+      );
     } finally {
       setEnhancing(false);
     }
@@ -160,7 +180,7 @@ export function PromptComposer({
     !loadingReference;
 
   const promptLong =
-    settings.prompt.length >= 140 || settings.prompt.split("\n").length >= 3;
+    settings.prompt.length >= 90 || settings.prompt.split("\n").length >= 3;
 
   const openReferencePicker = (index: number | null = null) => {
     if (!fileInput.current) return;
@@ -333,7 +353,7 @@ export function PromptComposer({
               </TooltipIconButton>
               <div className="seed-popover-anchor ui-composer-tool-wrap">
                 <Popover label="Seed settings" className="seed-popover" side="top" anchor={composerSurface}
-                  open={seedPopoverOpen} onOpenChange={(open) => { setSeedPopoverOpen(open); if (open) setModifiersOpen(false); }} initialFocus={seedInput}
+                  open={seedPopoverOpen} onOpenChange={(open) => { setSeedPopoverOpen(open); if (open) { setModifiersOpen(false); setEnhancerPopoverOpen(false); } }} initialFocus={seedInput}
                   triggerTooltip={settings.seedLocked ? `Fixed seed · ${settings.seed}` : "Seed settings"}
                   trigger={<IconButton className="composer-settings" aria-label="Seed settings" data-active={settings.seedLocked || undefined}>
                     <Dices size={16} aria-hidden="true" />
@@ -395,7 +415,9 @@ export function PromptComposer({
                     ? "Download a text model in Models to enhance prompts"
                     : enhancing
                       ? "Enhancing prompt…"
-                      : "Enhance prompt"
+                      : hasLoadedTextModel
+                        ? `Enhance prompt${loadedTextModelName ? ` with ${loadedTextModelName}` : ""}`
+                        : "Enhance prompt (load a text model in the top bar first)"
                 }
                 aria-label="Enhance prompt"
                 disabled={!hasTextModel || enhancing || running || submitting || !settings.prompt.trim()}
@@ -407,6 +429,84 @@ export function PromptComposer({
                   <MagicWand size={16} aria-hidden="true" />
                 )}
               </TooltipIconButton>
+              <div className="ui-composer-tool-wrap">
+                <Popover
+                  label="Prompt enhancer system prompt"
+                  className="enhancer-popover"
+                  side="top"
+                  anchor={composerSurface}
+                  open={enhancerPopoverOpen}
+                  onOpenChange={(open) => {
+                    setEnhancerPopoverOpen(open);
+                    if (open) {
+                      setSeedPopoverOpen(false);
+                      setModifiersOpen(false);
+                    }
+                  }}
+                  initialFocus={enhancerPromptInput}
+                  triggerTooltip={hasCustomEnhancerPrompt ? "Prompt enhancer system prompt (custom)" : "Prompt enhancer system prompt"}
+                  trigger={
+                    <IconButton
+                      className="composer-tool"
+                      aria-label="Prompt enhancer system prompt"
+                      data-active={hasCustomEnhancerPrompt || undefined}
+                    >
+                      <Pencil size={15} aria-hidden="true" />
+                    </IconButton>
+                  }
+                >
+                  <div className="enhancer-popover-header">
+                    <strong>Prompt enhancer instructions</strong>
+                    <span>
+                      System prompt sent to your loaded LLM{loadedTextModelName ? ` (${loadedTextModelName})` : ""} when enhancing image prompts.
+                    </span>
+                  </div>
+                  <Textarea
+                    ref={enhancerPromptInput}
+                    className="enhancer-popover-textarea"
+                    aria-label="Prompt enhancer system prompt"
+                    placeholder={DEFAULT_ENHANCER_HINT}
+                    maxLength={4000}
+                    value={settings.enhancerSystemPrompt ?? ""}
+                    onChange={(event) => onSettingsChange({ enhancerSystemPrompt: event.target.value })}
+                  />
+                  <div className="enhancer-popover-actions">
+                    <Button
+                      variant="ghost"
+                      className="ui-button--sm"
+                      disabled={!hasCustomEnhancerPrompt}
+                      onClick={() => onSettingsChange({ enhancerSystemPrompt: "" })}
+                    >
+                      Reset to default
+                    </Button>
+                    {!hasLoadedTextModel && onOpenModelLoader ? (
+                      <Button
+                        variant="secondary"
+                        className="ui-button--sm"
+                        onClick={() => {
+                          setEnhancerPopoverOpen(false);
+                          onOpenModelLoader();
+                        }}
+                      >
+                        Load model
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        className="ui-button--sm"
+                        disabled={!hasTextModel || enhancing || running || submitting || !settings.prompt.trim()}
+                        onClick={() => {
+                          setEnhancerPopoverOpen(false);
+                          void handleEnhancePrompt();
+                        }}
+                      >
+                        Enhance now
+                      </Button>
+                    )}
+                  </div>
+                </Popover>
+                {hasCustomEnhancerPrompt ? <span className="ui-composer-tool-dot" aria-hidden="true" /> : null}
+              </div>
               <ComposerQuickMenu
                 label="Prompt modifiers"
                 title="Prompt craft"
@@ -416,7 +516,7 @@ export function PromptComposer({
                 disabled={running || submitting}
                 anchor={composerSurface}
                 open={modifiersOpen}
-                onOpenChange={(open) => { setModifiersOpen(open); if (open) setSeedPopoverOpen(false); }}
+                onOpenChange={(open) => { setModifiersOpen(open); if (open) { setSeedPopoverOpen(false); setEnhancerPopoverOpen(false); } }}
                 onToggle={(value) => {
                   onSettingsChange({ prompt: togglePromptModifier(settings.prompt, value) });
                   promptInput.current?.focus({ preventScroll: true });

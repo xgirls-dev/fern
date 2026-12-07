@@ -110,6 +110,9 @@ function loadSettings(): StudioSettings {
       seed: merged.seed,
       batchSize: merged.batchSize,
       seedLocked: merged.seedLocked,
+      ...(typeof merged.enhancerSystemPrompt === "string" && merged.enhancerSystemPrompt.trim()
+        ? { enhancerSystemPrompt: merged.enhancerSystemPrompt.slice(0, 4000) }
+        : {}),
       theme: merged.theme,
       loras: Array.isArray(merged.loras) ? merged.loras.filter((item) => item && typeof item.path === "string" && Number.isFinite(item.strength) && typeof item.enabled === "boolean").slice(0, 4) : [],
       lorasByModel: merged.lorasByModel,

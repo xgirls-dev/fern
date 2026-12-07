@@ -920,11 +920,12 @@ export function App() {
       <ProgressLabel>{text.storageReady ? "Opening chat…" : "Opening chats…"}</ProgressLabel>
     </span>}
   </div> : null;
-  const residentModel = !text.statusError ? text.status.residentModel : undefined;
+  const residentModel = !text.statusError ? (text.status.residentModel ?? text.status.residentModels?.[0]) : undefined;
   const residentEntry = residentModel
     ? text.status.models.find((item) => item.id === residentModel.modelId)
     : undefined;
   const currentChatModel = resolveTextModel(text.status, text.activeThread);
+  const currentChatModelEntry = text.status.models.find((model) => model.id === currentChatModel);
   const chatResidency = text.statusError ? undefined : residentTextModel(text.status, currentChatModel);
   const residentBackend = chatResidency
     ? chatResidency.device === "CPU"
@@ -947,11 +948,14 @@ export function App() {
   const replyStarting = text.submitting && !!text.activeThread.pendingJobId;
   const replyModelDetail = chatModelInUse
     ? text.statusError ? "Reconnecting" : chatModelPreparing ? "Loading" : "In use"
-    : replyStarting ? "Starting" : currentChatModel ? "Unloaded" : undefined;
+    : replyStarting ? "Starting"
+      : currentChatModelEntry?.runtimeReady === false ? "Runtime missing"
+        : currentChatModel ? "Not loaded" : undefined;
   const titleModelId = loadingChatModel ? loadModelId : failedLoadModelId ?? currentChatModel;
+  const ejectableModelId = chatResidency?.modelId ?? residentModel?.modelId;
   const runtimePill = {
     label: text.status.models.find((model) => model.id === titleModelId)?.name
-      ?? (loadingChatModel ? "Loading model" : "Choose a chat model"),
+      ?? (loadingChatModel ? "Loading model" : "Select a model to load"),
     detail: loadingChatModel ? loadingChatModel.stopping ? "Cancelling" : text.statusError ? "Reconnecting" : "Loading"
       : failedLoadModelId ? "Load failed" : modelIsResident ? deckLoadedCount > 1 ? `${deckLoadedCount}/2 slots` : residentBackend
         : replyModelDetail,
@@ -959,6 +963,10 @@ export function App() {
     state: loadingChatModel ? "busy" as const : modelIsResident && !failedLoadModelId ? "ready" as const : "idle" as const,
     open: !!modelLoaderThread,
     onClick: openTitleModelLoader,
+    ...(text.status.supportsModelUnload && ejectableModelId && !loadingChatModel ? {
+      onEject: () => void text.unloadModel(ejectableModelId),
+      ejectDisabled: text.busy,
+    } : {}),
   };
   const toggleComputeDevice = useCallback(() => {
     compute.updatePreference({ device: compute.device === "GPU" ? "CPU" : "GPU" });
@@ -1364,6 +1372,9 @@ export function App() {
                         onManageModels={() => openModelSetup("image")}
                         installedModels={studio.status?.installedModels}
                         hasTextModel={text.status.models.some((model) => model.installed)}
+                        hasLoadedTextModel={Boolean(residentModel)}
+                        loadedTextModelName={residentEntry?.name}
+                        onOpenModelLoader={() => openTitleModelLoader()}
                         onReferenceBusy={setReferenceBusy}
                         key={`composer-${studio.activeThread.id}`}
                         busyElsewhere={
@@ -1688,15 +1699,14 @@ export function App() {
       {modelLoader && modelLoaderThread && <ChatModelLoader key={`${modelLoader.threadId}:${modelLoader.editDefaults ? "defaults" : "chat"}:${modelLoader.modelId ?? ""}`} studio={text} thread={modelLoaderThread}
         initialModelId={modelLoader.modelId ?? (modelLoader.focusContext ? resolveTextModel(text.status, modelLoaderThread) : undefined)}
         focusContext={modelLoader.focusContext} returnFocus={modelLoader.returnFocus} editDefaults={modelLoader.editDefaults}
-        anchored={modelLoader.anchored}
+        anchored={modelLoader.anchored} initialTab={modelLoader.initialTab}
         busyElsewhere={studio.running || studio.submitting || audioBusy || video.running}
         onClose={() => setModelLoader(undefined)}
         onOpenCompute={() => { text.selectThread(modelLoaderThread.id); openChatCompute(); }}
         onBrowse={() => {
           setModelLoader(undefined);
           openModelSetup(modelLoaderThread.draftImage || modelLoaderThread.draftContextImage ? "chat-vision" : "chat", modelLoaderThread.id);
-        }}
-        onOpenDeck={() => { setModelLoader(undefined); openDeck(); }} />}
+        }} />}
       <ShortcutSheet open={shortcutSheetOpen} onClose={() => setShortcutSheetOpen(false)} />
     </div>
   );

@@ -258,6 +258,10 @@ export interface TextModel {
   bytes?: number;
   ownership?: "managed" | "linked";
   installed: boolean;
+  runtimeReady?: boolean;
+  runtimeBackend?: string | null;
+  runtimeLabel?: string | null;
+  runtimeMissingReason?: string | null;
   error?: string | null;
 }
 export type TextModelRemoval = "unlink" | "remove-download";
@@ -340,6 +344,14 @@ export interface RecommendedTextModel {
   hasPartialDownload?: boolean; repairModelId?: string | null; registeredModelId?: string | null;
 }
 
+export interface TextRuntimeInstall {
+  status: "idle" | "installing" | "complete" | "failed";
+  backend?: string | null;
+  modelId?: string | null;
+  phase?: string | null;
+  error?: string | null;
+}
+
 export interface TextRuntimeStatus {
   registryError?: string | null;
   models: TextModel[];
@@ -349,6 +361,7 @@ export interface TextRuntimeStatus {
   imageToolModels?: ChatImageModel[];
   imageToolUnavailableReasons?: Record<string, string>;
   modelInstall?: TextModelInstall;
+  runtimeInstall?: TextRuntimeInstall;
   residentModel?: TextModelResidency | null;
   residentModels?: TextSlotResidency[];
   runtimeAvailable: boolean;
@@ -607,15 +620,23 @@ export function textModelReadiness(
   status: TextRuntimeAvailability & Pick<TextRuntimeStatus, "residentModel" | "residentModels"> & { runningModelId?: string | null },
   model: TextModel,
 ) {
-  if (!model.installed) return { label: "Files unavailable", usable: false, detail: model.error ?? "Add the model files again." };
+  if (!model.installed) return { label: "Files unavailable", usable: false, runtimeMissing: false, detail: model.error ?? "Add the model files again." };
   const issue = textRuntimeIssue(status, model);
-  if (issue) return { label: "Runtime unavailable", usable: false, detail: issue };
-  if (status.runningModelId === model.id) return { label: "In use", usable: true };
+  if (issue) return { label: "Runtime unavailable", usable: false, runtimeMissing: false, detail: issue };
+  if (status.runningModelId === model.id) return { label: "In use", usable: true, runtimeMissing: false };
   const resident = residentTextModel(status, model.id);
   if (resident) {
-    return { label: "Loaded", usable: true, resident };
+    return { label: "Loaded", usable: true, runtimeMissing: false, resident };
   }
-  return { label: "Ready to load", usable: true };
+  if (model.runtimeReady === false) {
+    return {
+      label: "Runtime missing",
+      usable: false,
+      runtimeMissing: true,
+      detail: model.runtimeMissingReason ?? `Install the ${model.runtimeLabel ?? "GGUF"} runtime before loading or chatting.`,
+    };
+  }
+  return { label: "Ready to load", usable: true, runtimeMissing: false };
 }
 
 export function canRelinkTextModel(status: Pick<TextRuntimeStatus, "ggufAvailable">, model?: TextModel): model is TextModel {

@@ -1,6 +1,6 @@
 import { CaretDownIcon as ChevronDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
-import { Button, Input, Select } from "./ui/controls";
+import { Button, Input, Select, Textarea } from "./ui/controls";
 import {
   useEffect,
   useState,
@@ -460,6 +460,31 @@ export function GenerationControls({
             </div>
             <div className="field">
               <ImageStyleFields value={settings.prompt} onChange={(prompt) => onSettingsChange({ prompt })} />
+            </div>
+            <div className="field">
+              <div className="prompt-tools-header">
+                <div>
+                  <strong>Prompt enhancer system prompt</strong>
+                  <small>Custom instructions for your loaded LLM when enhancing image prompts.</small>
+                </div>
+                {settings.enhancerSystemPrompt?.trim() ? (
+                  <Button
+                    variant="ghost"
+                    className="text-action"
+                    onClick={() => onSettingsChange({ enhancerSystemPrompt: "" })}
+                  >
+                    Reset
+                  </Button>
+                ) : null}
+              </div>
+              <Textarea
+                aria-label="Prompt enhancer system prompt"
+                rows={3}
+                maxLength={4000}
+                placeholder="Leave blank to use Fern’s default visual prompt enhancer instructions."
+                value={settings.enhancerSystemPrompt ?? ""}
+                onChange={(event) => onSettingsChange({ enhancerSystemPrompt: event.target.value })}
+              />
             </div>
           </ControlSection>
 

@@ -49,6 +49,47 @@ body {
   background: var(--ghost-hover);
   border-color: var(--border-strong);
 }
+.titlebar-runtime-eject {
+  -webkit-app-region: no-drag;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 999px;
+}
+.enhancer-popover {
+  display: grid;
+  gap: 8px;
+  width: min(360px, calc(100dvw - 32px));
+  padding: 12px;
+}
+.enhancer-popover-header {
+  display: grid;
+  gap: 2px;
+}
+.enhancer-popover-header strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--foreground);
+}
+.enhancer-popover-header span {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+.enhancer-popover-textarea {
+  min-height: 96px;
+  max-height: 200px;
+  resize: vertical;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.enhancer-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .titlebar-runtime-dot {
   flex: 0 0 6px;
   width: 6px;
@@ -509,7 +550,7 @@ body {
 .text-composer .composer-submit.ui-icon-button--primary:not(.is-stop):hover:not(:disabled) { opacity: 0.86; }
 .text-composer .composer-submit.is-stop:hover:not(:disabled) { color: var(--background); }
 /* Leave the reply visible when a long draft is open at the desktop minimum height. */
-.text-composer .ui-composer-editor { min-height: 44px; }
+.text-composer .ui-composer-editor { min-height: 40px; }
 .text-composer-bottom { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .text-composer-model-controls { display: flex; flex: 1; min-width: 0; align-items: center; gap: 2px; }
 .text-composer-model-controls .composer-microphone-spinner { width: 14px; height: 14px; }

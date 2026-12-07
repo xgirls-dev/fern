@@ -54,7 +54,7 @@
 
   .ui-composer--dock .ui-composer-editor {
     min-height: 28px;
-    max-height: clamp(56px, calc(56px + (100dvh - 520px) / 2), 160px);
+    max-height: 68px;
     padding: 1px 4px 4px;
   }
 
@@ -131,9 +131,9 @@
   width: 100%;
   min-width: 0;
   min-height: 36px;
-  max-height: clamp(72px, calc(72px + (100dvh - 520px) / 2), 200px);
+  max-height: 84px;
   margin: 0;
-  padding: 2px 4px 8px;
+  padding: 2px 4px 6px;
   border: 0;
   border-radius: 0;
   outline: none;
@@ -151,17 +151,21 @@
 }
 
 .ui-composer--embedded .ui-composer-editor {
-  min-height: 92px;
-  max-height: 220px;
+  min-height: 72px;
+  max-height: 112px;
   padding: 0;
   font-size: var(--text-md);
   line-height: 1.6;
 }
 
 .ui-composer.is-expanded .ui-composer-editor {
-  height: clamp(180px, 42dvh, 420px);
+  height: clamp(168px, 28dvh, 280px);
   max-height: none;
   field-sizing: fixed;
+}
+
+.ui-composer--embedded.is-expanded .ui-composer-editor {
+  height: clamp(180px, 30dvh, 300px);
 }
 
 .ui-composer-editor::placeholder {

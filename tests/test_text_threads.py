@@ -1349,6 +1349,7 @@ for line in sys.stdin:
              patch.object(self.registry, "snapshot", return_value=[vision_model]), \
              patch.object(api, "TEXT_MODEL_REGISTRY", self.registry), \
              patch.object(api, "gguf_runtime_supported", return_value=True), \
+             patch.object(api, "_model_runtime_readiness", return_value={"runtimeReady": True, "runtimeBackend": "vulkan", "runtimeLabel": "Vulkan", "runtimeMissingReason": None}), \
              patch.object(api.gallery_store, "get_image_metadata", return_value=metadata), \
              patch.object(api.gallery_store, "metadata_snapshot", return_value={"poster.png": metadata}), \
              patch.object(api.TEXT_GENERATION_WORKER, "generate", return_value={"text": "A red circle."}) as inspect, \
@@ -1819,6 +1820,49 @@ for line in sys.stdin:
                     self.assertEqual(events.read(), b"")
                 with urllib.request.urlopen(endpoint + job["threadId"], timeout=2) as finished:
                     self.assertEqual(read_frame(finished)["job"], completed)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_enhance_prompt_supports_slot_b_custom_system_prompt_and_real_errors(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), api.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/api/enhance-prompt"
+
+        def post(body):
+            req = urllib.request.Request(
+                url, data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    return resp.status, json.load(resp)
+            except urllib.error.HTTPError as err:
+                return err.code, json.load(err)
+
+        try:
+            gguf_model = {**self.model, "format": "gguf", "name": "Gemma 4 5B"}
+            slot_b_resident = {"slotId": "slot-b", "modelId": gguf_model["id"], "device": "GPU",
+                               "backend": "vulkan", "gguf": {"contextSize": 8192, "loadOptions": {}}}
+            worker_mock = Mock()
+            worker_mock.generate.return_value = {"text": "<think>plan</think>A sunlit fox in watercolor"}
+            with patch.object(self.registry, "snapshot", return_value=[gguf_model]), \
+                 patch.object(api, "TEXT_MODEL_REGISTRY", self.registry), \
+                 patch.object(api.MODEL_DECK, "is_loading", return_value=False), \
+                 patch.object(api.MODEL_DECK, "primary_resident_model", return_value=None), \
+                 patch.object(api.MODEL_DECK, "resident_models", return_value=[slot_b_resident]), \
+                 patch.object(api.MODEL_DECK, "worker_for_model", return_value=worker_mock):
+                status, data = post({"prompt": "a fox", "systemPrompt": "Use watercolor terms only."})
+                self.assertEqual(status, 200)
+                self.assertEqual(data["prompt"], "A sunlit fox in watercolor")
+                self.assertEqual(worker_mock.generate.call_args.kwargs["request"]["systemPrompt"], "Use watercolor terms only.")
+
+                # Real worker failures must surface clearly instead of claiming no model is loaded.
+                worker_mock.generate.side_effect = RuntimeError("Context overflow")
+                status, data = post({"prompt": "a fox"})
+                self.assertEqual(status, 400)
+                self.assertIn("Context overflow", data["error"])
+                self.assertNotIn("No text model is loaded", data["error"])
         finally:
             server.shutdown()
             server.server_close()

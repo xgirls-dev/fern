@@ -34,7 +34,8 @@ from chat_context import (
 )
 from text_model_download import download_file
 from text_runtime_errors import (
-    ChatImageReadError, OUT_OF_MEMORY, TextGpuUnavailable, TextRuntimeMemoryError, has_memory_failure, text_runtime_error_code,
+    ChatImageReadError, OUT_OF_MEMORY, RUNTIME_MISSING, TextGpuUnavailable, TextRuntimeMemoryError,
+    TextRuntimeMissingError, has_memory_failure, text_runtime_error_code,
 )
 from chat_documents import add_document_context
 
@@ -72,6 +73,10 @@ class VulkanDriverError(RuntimeError):
 
 class GGUFComputeError(RuntimeError):
     pass
+
+
+RuntimeMissingError = TextRuntimeMissingError
+_BUILD_NUMBER_RE = re.compile(r"^llama-b(\d+)-(.+)$")
 
 
 def windows_arc_b390() -> bool:
@@ -264,12 +269,167 @@ def _runtime_ready(install: Path, backend: str, *, packaged_metal: bool = False)
         return False
 
 
-def ensure_runtime(
-    root: Path, backend: str, progress: Callable[[str], None], *, architecture: str | None = None,
-) -> Path:
-    windows = sys.platform == "win32"
+def default_gpu_backend() -> str:
+    return "metal" if sys.platform == "darwin" else "vulkan"
+
+
+def _backend_label(backend: str) -> str:
+    return {"vulkan": "Vulkan", "metal": "Metal", "cpu": "CPU", "openvino": "OpenVINO"}.get(backend, backend)
+
+
+def _minimum_build_number(backend: str, architecture: str | None) -> int:
+    if sys.platform == "win32" and architecture == QWEN4_GGUF_ARCHITECTURE and backend in ("vulkan", "cpu"):
+        return int(_WINDOWS_QWEN4_BUILD.lstrip("b"))
+    return 0
+
+
+def _runtime_spec(
+    root: Path, backend: str, *, architecture: str | None = None,
+) -> tuple[str, str, Path, str, int, str, str]:
+    """Return (build, asset_backend, install_dir, filename, size, checksum, suffix)."""
     build = _BUILD
     asset_backend = backend
+    if sys.platform == "darwin":
+        if backend not in ("metal", "cpu"):
+            raise ValueError("Choose Metal or CPU for GGUF inference on macOS.")
+        size, checksum = _MAC_ARM64_ASSET
+        suffix = "macos-arm64"
+        install = root / f"llama-{_BUILD}-{suffix}"
+        filename = f"llama-{_BUILD}-bin-macos-arm64.tar.gz"
+        return build, asset_backend, install, filename, size, checksum, suffix
+    if sys.platform == "linux":
+        variant, size, checksum = _LINUX_ASSETS[backend]
+        suffix = f"linux-{backend}"
+        install = root / f"llama-{_BUILD}-{suffix}"
+        filename = f"llama-{_BUILD}-bin-{variant}-x64.tar.gz"
+        return build, asset_backend, install, filename, size, checksum, suffix
+    if architecture == QWEN4_GGUF_ARCHITECTURE and backend in ("vulkan", "cpu"):
+        # The Vulkan archive also includes the CPU backend for explicit CPU and fallback use.
+        build, variant, asset_backend = _WINDOWS_QWEN4_BUILD, "vulkan", "vulkan"
+        size, checksum = _WINDOWS_QWEN4_VULKAN_ASSET
+    else:
+        variant, size, checksum = _WINDOWS_ASSETS[backend]
+    install = root / f"llama-{build}-{variant}"
+    filename = f"llama-{build}-bin-win-{variant}-x64.zip"
+    return build, asset_backend, install, filename, size, checksum, variant
+
+
+def _matching_installed_builds(
+    root: Path, asset_backend: str, suffix: str, *, min_build: int = 0,
+) -> list[tuple[int, Path]]:
+    if not root.is_dir():
+        return []
+    matches: list[tuple[int, Path]] = []
+    for entry in root.iterdir():
+        if not entry.is_dir():
+            continue
+        parsed = _BUILD_NUMBER_RE.match(entry.name)
+        if not parsed or parsed.group(2) != suffix:
+            continue
+        build_num = int(parsed.group(1))
+        if build_num < min_build:
+            continue
+        if _runtime_ready(entry, asset_backend):
+            matches.append((build_num, entry))
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return matches
+
+
+def find_installed_runtime(
+    root: Path, backend: str, *, architecture: str | None = None,
+) -> Path | None:
+    """Locate an already-installed ready runtime without downloading.
+
+    Reuses the exact pinned build if present, or any compatible already-working
+    build installed on disk so Fern updates never break working models.
+    """
+    windows = sys.platform == "win32"
+    server_name = "llama-server.exe" if windows else "llama-server"
+    if sys.platform == "darwin":
+        intel_server = _intel_mac_gguf_server()
+        if intel_server is None and not apple_silicon():
+            return None
+        if backend not in ("metal", "cpu"):
+            return None
+        if intel_server is not None:
+            return intel_server
+        if backend == "metal":
+            packaged = Path(__file__).resolve().parents[1] / "runtime" / f"llama-{_BUILD}-macos-arm64-precompiled"
+            if _runtime_ready(packaged, backend, packaged_metal=True):
+                return packaged / server_name
+            # Also check any packaged precompiled build shipped alongside the app.
+            runtime_dir = Path(__file__).resolve().parents[1] / "runtime"
+            if runtime_dir.is_dir():
+                for candidate in sorted(runtime_dir.glob("llama-b*-macos-arm64-precompiled"), reverse=True):
+                    if _runtime_ready(candidate, backend, packaged_metal=True):
+                        return candidate / server_name
+    elif not runtime_supported():
+        return None
+    if backend not in ("metal", "cpu", "vulkan", "openvino"):
+        return None
+    _build, asset_backend, install, _filename, _size, _checksum, suffix = _runtime_spec(
+        root, backend, architecture=architecture,
+    )
+    if _runtime_ready(install, asset_backend):
+        return install / server_name
+    min_build = _minimum_build_number(backend, architecture)
+    for _build_num, candidate in _matching_installed_builds(root, asset_backend, suffix, min_build=min_build):
+        return candidate / server_name
+    # On Windows, any installed Vulkan archive also includes the CPU backend.
+    if windows and backend == "cpu" and asset_backend != "vulkan":
+        for _build_num, candidate in _matching_installed_builds(root, "vulkan", "vulkan", min_build=min_build):
+            return candidate / server_name
+    return None
+
+
+def runtime_installed(root: Path, backend: str, *, architecture: str | None = None) -> bool:
+    return find_installed_runtime(root, backend, architecture=architecture) is not None
+
+
+def inspect_runtime_status(
+    root: Path, *, architecture: str | None = None, device: str = "AUTO",
+) -> dict[str, Any]:
+    """Inspect whether a ready GGUF runtime is already installed for this model."""
+    if not runtime_supported():
+        return {
+            "runtimeReady": False,
+            "runtimeBackend": None,
+            "runtimeLabel": None,
+            "runtimeMissingReason": RUNTIME_PLATFORM_ERROR,
+        }
+    preferred = "cpu" if device == "CPU" else default_gpu_backend()
+    installed_path = find_installed_runtime(root, preferred, architecture=architecture)
+    active_backend = preferred
+    # If the user already had an OpenVINO GGUF runtime installed from a previous
+    # version and Vulkan isn't installed yet, keep non-Qwen4 models usable.
+    if (installed_path is None and preferred == "vulkan"
+            and architecture != QWEN4_GGUF_ARCHITECTURE
+            and sys.platform in ("win32", "linux")):
+        fallback = find_installed_runtime(root, "openvino", architecture=architecture)
+        if fallback is not None:
+            installed_path = fallback
+            active_backend = "openvino"
+    if installed_path is not None:
+        return {
+            "runtimeReady": True,
+            "runtimeBackend": active_backend,
+            "runtimeLabel": _backend_label(active_backend),
+            "runtimeMissingReason": None,
+        }
+    label = _backend_label(preferred)
+    return {
+        "runtimeReady": False,
+        "runtimeBackend": preferred,
+        "runtimeLabel": label,
+        "runtimeMissingReason": f"The GGUF {label} runtime is not installed yet.",
+    }
+
+
+def ensure_runtime(
+    root: Path, backend: str, progress: Callable[[str], None], *, architecture: str | None = None,
+    allow_download: bool = True, prefer_latest: bool = False,
+) -> Path:
+    windows = sys.platform == "win32"
     if sys.platform == "darwin":
         intel_server = _intel_mac_gguf_server()
         if intel_server is None and not apple_silicon():
@@ -282,29 +442,23 @@ def ensure_runtime(
             packaged = Path(__file__).resolve().parents[1] / "runtime" / f"llama-{_BUILD}-macos-arm64-precompiled"
             if _runtime_ready(packaged, backend, packaged_metal=True):
                 return packaged / "llama-server"
-        size, checksum = _MAC_ARM64_ASSET
-        install = root / f"llama-{_BUILD}-macos-arm64"
-        filename = f"llama-{_BUILD}-bin-macos-arm64.tar.gz"
     elif not runtime_supported():
         raise RuntimeError(RUNTIME_PLATFORM_ERROR)
-    elif sys.platform == "linux":
-        variant, size, checksum = _LINUX_ASSETS[backend]
-        install = root / f"llama-{_BUILD}-linux-{backend}"
-        filename = f"llama-{_BUILD}-bin-{variant}-x64.tar.gz"
-    else:
-        if architecture == QWEN4_GGUF_ARCHITECTURE and backend in ("vulkan", "cpu"):
-            # The Vulkan archive also includes the CPU backend for explicit CPU and fallback use.
-            build, variant, asset_backend = _WINDOWS_QWEN4_BUILD, "vulkan", "vulkan"
-            size, checksum = _WINDOWS_QWEN4_VULKAN_ASSET
-        else:
-            variant, size, checksum = _WINDOWS_ASSETS[backend]
-        install = root / f"llama-{build}-{variant}"
-        filename = f"llama-{build}-bin-win-{variant}-x64.zip"
+    build, asset_backend, install, filename, size, checksum, _suffix = _runtime_spec(
+        root, backend, architecture=architecture,
+    )
     executable = install / ("llama-server.exe" if windows else "llama-server")
     if _runtime_ready(install, asset_backend):
         return executable
+    if not prefer_latest:
+        if existing := find_installed_runtime(root, backend, architecture=architecture):
+            return existing
+    name = _backend_label(backend)
+    if not allow_download:
+        raise RuntimeMissingError(
+            f"The GGUF {name} runtime is not installed yet. Install it in the model loader before starting a chat."
+        )
     root.mkdir(parents=True, exist_ok=True)
-    name = {"vulkan": "Vulkan", "metal": "Metal", "cpu": "CPU", "openvino": "OpenVINO"}[backend]
     progress(f"Downloading the GGUF {name} runtime…")
     with tempfile.TemporaryDirectory(dir=root, prefix="gguf-runtime-") as directory:
         stage = Path(directory)
@@ -405,10 +559,11 @@ class _StartupLog:
             self.on_phase("loading-model", latest)
 
     def timings(self) -> dict[str, float]:
+        context_end = "warmup" if "warmup" in self.marks else "ready"
         spans = (
             ("memoryFitMs", "fit", "fitted"),
             ("weightLoadMs", "weights", "context"),
-            ("contextSetupMs", "context", "warmup"),
+            ("contextSetupMs", "context", context_end),
             ("postContextSetupMs", "warmup", "ready"),
         )
         timings = {metric: self.marks[end] - self.marks[start] for metric, start, end in spans
@@ -471,7 +626,7 @@ class GGUFServer:
                     str(gpu_layers), "--fit", "on" if gpu_layers == "auto" else "off",
                     "--host", "127.0.0.1", "--port", str(port), "--api-key", self.key, "--no-webui",
                     "--ctx-size", str(context_size), "--parallel", "1", "--reasoning-format", "deepseek",
-                    "--jinja", "--no-context-shift",
+                    "--jinja", "--no-context-shift", "--no-warmup",
                     # Startup phases and GPU placement are emitted at trace verbosity.
                     "--log-timestamps", "-lv", "4",
                 ]
@@ -572,6 +727,7 @@ class GGUFServer:
                     "Windows could not load Vulkan. Install or update your Intel graphics driver, then retry."
                 ) from error
         cache_key: tuple[str, int, int, str, str] | None = None
+        cache_file = Path(os.environ["FERN_GGUF_DEVICE_CACHE"]) if os.environ.get("FERN_GGUF_DEVICE_CACHE") else None
         try:
             st = executable.stat()
             cache_key = (str(executable.resolve()), st.st_mtime_ns, st.st_size, self.backend, self.device)
@@ -579,6 +735,15 @@ class GGUFServer:
                 cached_dev = _DEVICE_PROBE_CACHE.get(cache_key)
                 if cached_dev is not None:
                     return cached_dev
+                if cache_file is not None and cache_file.is_file():
+                    try:
+                        persisted = json.loads(cache_file.read_text(encoding="utf-8"))
+                        disk_key = "|".join(map(str, cache_key))
+                        if isinstance(persisted, dict) and isinstance(persisted.get(disk_key), str):
+                            _DEVICE_PROBE_CACHE[cache_key] = persisted[disk_key]
+                            return persisted[disk_key]
+                    except (OSError, ValueError):
+                        pass
         except OSError:
             pass
         result = subprocess.run(
@@ -618,6 +783,16 @@ class GGUFServer:
         if cache_key is not None:
             with _DEVICE_PROBE_CACHE_LOCK:
                 _DEVICE_PROBE_CACHE[cache_key] = selected
+                if cache_file is not None:
+                    try:
+                        existing = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.is_file() else {}
+                        if not isinstance(existing, dict):
+                            existing = {}
+                        existing["|".join(map(str, cache_key))] = selected
+                        cache_file.parent.mkdir(parents=True, exist_ok=True)
+                        cache_file.write_text(json.dumps(existing), encoding="utf-8")
+                    except (OSError, ValueError):
+                        pass
         return selected
 
     def _wait_ready(self, startup: _StartupLog | None = None) -> None:

@@ -4,7 +4,7 @@ import { fixture } from "./ui-fixture.mjs";
 
 const notebook = "text-thread-draft-position";
 const scratch = "text-thread-other-draft";
-const wrapping = "A paragraph of draft text that wraps based on the space available in the composer. ".repeat(5).trim();
+const wrapping = "A paragraph of draft text that wraps based on the space available in the composer. ".repeat(2).trim();
 const multiline = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of the draft keeps its own editing position.`).join("\n");
 const { page, state, errors, close } = await fixture({
   firstRun: true, builtRenderer: process.env.FERN_DRAFT_POSITION_BUILT === "1", viewport: { width: 1240, height: 820 },

@@ -722,7 +722,7 @@ class IntelMediaTests(unittest.TestCase):
                 restarted.start(request, lambda: None)
             runtime.generate_video.assert_called_once()
 
-    def test_wan_uses_the_full_vae_and_ltx_keeps_its_audio_option(self):
+    def test_wan_uses_fast_taehv_decode_and_ltx_keeps_its_audio_option(self):
         with tempfile.TemporaryDirectory() as directory:
             runtime = IntelMedia(Path(directory))
             event = threading.Event()
@@ -733,10 +733,10 @@ class IntelMediaTests(unittest.TestCase):
                 patch("intel_media.download_file") as download,
             ):
                 args = runtime.arguments(VIDEO_ID, event, Mock())
-                self.assertEqual(args[args.index("--vae") + 1], str(folder / "wan2.2_vae.safetensors"))
-                self.assertEqual(args[args.index("--vae-tile-size") + 1], "256")
-                self.assertEqual(args[args.index("--max-vram") + 1], "vulkan0=10")
-                self.assertNotIn("--tae", args)
+                self.assertEqual(args[args.index("--tae") + 1], str(folder / "taew2_2.safetensors"))
+                self.assertEqual(args[args.index("--vae-tile-size") + 1], "128")
+                self.assertEqual(args[args.index("--max-vram") + 1], "vulkan0=8")
+                self.assertNotIn("--vae", args)
                 self.assertEqual(ensure.call_args.args[-1], VIDEO_ID)
                 device.assert_called_once_with(runtime.runtime_for(VIDEO_ID) / "sd-cli.exe")
 
@@ -744,6 +744,58 @@ class IntelMediaTests(unittest.TestCase):
                 self.assertIn("--audio-vae", ltx_args)
                 self.assertNotIn("--audio-vae", runtime.arguments("ltx23-distilled", event, Mock(), enable_audio=False))
                 download.assert_not_called()
+
+    def test_model_manager_upgrades_existing_wan_to_taehv_without_redownloading_weights(self):
+        import hashlib
+        from model_manager import ModelManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            models = root / "models"
+            spec = {
+                "folder": "wan-turbo-intel-vulkan",
+                "repo": "example/wan",
+                "revision": "rev-taehv",
+                "files": [
+                    {"path": "diffusion.gguf", "size": 5, "sha256": hashlib.sha256(b"diff1").hexdigest(), "url": "https://example.invalid/diff"},
+                    {"path": "taew2_2.safetensors", "size": 4, "sha256": hashlib.sha256(b"tae2").hexdigest(), "url": "https://example.invalid/tae"},
+                ],
+            }
+            existing = models / spec["folder"]
+            existing.mkdir(parents=True)
+            (existing / "diffusion.gguf").write_bytes(b"diff1")
+            (existing / "wan2.2_vae.safetensors").write_bytes(b"old-slow-vae")
+            (existing / ".fern-model.json").write_text(json.dumps({"model": VIDEO_ID, "revision": "rev-taehv"}))
+
+            requested_urls = []
+
+            class FakeResponse:
+                status = 200
+                def __init__(self, data): self._data = data; self._sent = False
+                def read(self, _n=-1):
+                    if self._sent: return b""
+                    self._sent = True
+                    return self._data
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+
+            def fake_urlopen(req, timeout=20):
+                requested_urls.append(req.full_url)
+                self.assertEqual(req.full_url, "https://example.invalid/tae")
+                return FakeResponse(b"tae2")
+
+            manager = ModelManager(models)
+            manager.jobs[VIDEO_ID] = {"state": "downloading", "downloaded": 0, "error": None}
+            with (
+                patch("model_manager.model_spec", return_value=spec),
+                patch("model_manager.urllib.request.urlopen", side_effect=fake_urlopen),
+            ):
+                manager._download(VIDEO_ID, threading.Event())
+
+            self.assertEqual(requested_urls, ["https://example.invalid/tae"])
+            self.assertEqual((existing / "diffusion.gguf").read_bytes(), b"diff1")
+            self.assertEqual((existing / "taew2_2.safetensors").read_bytes(), b"tae2")
+            self.assertFalse((existing / "wan2.2_vae.safetensors").exists())
 
     def test_flux3_uses_validated_numerical_scales_on_arc_b390_only(self):
         with tempfile.TemporaryDirectory() as directory:

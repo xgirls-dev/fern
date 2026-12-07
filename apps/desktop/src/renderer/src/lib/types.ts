@@ -153,6 +153,7 @@ export interface StudioSettings {
   seed: number;
   batchSize: number;
   seedLocked: boolean;
+  enhancerSystemPrompt?: string;
   theme: "light" | "dark";
 }
 

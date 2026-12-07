@@ -15,6 +15,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
+from text_runtime_errors import TextRuntimeMissingError
+
 FORMAT = "openvino-vlm"
 MODEL_TYPES = frozenset(("qwen4_exp", "qwen4_moe"))
 RUNTIME_REVISION = "20261203"
@@ -80,6 +82,26 @@ def installed_runtime(root: Path) -> Path | None:
         return None
 
 
+def find_installed_runtime(root: Path) -> Path | None:
+    """Return the pinned runtime or any compatible already-working revision on disk."""
+    resolved = root.resolve()
+    if current := installed_runtime(resolved):
+        return current
+    parent = resolved.parent
+    if not parent.is_dir():
+        return None
+    prefix = f"{sys.platform}-"
+    candidates = sorted(
+        (entry for entry in parent.iterdir() if entry.is_dir() and entry.name.startswith(prefix)),
+        key=lambda entry: entry.name,
+        reverse=True,
+    )
+    for candidate in candidates:
+        if found := installed_runtime(candidate):
+            return found
+    return None
+
+
 def _install_wheel(
     relative_url: str, expected_digest: str, target: Path, check_cancel: Callable[[], None],
 ) -> None:
@@ -133,13 +155,18 @@ def _run_setup(command: list[str], check_cancel: Callable[[], None]) -> None:
 
 def ensure_runtime(
     root: Path, progress: Callable[[str], None], check_cancel: Callable[[], None] = lambda: None,
+    *, allow_download: bool = True, prefer_latest: bool = False,
 ) -> Path:
     check_cancel()
     if not supported():
         raise RuntimeError(PLATFORM_REASON)
     root = root.resolve()
-    if current := installed_runtime(root):
+    if current := (installed_runtime(root) if prefer_latest else find_installed_runtime(root)):
         return current
+    if not allow_download:
+        raise TextRuntimeMissingError(
+            "The Qwen4 OpenVINO runtime is not installed yet. Install it in the model loader before starting a chat."
+        )
     root.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(root).free < RUNTIME_RESERVE_BYTES:
         raise RuntimeError("Free at least 0.81 GB before setting up the Qwen4 OpenVINO runtime.")

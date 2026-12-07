@@ -100,7 +100,16 @@ from text_model_download import ModelInstallTimings, PREPARING_MODEL_FILES, Text
 from text_model_download import check_install_destination, managed_download_id, remove_download as remove_text_model_download
 from gguf_metadata import is_projector, read_metadata as read_gguf_metadata
 from gguf_metadata import validate_model_files as validate_gguf_model_files
-from gguf_runtime import RUNTIME_PLATFORM_ERROR, apple_silicon, runtime_supported as gguf_runtime_supported, windows_arc_b390
+from gguf_runtime import (
+    RUNTIME_PLATFORM_ERROR,
+    apple_silicon,
+    default_gpu_backend as gguf_default_gpu_backend,
+    ensure_runtime as ensure_gguf_runtime,
+    inspect_runtime_status as inspect_gguf_runtime_status,
+    runtime_supported as gguf_runtime_supported,
+    windows_arc_b390,
+)
+import qwen4_openvino
 from chat_image_tools import (
     CHAT_IMAGE_SIZE,
     IMAGE_MODEL_PRIORITY,
@@ -287,6 +296,7 @@ MODEL_DECK = model_deck.ModelDeck(
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
         "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
+        "FERN_GGUF_DEVICE_CACHE": str(CACHE_DIR / f"gguf-devices-{os.getpid()}.json"),
     },
     admission_lock=JOB_ADMISSION_LOCK,
     check_busy=_deck_busy_reason,
@@ -464,9 +474,86 @@ TEXT_JOB: dict[str, Any] = {
 }
 
 
+TEXT_RUNTIME_INSTALL_LOCK = threading.Lock()
+TEXT_RUNTIME_INSTALL: dict[str, Any] = {
+    "status": "idle", "backend": None, "modelId": None, "phase": None, "error": None,
+}
+DEFAULT_ENHANCE_PROMPT_SYSTEM = (
+    "Rewrite the user's image prompt into a vivid, detailed visual prompt for an AI image generator. "
+    "Preserve the exact subject and intent. Add specific lighting, composition, texture, color palette, "
+    "and camera or artistic style details. Return ONLY the enhanced prompt text with no quotes, "
+    "markdown, or commentary."
+)
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+
 def text_model_install_running() -> bool:
     with TEXT_MODEL_INSTALL_LOCK:
         return TEXT_MODEL_INSTALL.get("status") in ("downloading", "pausing", "preparing")
+
+
+def text_runtime_install_running() -> bool:
+    with TEXT_RUNTIME_INSTALL_LOCK:
+        return TEXT_RUNTIME_INSTALL.get("status") == "installing"
+
+
+def _model_runtime_readiness(model: dict[str, Any], *, device: str = "AUTO") -> dict[str, Any]:
+    fmt = model.get("format")
+    if fmt == "gguf":
+        return inspect_gguf_runtime_status(
+            DATA_DIR / "gguf-runtime",
+            architecture=model.get("architecture"),
+            device=device,
+        )
+    if fmt == qwen4_openvino.FORMAT:
+        if not qwen4_openvino.supported():
+            return {
+                "runtimeReady": False,
+                "runtimeBackend": "openvino-vlm",
+                "runtimeLabel": "OpenVINO VLM",
+                "runtimeMissingReason": qwen4_openvino.PLATFORM_REASON,
+            }
+        installed = qwen4_openvino.find_installed_runtime(qwen4_openvino.runtime_root(TEXT_MODEL_ROOT)) is not None
+        return {
+            "runtimeReady": installed,
+            "runtimeBackend": "openvino-vlm",
+            "runtimeLabel": "OpenVINO VLM",
+            "runtimeMissingReason": None if installed else "The Qwen4 OpenVINO runtime is not installed yet.",
+        }
+    return {
+        "runtimeReady": True,
+        "runtimeBackend": "openvino",
+        "runtimeLabel": "OpenVINO",
+        "runtimeMissingReason": None,
+    }
+
+
+def run_text_runtime_install(
+    *, model_id: str | None = None, backend: str | None = None,
+    architecture: str | None = None, fmt: str = "gguf",
+) -> None:
+    def progress(phase: str) -> None:
+        with TEXT_RUNTIME_INSTALL_LOCK:
+            if TEXT_RUNTIME_INSTALL.get("status") == "installing":
+                TEXT_RUNTIME_INSTALL["phase"] = phase
+
+    try:
+        if fmt == qwen4_openvino.FORMAT:
+            qwen4_openvino.ensure_runtime(qwen4_openvino.runtime_root(TEXT_MODEL_ROOT), progress)
+        else:
+            target_backend = backend or gguf_default_gpu_backend()
+            ensure_gguf_runtime(
+                DATA_DIR / "gguf-runtime",
+                target_backend,
+                progress,
+                architecture=architecture,
+                allow_download=True,
+            )
+        fields = {"status": "complete", "phase": "Runtime ready.", "error": None}
+    except Exception as error:
+        fields = {"status": "failed", "phase": None, "error": str(error)[:1000]}
+    with TEXT_RUNTIME_INSTALL_LOCK:
+        TEXT_RUNTIME_INSTALL.update(fields)
 
 
 def release_text_models_using(folder: Path) -> None:
@@ -511,6 +598,19 @@ def run_text_model_install(model_id: str, job_id: str, pause: threading.Event, r
         with timings.measure("registrationMs"):
             model_path, projector_path = text_model_files(folder, spec)
             model = TEXT_MODEL_REGISTRY.add(str(model_path), str(projector_path) if projector_path else None)
+        if gguf and gguf_runtime_supported():
+            try:
+                ensure_gguf_runtime(
+                    DATA_DIR / "gguf-runtime",
+                    gguf_default_gpu_backend(),
+                    progress,
+                    architecture=model.get("architecture"),
+                    allow_download=True,
+                )
+            except Exception:
+                # Keep the downloaded weights registered even if offline; the model
+                # loader will surface a Runtime missing badge with an Install button.
+                logging.getLogger(__name__).warning("GGUF runtime pre-install did not complete after model download.", exc_info=True)
         fields = {"status": "complete", "phase": "Repaired and verified." if repair else "Installed and verified.",
                   "error": None, "modelId": model_id if repair else model["id"]}
     except TextModelDownloadPaused:
@@ -1109,7 +1209,11 @@ def text_runtime_snapshot() -> dict[str, Any]:
     specs = text_model_catalog()
     try:
         models = [
-            {**model, "ownership": "managed" if managed_download_id(TEXT_MODEL_ROOT, model, specs) else "linked"}
+            {
+                **model,
+                "ownership": "managed" if managed_download_id(TEXT_MODEL_ROOT, model, specs) else "linked",
+                **(_model_runtime_readiness(model) if model.get("installed") else {}),
+            }
             for model in TEXT_MODEL_REGISTRY.snapshot()
         ]
         registry_error = None
@@ -1118,6 +1222,8 @@ def text_runtime_snapshot() -> dict[str, Any]:
         registry_error = str(error)
     with TEXT_MODEL_INSTALL_LOCK:
         model_install = dict(TEXT_MODEL_INSTALL)
+    with TEXT_RUNTIME_INSTALL_LOCK:
+        runtime_install = dict(TEXT_RUNTIME_INSTALL)
     gguf_available = gguf_runtime_supported()
     starter_gpu_state = INTEL_MEDIA.vulkan_device_status()[0] if gguf_available and arc_b390_starter_host() else None
     free_bytes = model_download_free_bytes(TEXT_MODEL_ROOT)
@@ -1162,6 +1268,7 @@ def text_runtime_snapshot() -> dict[str, Any]:
         "defaultModelId": "gemma-4-e4b-gguf" if apple_silicon() else DEFAULT_TEXT_MODEL_ID,
         "checkingStarterGpu": starter_gpu_state == "checking",
         "modelInstall": model_install,
+        "runtimeInstall": runtime_install,
         "residentModel": primary_text_resident(resident_models),
         "residentModels": resident_models,
         "registryError": registry_error,
@@ -1226,7 +1333,7 @@ def start_text_job(payload: dict[str, Any], request_id: Any, admit_before: Any =
         audio_busy = TTS_JOB.get("status") in ("running", "setting_up", "stopping")
     with FLUX_JOB_LOCK:
         image_busy = FLUX_JOB.get("status") == "running"
-    if audio_busy or image_busy or VIDEO_JOBS.running() or ARENA_MANAGER.is_running() or qwen_turbo_setup_running() or text_model_install_running():
+    if audio_busy or image_busy or VIDEO_JOBS.running() or ARENA_MANAGER.is_running() or qwen_turbo_setup_running() or text_model_install_running() or text_runtime_install_running():
         raise ValueError("Finish the active media job, Arena run, or model setup before starting a text response.")
     job_id = request_id or str(uuid.uuid4())
     if not isinstance(job_id, str) or len(job_id) > 100:
@@ -1369,6 +1476,16 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
             raise ValueError((model or {}).get("error") or "Add this text model again; its files are no longer available.")
         device = payload["device"]
         diagnostics["runtime"] = "gguf" if model.get("format") == "gguf" else "openvino"
+        if not model_load:
+            active_res = _worker_for_model(model["id"]).resident_model()
+            if not (active_res and active_res.get("modelId") == model["id"]):
+                readiness = _model_runtime_readiness(model, device=device)
+                if not readiness.get("runtimeReady"):
+                    raise TextWorkerError(
+                        readiness.get("runtimeMissingReason")
+                        or "The runtime for this model is not installed yet. Install it in the model loader before starting a chat.",
+                        "runtime-missing",
+                    )
         if model_load and model.get("format") == "gguf":
             validate_gguf_model_files(Path(model["path"]))
         if model_load:
@@ -1415,6 +1532,7 @@ def run_text_generation(payload: dict[str, Any], job_id: str, cancel_event: thre
                     "PYTHONUTF8": "1",
                     "PYTHONIOENCODING": "utf-8",
                     "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
+                    "FERN_GGUF_DEVICE_CACHE": str(CACHE_DIR / f"gguf-devices-{os.getpid()}.json"),
                 },
                 on_token=append_output,
                 on_phase=lambda phase: append_text_event(job_id, phase=phase),
@@ -3964,6 +4082,63 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"error": str(error)})
             return
 
+        if parsed.path == "/api/text/runtime/install":
+            try:
+                payload = self.read_json_body()
+                model_id = payload.get("modelId")
+                requested_backend = payload.get("backend")
+                fmt = "gguf"
+                architecture = None
+                if model_id is not None:
+                    if not isinstance(model_id, str) or not 1 <= len(model_id) <= 100:
+                        raise ValueError("Choose a valid text model.")
+                    registered = TEXT_MODEL_REGISTRY.snapshot()
+                    entry = next((item for item in registered if item["id"] == model_id), None)
+                    if entry is None:
+                        raise ValueError("Selected text model is not registered locally.")
+                    fmt = str(entry.get("format") or "gguf")
+                    architecture = entry.get("architecture")
+                if requested_backend is not None and requested_backend not in ("vulkan", "openvino", "metal", "cpu"):
+                    raise ValueError("Choose a supported runtime backend.")
+                if fmt == "gguf" and not gguf_runtime_supported():
+                    raise ValueError(RUNTIME_PLATFORM_ERROR)
+                if fmt == qwen4_openvino.FORMAT and not qwen4_openvino.supported():
+                    raise ValueError(qwen4_openvino.PLATFORM_REASON)
+                with JOB_ADMISSION_LOCK:
+                    if text_job_running() or ARENA_MANAGER.is_running() or MODEL_DECK.is_loading():
+                        raise RuntimeError("Wait for the active chat task to finish before installing a runtime.")
+                    with TEXT_RUNTIME_INSTALL_LOCK:
+                        if TEXT_RUNTIME_INSTALL.get("status") == "installing":
+                            self.send_json(202, text_runtime_snapshot())
+                            return
+                        target_backend = (
+                            "openvino-vlm" if fmt == qwen4_openvino.FORMAT
+                            else (requested_backend or gguf_default_gpu_backend())
+                        )
+                        TEXT_RUNTIME_INSTALL.update(
+                            status="installing",
+                            backend=target_backend,
+                            modelId=model_id,
+                            phase="Preparing runtime installation…",
+                            error=None,
+                        )
+                threading.Thread(
+                    target=run_text_runtime_install,
+                    kwargs={
+                        "model_id": model_id,
+                        "backend": requested_backend,
+                        "architecture": architecture,
+                        "fmt": fmt,
+                    },
+                    daemon=True,
+                ).start()
+                self.send_json(202, text_runtime_snapshot())
+            except RuntimeError as error:
+                self.send_json(409, {"error": str(error)})
+            except Exception as error:
+                self.send_json(400, {"error": str(error)})
+            return
+
         if parsed.path == "/api/text/models/unload":
             try:
                 model_id = self.read_json_body().get("modelId")
@@ -4288,70 +4463,79 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Enter a prompt to enhance.")
                 if len(raw_prompt) > 2000:
                     raise ValueError("Prompt must be 2,000 characters or fewer.")
+                raw_system_prompt = payload.get("systemPrompt")
+                if raw_system_prompt is not None and not isinstance(raw_system_prompt, str):
+                    raise ValueError("Enhancer system prompt must be text.")
+                custom_system_prompt = (raw_system_prompt or "").strip()
+                if len(custom_system_prompt) > 4000:
+                    raise ValueError("Enhancer system prompt must be 4,000 characters or fewer.")
+                system_prompt = custom_system_prompt or DEFAULT_ENHANCE_PROMPT_SYSTEM
                 installed_text = [
                     m for m in TEXT_MODEL_REGISTRY.snapshot()
                     if m.get("installed") and m.get("path")
                 ]
                 if not installed_text:
                     raise ValueError("Download a text model in Models to use Enhance prompt.")
-                enhanced = ""
-                source = "llm"
-                # Use the currently resident local LLM if idle for fast, high-quality enhancement.
+                if MODEL_DECK.is_loading():
+                    raise ValueError("Wait for the text model to finish loading before enhancing prompts.")
+                if text_job_running() or ARENA_MANAGER.is_running():
+                    raise ValueError("Wait for the active chat task to finish before enhancing prompts.")
                 resident = MODEL_DECK.primary_resident_model()
-                if resident and not text_job_running() and not ARENA_MANAGER.is_running() and not MODEL_DECK.is_loading():
-                    try:
-                        model_entry = next(
-                            (m for m in installed_text if m.get("id") == resident.get("modelId")),
-                            None,
-                        )
-                        if model_entry and model_entry.get("path"):
-                            worker = MODEL_DECK.worker_for_model(model_entry["id"])
-                            device = str(resident.get("device") or "AUTO")
-                            chunks: list[str] = []
-                            resp = worker.generate(
-                                model_path=model_entry["path"],
-                                device=device,
-                                command=build_text_worker_command(SCRIPTS, model_entry, device),
-                                request={
-                                    "op": "generate",
-                                    "modelId": model_entry["id"],
-                                    "ggufArchitecture": model_entry.get("architecture"),
-                                    "messages": [{"role": "user", "content": raw_prompt}],
-                                    "systemPrompt": (
-                                        "Rewrite the user's image prompt into a vivid, detailed visual prompt for an AI image generator. "
-                                        "Preserve the exact subject and intent. Add specific lighting, composition, texture, color palette, "
-                                        "and camera or artistic style details. Return ONLY the enhanced prompt text with no quotes, "
-                                        "markdown, or commentary."
-                                    ),
-                                    "temperature": 0.7,
-                                    "topP": 0.9,
-                                    "maxNewTokens": 240,
-                                    "mode": "instant",
-                                    "seed": int(time.time()) % 2_147_483_647,
-                                    "contextSize": int((resident.get("gguf") or {}).get("contextSize") or DEFAULT_CONTEXT_SIZE),
-                                    "loadOptions": (resident.get("gguf") or {}).get("loadOptions", {}),
-                                },
-                                cwd=ROOT,
-                                env={
-                                    **os.environ,
-                                    "PYTHONUNBUFFERED": "1",
-                                    "PYTHONUTF8": "1",
-                                    "PYTHONIOENCODING": "utf-8",
-                                    "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
-                                },
-                                on_token=chunks.append,
-                                on_phase=lambda _p: None,
-                                cancel_event=threading.Event(),
-                                reuse_resident_profile=True,
-                            )
-                            candidate = ("".join(chunks) or str(resp.get("text") or "")).strip().strip('"').strip("'")
-                            if candidate:
-                                enhanced = candidate
-                    except Exception:
-                        enhanced = ""
-                if not enhanced:
-                    raise ValueError("Load a text model in Chat or Model Deck to enhance prompts.")
-                self.send_json(200, {"prompt": enhanced, "source": source})
+                if resident is None:
+                    residents = MODEL_DECK.resident_models()
+                    resident = residents[0] if residents else None
+                if not resident:
+                    raise ValueError("No text model is loaded. Open the model loader in the top bar to load a model first.")
+                model_entry = next(
+                    (m for m in installed_text if m.get("id") == resident.get("modelId")),
+                    None,
+                )
+                if not model_entry or not model_entry.get("path"):
+                    raise ValueError("The loaded text model's files are unavailable. Reload a model to enhance prompts.")
+                worker = MODEL_DECK.worker_for_model(model_entry["id"])
+                device = str(resident.get("device") or "AUTO")
+                chunks: list[str] = []
+                try:
+                    resp = worker.generate(
+                        model_path=model_entry["path"],
+                        device=device,
+                        command=build_text_worker_command(SCRIPTS, model_entry, device),
+                        request={
+                            "op": "generate",
+                            "modelId": model_entry["id"],
+                            "ggufArchitecture": model_entry.get("architecture"),
+                            "messages": [{"role": "user", "content": raw_prompt}],
+                            "systemPrompt": system_prompt,
+                            "temperature": 0.7,
+                            "topP": 0.9,
+                            "maxNewTokens": 512,
+                            "mode": "instant",
+                            "seed": int(time.time()) % 2_147_483_647,
+                            "contextSize": int((resident.get("gguf") or {}).get("contextSize") or DEFAULT_CONTEXT_SIZE),
+                            "loadOptions": (resident.get("gguf") or {}).get("loadOptions", {}),
+                        },
+                        cwd=ROOT,
+                        env={
+                            **os.environ,
+                            "PYTHONUNBUFFERED": "1",
+                            "PYTHONUTF8": "1",
+                            "PYTHONIOENCODING": "utf-8",
+                            "FERN_GGUF_RUNTIME_ROOT": str(DATA_DIR / "gguf-runtime"),
+                            "FERN_GGUF_DEVICE_CACHE": str(CACHE_DIR / f"gguf-devices-{os.getpid()}.json"),
+                        },
+                        on_token=chunks.append,
+                        on_phase=lambda _p: None,
+                        cancel_event=threading.Event(),
+                        reuse_resident_profile=True,
+                    )
+                except Exception as gen_error:
+                    logging.getLogger(__name__).warning("Prompt enhancement failed with loaded model %s", model_entry.get("id"), exc_info=True)
+                    raise ValueError(f"Could not enhance prompt with {model_entry.get('name') or 'the loaded model'}: {gen_error}") from gen_error
+                raw_output = ("".join(chunks) or str(resp.get("text") or ""))
+                cleaned = _THINK_TAG_RE.sub("", raw_output).strip().strip('"').strip("'")
+                if not cleaned:
+                    raise ValueError("The loaded model returned an empty prompt enhancement. Try again or adjust the enhancer system prompt.")
+                self.send_json(200, {"prompt": cleaned, "source": "llm", "modelName": model_entry.get("name")})
             except Exception as error:
                 self.send_json(400, {"error": str(error)})
             return

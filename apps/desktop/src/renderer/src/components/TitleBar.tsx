@@ -3,6 +3,7 @@ import { ArrowCircleUpIcon as ArrowCircleUp } from "@phosphor-icons/react/dist/c
 import { CircleNotchIcon as CircleNotch } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { CaretDownIcon as CaretDown } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CubeIcon as Cube } from "@phosphor-icons/react/dist/csr/Cube";
+import { EjectIcon as Eject } from "@phosphor-icons/react/dist/csr/Eject";
 import { SidebarSimpleIcon as PanelLeft } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { MagnifyingGlassIcon as Search } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { CopyIcon as Copy } from "@phosphor-icons/react/dist/csr/Copy";
@@ -34,6 +35,8 @@ interface TitleBarProps {
     state: "ready" | "busy" | "idle";
     open: boolean;
     onClick: (trigger: HTMLButtonElement) => void;
+    onEject?: () => void;
+    ejectDisabled?: boolean;
   };
   downloadPill?: {
     label: string;
@@ -98,28 +101,42 @@ export const TitleBar = memo(function TitleBar({
 
       <div className="titlebar-status-group">
         {runtimePill ? (
-          <Tooltip
-            content={runtimePill.phase ? `${runtimePill.label} · ${runtimePill.phase}`
-              : `Chat model loader · ${shortcutLabel(chatModelShortcut)}`}
-            side="bottom"
-          >
-            <button
-              type="button"
-              className={`titlebar-runtime-pill titlebar-runtime-pill--chat titlebar-runtime-pill--${runtimePill.state}`}
-              onClick={(event) => runtimePill.onClick(event.currentTarget)}
-              aria-label={`Chat models: ${runtimePill.label}`}
-              aria-description={runtimePill.phase ?? runtimePill.detail}
-              aria-haspopup="dialog"
-              aria-expanded={runtimePill.open}
-              aria-keyshortcuts={shortcutAriaLabel(chatModelShortcut)}
+          <>
+            <Tooltip
+              content={runtimePill.phase ? `${runtimePill.label} · ${runtimePill.phase}`
+                : `Chat model loader · ${shortcutLabel(chatModelShortcut)}`}
+              side="bottom"
             >
-              {runtimePill.state === "busy" ? <CircleNotch size={12} className="spinner" aria-hidden="true" />
-                : <Cube size={13} aria-hidden="true" />}
-              <span className="titlebar-runtime-name">{runtimePill.label}</span>
-              {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
-              <CaretDown size={12} aria-hidden="true" />
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                className={`titlebar-runtime-pill titlebar-runtime-pill--chat titlebar-runtime-pill--${runtimePill.state}`}
+                onClick={(event) => runtimePill.onClick(event.currentTarget)}
+                aria-label={`Chat models: ${runtimePill.label}`}
+                aria-description={runtimePill.phase ?? runtimePill.detail}
+                aria-haspopup="dialog"
+                aria-expanded={runtimePill.open}
+                aria-keyshortcuts={shortcutAriaLabel(chatModelShortcut)}
+              >
+                {runtimePill.state === "busy" ? <CircleNotch size={12} className="spinner" aria-hidden="true" />
+                  : <Cube size={13} aria-hidden="true" />}
+                <span className="titlebar-runtime-name">{runtimePill.label}</span>
+                {runtimePill.detail ? <span className="titlebar-runtime-detail">{runtimePill.detail}</span> : null}
+                <CaretDown size={12} aria-hidden="true" />
+              </button>
+            </Tooltip>
+            {runtimePill.onEject ? (
+              <TooltipIconButton
+                className="titlebar-runtime-eject"
+                tooltip={`Eject ${runtimePill.label}`}
+                tooltipSide="bottom"
+                aria-label={`Eject ${runtimePill.label}`}
+                disabled={runtimePill.ejectDisabled}
+                onClick={runtimePill.onEject}
+              >
+                <Eject size={13} weight="fill" aria-hidden="true" />
+              </TooltipIconButton>
+            ) : null}
+          </>
         ) : null}
 
         {downloadPill ? (

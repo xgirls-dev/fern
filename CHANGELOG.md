@@ -6,18 +6,29 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.55] - 2026-12-07
+
 ### Added
 
 - Add an experimental Qwen4-35B-A3B text and vision option using the official OpenVINO INT4 export and a dedicated OpenVINO runtime. [OpenVINO model card](https://huggingface.co/OpenVINO/Qwen4-35B-A3B-int4-ov)
+- Bring curated model installs, local GGUF/OpenVINO import, Hugging Face discovery, runtime installation, model removal, and per-model load parameter configuration directly into the top-bar Chat Model Loader dialog.
+- Add `Runtime missing` badges and pre-chat runtime installation (`POST /api/text/runtime/install`) so chat threads never attempt to download runtimes after a message is sent.
+- Add a custom Prompt Enhancer system prompt popover directly on the Image thread screen (persisted per thread) so you can tailor how your loaded LLM rewrites image prompts.
 
 ### Improved
 
+- Default Windows and Linux GGUF GPU loading to Vulkan with `--no-warmup` and cached device discovery, cutting Gemma 4 E4B load times from over a minute to under 5 seconds on Intel Arc B390.
+- Reuse any already-installed working GGUF or OpenVINO runtime build across Fern updates instead of forcing a fresh runtime download.
+- Restore fast TAEHV (`taew2_2.safetensors`) decoding for Wan 2.2 Turbo video generation (~3.4s decode vs 90s+ full VAE) and hardlink unchanged weights during upgrades so existing Wan installs only download the 22.8 MB decoder.
+- Refine composer expand/collapse sizing so collapsed editors stay compact and expanded editors grow cleanly without taking over the viewport.
+- Add inline top-bar quick Eject, manual load parameters toggle, context-length slider and presets, idle auto-unload (TTL), and `Remember settings` directly inside the Chat Model Loader.
 - Reduce layout work in long chats by reserving space for distant messages and mounting pages as you approach them.
 - Recommend the 491 MB Qwen2.5 0.5B chat starter on Windows when the Intel Arc B390 is the only display adapter and Vulkan is available.
 - Update Electron and the YAML and math libraries used by the updater and chat renderer.
 
 ### Fixed
 
+- Fix Prompt Enhancer reporting that no model is loaded when an LLM is already loaded (checking both Slot A and Slot B, surfacing real backend errors, raising token budget to 512, and stripping reasoning tags).
 - Keep all text already shown in Chat when Stop returns an older version of the partial reply, even if you’ve started the next draft.
 - Open Compute settings from a Chat reply or model load that fails because the GPU is unavailable. Returning to Chat preserves the draft for an explicit retry.
 - Check for an Intel Vulkan device before offering setup or generation for Windows Vulkan image and video models.

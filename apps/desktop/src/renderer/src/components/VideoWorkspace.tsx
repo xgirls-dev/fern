@@ -331,7 +331,7 @@ export function VideoWorkspace({ active = true, video, device, busyElsewhere, op
                           label="Clear motion prompt"
                           onClear={() => video.setPrompt("")}
                         />
-                        <ComposerExpandButton visible={video.prompt.length >= 120 || video.prompt.split("\n").length >= 3} />
+                        <ComposerExpandButton visible={video.prompt.length >= 90 || video.prompt.split("\n").length >= 3} />
                       </>
                     }
                   />

@@ -131,13 +131,11 @@ try {
   await expect(message).toBeFocused();
   await expect(button("Send message")).toBeEnabled();
   await button("Text model: Compact 0.5B").click();
-  await page.getByRole("button", { name: "Browse models", exact: true }).click();
-  const selection = setup.getByRole("combobox", { name: "Chat model" });
-  await expect(selection).toHaveText(compact.name);
-  await chooseSelectOption(selection, spruce.name);
-  await button("Use model in draft").click();
+  const modelDialog = page.getByRole("dialog", { name: "Chat model loader", exact: true });
+  await expect(modelDialog).toBeVisible();
+  await modelDialog.getByRole("button", { name: spruce.name, exact: true }).click();
+  await expect(modelDialog).toHaveCount(0);
   await expect(message).toHaveValue(draft);
-  await expect(message).toBeFocused();
   await expect(button("Text model: Spruce 4B")).toBeVisible();
   await expect.poll(async () => (await savedTextWorkspace(page))?.threads.find(({ id }) => id === draftId))
     .toMatchObject({ modelId: spruce.id, contextSize: 16384, loadOptions: { gpuLayers: 18 } });
@@ -149,8 +147,10 @@ try {
   await expect(modelReadiness).toContainText("Alpine 7B is unavailable.");
   await expect(modelReadiness).toContainText("Model files moved outside Fern.");
   await button("Choose another model").click();
-  await expect(selection).toHaveText(compact.name);
-  await button("Use model in draft").click();
+  const loader = page.getByRole("dialog", { name: "Chat model loader", exact: true });
+  await expect(loader).toBeVisible();
+  await loader.getByRole("button", { name: compact.name, exact: true }).click();
+  await expect(loader).toHaveCount(0);
   await expect(message).toHaveValue("Keep this follow-up.");
   await expect(button("Text model: Compact 0.5B")).toBeVisible();
   await expect(modelReadiness).toHaveCount(0);

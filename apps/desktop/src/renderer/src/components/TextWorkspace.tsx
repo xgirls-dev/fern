@@ -391,7 +391,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const modelRecord = models.find((model) => model.id === selectedModel);
   const selected = modelRecord?.installed ? modelRecord : undefined;
   const modelAvailable = !!selected;
-  const runtimeIssue = selected ? textModelReadiness(status, selected).detail ?? null : null;
+  const selectedReadiness = selected ? textModelReadiness(status, selected) : undefined;
+  const runtimeMissing = Boolean(selectedReadiness?.runtimeMissing);
+  const runtimeInstalling = status.runtimeInstall?.status === "installing";
+  const runtimeIssue = selectedReadiness?.detail ?? null;
   const attachment = studio.draftAttachments.get(activeThread.id);
   const attachingImage = attachment?.status === "saving";
   const attachmentRetry = attachment?.status === "failed" ? attachment.retryFile : undefined;
@@ -438,7 +441,10 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
   const availableAlternatives = installedModels.filter((model) => model.id !== selectedModel && textModelReadiness(status, model).usable);
   const hasAlternativeModel = availableAlternatives.length > 0;
   const hasAlternativeVisionModel = availableAlternatives.some((model) => model.supportsVision);
-  const modelSetupAction = { label: hasAlternativeModel ? "Choose another model" : "Browse models", run: openModels };
+  const modelSetupAction = {
+    label: hasAlternativeModel ? "Choose another model" : "Browse models",
+    run: hasAlternativeModel ? () => onOpenModelLoader(threadId) : openModels,
+  };
   const unavailableModelAction = repairTarget ? { label: "Repair model", run: openModels }
     : canRelinkTextModel(status, modelRecord) ? { label: "Locate model files", run: () => void studio.importModel("gguf", modelRecord.id) }
     : modelSetupAction;
@@ -514,6 +520,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
     : responseHere || otherResponseThread ? null
     : installing ? { label: `${repairing ? "Repairing" : "Installing"} ${installName ?? "a chat model"}`, detail: install.phase,
         tone: "pending", action: { label: repairing ? "View model repair" : "View model download", run: openModels } }
+    : runtimeInstalling ? { label: "Installing model runtime", detail: status.runtimeInstall?.phase ?? "Preparing runtime…", tone: "pending" }
     : studio.modelAction ? { label: studio.modelAction, tone: "pending" }
     : checking ? { label: "Checking local models…", tone: "pending" }
     : catalogError && !modelAvailable ? { label: "Could not check local models.", detail: catalogError, tone: "error",
@@ -529,6 +536,12 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
         action: { label: "Choose a vision model", run: openModels } }
     : checkingStarterGpu && !modelAvailable ? { label: "Checking GPU compatibility…", tone: "pending" }
     : !modelAvailable ? { label: "Download a local model to start chatting.", action: { label: "Browse models", run: openModels } }
+    : runtimeMissing && selected ? {
+        label: `${selected.runtimeLabel ?? "Model"} runtime missing`,
+        detail: runtimeIssue ?? "Install the required runtime before sending a message.",
+        tone: "error",
+        action: { label: "Install runtime", run: () => void studio.installRuntime(selected.id, selected.runtimeBackend ?? undefined) },
+      }
     : runtimeIssue ? { label: "The selected model can’t run right now.", detail: runtimeIssue, tone: "error", action: modelSetupAction }
     : null;
   const actionErrorHere = actionError && (actionError.threadId ? actionError.threadId === threadId : focused) ? actionError : null;
@@ -1841,7 +1854,7 @@ export function TextWorkspace({ active = true, studio, thread: activeThread, pan
             }}
           />
           <TextComposerControls busy={busy} canAttach={canAttach} canSend={canSend} cancellingLoad={loadingModel} documentCount={documents.length}
-            draftLong={activeThread.draft.length >= 160 || activeThread.draft.split("\n").length >= 3}
+            draftLong={activeThread.draft.length >= 90 || activeThread.draft.split("\n").length >= 3}
             hasDraft={activeThread.draft.trim().length > 0}
             imageTooltip={activeThread.draftContextImage ? "Remove the selected conversation image to attach a new file"
               : attachingImage ? "Attaching image…" : "Attach chat image · Paste or drop an image"}

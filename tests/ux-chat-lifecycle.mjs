@@ -41,7 +41,7 @@ try {
   await page.route("**/api/text/job", (route) => route.fulfill({ json: state.textStatus.job }));
   await expect(page.getByRole("heading", { name: "What can I help with?" })).toBeVisible();
   const titleModel = button("Chat models: Local model");
-  await expect(titleModel).toHaveAccessibleDescription("Unloaded");
+  await expect(titleModel).toHaveAccessibleDescription("Not loaded");
   await capture("01-new");
 
   let acceptFirstSend;
@@ -77,7 +77,7 @@ try {
   update({ status: "complete", partialText: partial + "\n- Questions and next steps", finishedAt: Date.now() / 1000 });
   await expect(live()).toHaveCount(0);
   await expect(page.getByText("Questions and next steps", { exact: true })).toBeVisible();
-  await expect(titleModel).toHaveAccessibleDescription("Unloaded");
+  await expect(titleModel).toHaveAccessibleDescription("Not loaded");
   await expect(streamingMeter).toHaveCount(0);
   await expect(page.getByTitle(/^Estimated context usage:/)).toBeVisible();
   await expect(hint()).toHaveText("Enter to send · Shift + Enter for newline");
