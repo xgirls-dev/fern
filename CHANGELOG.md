@@ -6,6 +6,18 @@ lands directly on `main` instead of through labeled pull requests.
 
 ## [Unreleased]
 
+## [0.1.56] - 2026-12-08
+
+### Added
+
+- Add multi-reference image editing (up to 4 reference images) for **MOSS Image · HaDeS** and **Kromoss OPD · DMD2** using the Apache-2.0 `armV5-moss-edit-lora.safetensors` adapter (`akhaliq/MOSS-Image-Edit-HQ`), automatically attached only when reference images are provided so normal text-to-image stays at full speed with zero server restart.
+- Unlock user LoRA selection and stacking for **MOSS Image · HaDeS** and **Kromoss OPD · DMD2** (including stacking user LoRAs alongside Kromoss's bundled DMD2 adapter and the image-edit LoRA).
+- Add a one-click **Add image editing (496 MB)** add-on download in Models for existing MOSS Image and Kromoss installations without re-downloading model weights.
+
+### Fixed
+
+- Normalize FLUX.2 Klein text-encoder hidden states (`hidden_states.9/18/27` and tuple `hidden_states` → 12288-wide `prompt_embeds`) across standard, custom OpenVINO, and multi-reference LoRA pipelines, and surface a clear reinstall message if an incomplete text encoder emits a mismatched width (#195).
+
 ## [0.1.55] - 2026-12-07
 
 ### Added

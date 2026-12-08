@@ -184,6 +184,7 @@ def _load_pipeline(model_id: str, device: str, log: Callable[[str], None] | None
         # Klein exports are Diffusers-compatible OpenVINO IR. OpenVINO GenAI's
         # generic Text2ImagePipeline cannot load their VAE configuration.
         pipeline = OVFlux2KleinPipeline.from_pretrained(item["path"], device=openvino_device, ov_config={})
+        flux2._wrap_text_encoder_for_prompt_embeds(pipeline)
         pipeline.set_progress_bar_config(disable=True)
         _PIPELINE_KIND = "flux2-klein"
     else:

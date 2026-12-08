@@ -133,7 +133,7 @@ TEXT_GENERATION_WORKER_B = TextGenerationProcess()
 from model_manager import ModelManager, remove_tree
 from model_catalog import APPLE_IMAGE_ID, APPLE_IMAGE_SPEC, INTEL_MEDIA_CATALOG, model_spec
 import apple_image
-from intel_media import IntelMedia, PLATFORM_NOTE as INTEL_MEDIA_PLATFORM_NOTE, SANA_RUNTIME_RESERVE_BYTES, VIDEO_ID, Z_IMAGE_ID, supported as intel_media_supported, uses_intel_media
+from intel_media import IntelMedia, PLATFORM_NOTE as INTEL_MEDIA_PLATFORM_NOTE, SANA_RUNTIME_RESERVE_BYTES, USER_LORA_MODELS, VIDEO_ID, Z_IMAGE_ID, supported as intel_media_supported, uses_intel_media
 from video_jobs import MAX_VIDEO_POSTER_BYTES, VideoJobs, align_video_dimension
 from PIL import ImageOps
 import gallery_store
@@ -900,6 +900,8 @@ def model_library_snapshot() -> list[dict[str, Any]]:
         item["downloadIncludes"] = ["Text encoders" if tame_pony.is_model(model) else "Text encoder", "VAE"]
         if model == "kromoss-opd-dmd2":
             item["downloadIncludes"].append("Bundled LoRA")
+        if model in INTEL_MEDIA_CATALOG and INTEL_MEDIA_CATALOG[model].get("editLora"):
+            item["downloadIncludes"].append("Image-edit LoRA")
         elif model == "sana-sprint":
             item["minimumFreeBytes"] = item["bytes"] + SANA_RUNTIME_RESERVE_BYTES
         if model in ("4b", "4b-lora"):
@@ -918,7 +920,9 @@ def model_library_snapshot() -> list[dict[str, Any]]:
                 platformSupported=state != "unsupported",
                 runtimeReady=state == "available" and item["installed"],
                 runtimeBackend=spec["runtimeBackend"],
-                supportsReferenceImage=bool(spec.get("supportsReferenceImage", item["id"] == VIDEO_ID)),
+                supportsReferenceImage=bool(spec.get("supportsReferenceImage", item["id"] == VIDEO_ID)) and (
+                    not spec.get("editLora") or INTEL_MEDIA.edit_addon_installed(item["id"])
+                ),
                 setupUnavailableReason=device_note,
                 checkingDevice=state == "checking",
             )
@@ -2642,7 +2646,7 @@ def validate_flux_payload(payload: dict[str, Any]) -> dict[str, Any]:
         else 1
     )
     if len(reference_sources) > max(1, max_refs):
-        raise ValueError("Multiple reference images are supported by FLUX.2 Klein and FLUX.3 Klein.")
+        raise ValueError("Multiple reference images are supported by FLUX.2 Klein, FLUX.3 Klein, MOSS Image, and Kromoss.")
     reference_images = [decode_flux_reference_image(source) for source in reference_sources]
     reference_image = reference_images[0] if reference_images else None
     if fixed_spec and reference_image is not None and not fixed_spec.get("supportsReferenceImage"):
@@ -2662,7 +2666,7 @@ def validate_flux_payload(payload: dict[str, Any]) -> dict[str, Any]:
     loras = payload.get("loras", [])
     if not isinstance(loras, list) or len(loras) > 4:
         raise ValueError("Choose up to four LoRAs.")
-    if loras and model not in (*flux2.LORA_MODEL_KEYS, Z_IMAGE_ID) and not custom_gguf:
+    if loras and model not in (*flux2.LORA_MODEL_KEYS, *USER_LORA_MODELS) and not custom_gguf:
         raise ValueError("Choose a model that supports LoRAs.")
     checked_loras = []
     lora_paths = set()

@@ -14,6 +14,12 @@
     "defaultHeight": 512,
     "defaultSteps": 4,
     "defaultGuidance": 1.0,
+    "supportsReferenceImage": true,
+    "maxReferenceImages": 4,
+    "editLora": {
+      "path": "loras/armV5-moss-edit-lora.safetensors",
+      "strength": 1.0
+    },
     "dimensions": [
       384,
       512
@@ -53,6 +59,13 @@
         "size": 10723524,
         "sha256": "701d31c0ecbef3b609fe236e2e3a65ffb17f3a94237acdd771e8ea3194df557a",
         "url": "https://huggingface.co/madebyollin/taef2/resolve/bd244ebfe4398c84fbf312a2f1c868c676b500e3/taef2.safetensors"
+      },
+      {
+        "path": "loras/armV5-moss-edit-lora.safetensors",
+        "size": 495529280,
+        "sha256": "5f17fd0a8e7ef3080601e5cd161b70288a635659a5f9afb6b27aaf3d1b895273",
+        "url": "https://huggingface.co/akhaliq/MOSS-Image-Edit-HQ/resolve/ee1493ba577437e70b88bc4499b85cc7aa4594ca/armV5-moss-edit-lora.safetensors",
+        "optional": true
       }
     ]
   },
@@ -405,6 +418,12 @@
     "defaultHeight": 512,
     "defaultSteps": 8,
     "defaultGuidance": 1,
+    "supportsReferenceImage": true,
+    "maxReferenceImages": 4,
+    "editLora": {
+      "path": "loras/armV5-moss-edit-lora.safetensors",
+      "strength": 1.0
+    },
     "minimumDimension": 64,
     "maximumDimension": 4096,
     "dimensionMultiple": 16,
@@ -455,6 +474,13 @@
         "size": 1189176800,
         "sha256": "1e5cab4428f38b21b398ba2afd017b49e8f9523f9a3a1984187638d95b80feff",
         "url": "https://huggingface.co/lodestones/Kromoss/resolve/0143e52d81ebee440649f47c74f12744cd29258c/experimental/opd-priming-8-steps-dmd2-lora_cfg-static.safetensors"
+      },
+      {
+        "path": "loras/armV5-moss-edit-lora.safetensors",
+        "size": 495529280,
+        "sha256": "5f17fd0a8e7ef3080601e5cd161b70288a635659a5f9afb6b27aaf3d1b895273",
+        "url": "https://huggingface.co/akhaliq/MOSS-Image-Edit-HQ/resolve/ee1493ba577437e70b88bc4499b85cc7aa4594ca/armV5-moss-edit-lora.safetensors",
+        "optional": true
       }
     ]
   },

@@ -1169,3 +1169,107 @@ class IntelMediaTests(unittest.TestCase):
             finally:
                 if runtime.server_timer:
                     runtime.server_timer.cancel()
+
+    def test_moss_and_kromoss_auto_attach_edit_lora_and_stack_user_loras(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            worker = IntelMedia(root)
+            worker.arguments = Mock(return_value=[])
+            spec = INTEL_MEDIA_CATALOG["kromoss-opd-dmd2"]
+            model_dir = root / "models" / spec["folder"]
+            bundled = model_dir / spec["preset"]["lora"]["path"]
+            edit = model_dir / spec["editLora"]["path"]
+            bundled.parent.mkdir(parents=True, exist_ok=True)
+            bundled.write_bytes(b"dmd2-weights")
+            # Existing installation without the optional edit add-on stays installed,
+            # reports editAddonMissing, and blocks reference editing cleanly.
+            for item in spec["files"]:
+                if item.get("optional"):
+                    continue
+                target = model_dir / item["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x" * 16)
+            with patch("model_catalog.revision", return_value=spec["revision"]):
+                # Size check requires exact bytes; verify missing_optional_files directly.
+                from model_catalog import missing_optional_files
+                self.assertEqual([item["path"] for item in missing_optional_files(root / "models", "kromoss-opd-dmd2")], [spec["editLora"]["path"]])
+            self.assertFalse(worker.edit_addon_installed("kromoss-opd-dmd2"))
+            ref = Image.new("RGB", (64, 64), (255, 0, 0))
+            with self.assertRaisesRegex(RuntimeError, "image-edit add-on"):
+                worker.generate_image(
+                    {"model": "kromoss-opd-dmd2", "prompt": "make it green", "width": 64, "height": 64,
+                     "steps": 8, "guidance": 1.0, "seed": 42, "reference_images": [ref], "reference_image": ref},
+                    root / "blocked.png", threading.Event(), Mock(),
+                )
+
+            # Now install the edit add-on and a user LoRA.
+            edit.write_bytes(b"edit-weights")
+            self.assertTrue(worker.edit_addon_installed("kromoss-opd-dmd2"))
+            user_lora = root / "style.safetensors"
+            user_lora.write_bytes(b"user-style-weights")
+
+            out_buf = BytesIO()
+            Image.new("RGB", (64, 64), (0, 128, 0)).save(out_buf, format="PNG")
+            response = {"images": [base64.b64encode(out_buf.getvalue()).decode("ascii")]}
+            spawned = []
+            submitted = []
+
+            def spawn(arguments, *, stdout, **kwargs):
+                lora_dir = Path(arguments[arguments.index("--lora-model-dir") + 1])
+                staged_names = sorted(p.name for p in lora_dir.iterdir())
+                spawned.append(staged_names)
+                stdout.write(b"total params memory size = 100MB (VRAM 100MB, RAM 0.00MB)\n")
+                stdout.flush()
+                proc = Mock()
+                proc.poll.return_value = None
+                return proc
+
+            def fake_request(endpoint, settings=None, timeout=3):
+                if endpoint == "/sdcpp/v1/capabilities":
+                    return {}
+                if endpoint == "/sdapi/v1/loras":
+                    return [{"path": name} for name in spawned[-1]]
+                submitted.append({"lora": settings.get("lora"), "refs": len(settings.get("extra_images", []))})
+                with worker.server_log.open("a", encoding="utf-8") as log:
+                    for _ in settings.get("lora", []):
+                        log.write("(756 / 756) LoRA tensors have been applied\n")
+                return response
+
+            worker.request = fake_request
+            event = threading.Event()
+            with patch("intel_media.subprocess.Popen", side_effect=spawn), patch("intel_media.threading.Timer"):
+                # 1. txt2img: bundled DMD2 only (no edit LoRA attached).
+                worker.generate_image(
+                    {"model": "kromoss-opd-dmd2", "prompt": "a boat", "width": 64, "height": 64,
+                     "steps": 8, "guidance": 1.0, "seed": 42},
+                    root / "t2i.png", event, Mock(),
+                )
+                # 2. edit with reference: reuses same server (no restart!) and auto-attaches armV5.
+                worker.generate_image(
+                    {"model": "kromoss-opd-dmd2", "prompt": "make it green", "width": 64, "height": 64,
+                     "steps": 8, "guidance": 1.0, "seed": 42, "reference_images": [ref], "reference_image": ref},
+                    root / "edit.png", event, Mock(),
+                )
+                # 3. edit + user LoRA: stages all 3 into one dir and sends all 3 stacked.
+                worker.generate_image(
+                    {"model": "kromoss-opd-dmd2", "prompt": "make it green", "width": 64, "height": 64,
+                     "steps": 8, "guidance": 1.0, "seed": 42, "reference_images": [ref], "reference_image": ref,
+                     "loras": [{"path": str(user_lora), "enabled": True, "strength": 0.6}]},
+                    root / "edit_user.png", event, Mock(),
+                )
+            self.assertEqual(len(spawned), 2)
+            self.assertEqual(submitted[0], {"lora": [{"path": bundled.name, "multiplier": 1.0}], "refs": 0})
+            self.assertEqual(submitted[1], {
+                "lora": [{"path": bundled.name, "multiplier": 1.0}, {"path": edit.name, "multiplier": 1.0}],
+                "refs": 1,
+            })
+            self.assertEqual(submitted[2], {
+                "lora": [
+                    {"path": bundled.name, "multiplier": 1.0},
+                    {"path": edit.name, "multiplier": 1.0},
+                    {"path": "adapter-1.safetensors", "multiplier": 0.6},
+                ],
+                "refs": 1,
+            })
+            self.assertEqual(spawned[1], sorted([bundled.name, edit.name, "adapter-1.safetensors"]))
+

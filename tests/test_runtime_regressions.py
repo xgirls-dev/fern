@@ -493,6 +493,26 @@ class BrutalAuditRegressionTests(unittest.TestCase):
         finally:
             mgr.stop()
 
+    def test_klein_text_encoder_normalizes_hidden_states_and_catches_width_mismatch(self) -> None:
+        import numpy as np
+        import flux2_klein_pipeline as flux2
+
+        layers = tuple(np.full((1, 4, 4096), i, dtype=np.float32) for i in range(28))
+        from_tuple = flux2._normalize_text_encoder_output(
+            {"last_hidden_state": layers[-1], "hidden_states": layers},
+            expected_width=12288,
+        )
+        self.assertEqual(from_tuple["prompt_embeds"].shape, (1, 4, 12288))
+
+        from_mismatched = flux2._normalize_text_encoder_output(
+            {"prompt_embeds": layers[-1], "hidden_states.9": layers[9], "hidden_states.18": layers[18], "hidden_states.27": layers[27]},
+            expected_width=12288,
+        )
+        self.assertEqual(from_mismatched["prompt_embeds"].shape, (1, 4, 12288))
+
+        with self.assertRaisesRegex(ValueError, "4096.*12288"):
+            flux2._normalize_text_encoder_output({"last_hidden_state": layers[-1]}, expected_width=12288)
+
 
 if __name__ == "__main__":
     unittest.main()

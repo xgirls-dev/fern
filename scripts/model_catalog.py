@@ -23,12 +23,34 @@ def model_spec(model="9b"):
     return MODEL_CATALOG[model]
 
 
+def missing_optional_files(root, model):
+    """Optional add-on files (e.g. an image-edit LoRA) absent from an installed model."""
+    spec = model_spec(model)
+    folder = Path(root) / spec["folder"]
+    missing = []
+    for item in spec.get("files", []):
+        if not item.get("optional"):
+            continue
+        try:
+            if (folder / item["path"]).stat().st_size == item["size"]:
+                continue
+        except OSError:
+            pass
+        missing.append(item)
+    return missing
+
+
 def installed(root, model):
     spec = model_spec(model)
     folder = Path(root) / spec["folder"]
     if model in INTEL_MEDIA_CATALOG or model == APPLE_IMAGE_ID:
         try:
-            files = (item for item in spec["files"] if not item["path"].startswith("source/"))
+            # Optional add-ons are downloaded with fresh installs but never make
+            # an existing installation unusable.
+            files = (
+                item for item in spec["files"]
+                if not item["path"].startswith("source/") and not item.get("optional")
+            )
             return (
                 revision(root, model) == spec["revision"]
                 and all((folder / item["path"]).stat().st_size == item["size"] for item in files)

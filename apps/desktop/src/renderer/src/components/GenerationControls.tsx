@@ -358,12 +358,17 @@ export function GenerationControls({
                   ? (window.studio.platform === "darwin"
                     ? "Text to image at 512 × 512 on Apple GPU."
                     : fixedSizes
-                      ? "Text to image on Intel GPU. Choose a validated canvas size."
+                      ? maxReferenceImages(settings.model) > 0
+                        ? "Text to image and multi-reference editing on Intel GPU. Choose a validated canvas size."
+                        : "Text to image on Intel GPU. Choose a validated canvas size."
                       : maxReferenceImages(settings.model) > 0
                         ? "Text to image and multi-reference editing on Intel GPU. Larger canvases take longer and use more memory."
                         : "Text to image on Intel GPU. Larger canvases take longer and use more memory.")
                   : "Official Turbo runs 8 fixed steps and generates 1 image per request. Fern uses an available GPU automatically. This OpenVINO graph does not use the checkpoint’s KV cache, so it can be slower than CUDA Turbo. Larger canvases need more memory and take longer."}
               </p>
+            ) : null}
+            {modelStatus?.editAddonMissing ? (
+              <p className="model-note field-note">Download the image-edit add-on in Models to edit with reference images.</p>
             ) : null}
             {isCustomImage ? <p className="model-note field-note">{modelStatus?.familyLabel ?? "Custom image model"} · {supportsReference ? "text-to-image and reference editing" : "text-to-image only"}</p> : null}
             <ImageCanvasFields model={settings.model} settings={settings} modelStatus={modelStatus}

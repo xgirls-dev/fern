@@ -384,25 +384,58 @@ def release_pipeline() -> None:
         pass
 
 
-def _normalize_text_encoder_output(output: Any) -> Any:
-    """Ensure dict outputs from older OpenVINO Klein text encoders expose `prompt_embeds`."""
-    if not isinstance(output, dict) or "prompt_embeds" in output:
+def _concat_hidden_states(parts: list[Any]) -> Any:
+    if hasattr(parts[0], "detach"):
+        import torch
+        return torch.cat(parts, dim=-1)
+    import numpy as np
+    return np.concatenate(parts, axis=-1)
+
+
+def _normalize_text_encoder_output(output: Any, expected_width: int | None = None) -> Any:
+    """Ensure dict outputs from OpenVINO Klein text encoders expose full `prompt_embeds`."""
+    if not isinstance(output, dict):
         return output
+    existing = output.get("prompt_embeds")
+    if existing is not None:
+        shape = getattr(existing, "shape", None)
+        if expected_width is None or not shape or shape[-1] == expected_width:
+            return output
     layer_keys = ("hidden_states.9", "hidden_states.18", "hidden_states.27")
     if all(key in output for key in layer_keys):
-        parts = [output[key] for key in layer_keys]
-        if hasattr(parts[0], "detach"):
-            import torch
-            stacked = torch.cat(parts, dim=-1)
-        else:
-            import numpy as np
-            stacked = np.concatenate(parts, axis=-1)
-        return {**output, "prompt_embeds": stacked}
+        return {**output, "prompt_embeds": _concat_hidden_states([output[key] for key in layer_keys])}
+    hidden_states = output.get("hidden_states")
+    if isinstance(hidden_states, (list, tuple)) and len(hidden_states) > 27:
+        return {**output, "prompt_embeds": _concat_hidden_states([hidden_states[9], hidden_states[18], hidden_states[27]])}
+    if existing is not None:
+        return output
     if "last_hidden_state" in output:
-        return {**output, "prompt_embeds": output["last_hidden_state"]}
+        candidate = output["last_hidden_state"]
+        shape = getattr(candidate, "shape", None)
+        if expected_width is not None and shape and shape[-1] != expected_width:
+            raise ValueError(
+                f"This FLUX.2 Klein text encoder output width ({shape[-1]}) does not match the transformer ({expected_width}). "
+                "Remove and reinstall the model in Models, or use a complete OpenVINO Klein export."
+            )
+        return {**output, "prompt_embeds": candidate}
     if len(output) == 1:
         return {**output, "prompt_embeds": next(iter(output.values()))}
     return output
+
+
+def _expected_encoder_width(pipeline: Any) -> int | None:
+    transformer = getattr(pipeline, "transformer", None)
+    request = getattr(transformer, "model", None) or getattr(transformer, "request", None)
+    inputs = getattr(request, "inputs", None) or ()
+    for port in inputs:
+        names = getattr(port, "names", None) or ()
+        if "encoder_hidden_states" in names:
+            pshape = getattr(port, "partial_shape", None)
+            if pshape is not None and len(pshape) >= 3 and pshape[-1].is_static:
+                return int(pshape[-1].get_length())
+    config = getattr(transformer, "config", None)
+    joint_dim = getattr(config, "joint_attention_dim", None)
+    return int(joint_dim) if isinstance(joint_dim, int) and joint_dim > 0 else None
 
 
 def _wrap_text_encoder_for_prompt_embeds(pipeline: Any) -> None:
@@ -412,9 +445,10 @@ def _wrap_text_encoder_for_prompt_embeds(pipeline: Any) -> None:
     original_forward = getattr(text_encoder, "forward", None)
     if not callable(original_forward):
         return
+    expected_width = _expected_encoder_width(pipeline)
 
     def wrapped_forward(*args: Any, **kwargs: Any) -> Any:
-        return _normalize_text_encoder_output(original_forward(*args, **kwargs))
+        return _normalize_text_encoder_output(original_forward(*args, **kwargs), expected_width=expected_width)
 
     text_encoder.forward = wrapped_forward
     text_encoder._fern_prompt_embeds_wrapped = True

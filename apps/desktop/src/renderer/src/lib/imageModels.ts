@@ -11,7 +11,7 @@ export function kleinLoraLabel(model: KleinLoraModel): string {
 }
 
 export function supportsImageLoras(model?: string): model is LoraImageModel {
-  return isKleinLoraModel(model) || model === "z-image-turbo" || model?.startsWith("custom-gguf-") === true;
+  return isKleinLoraModel(model) || model === "z-image-turbo" || model === "moss-hades" || model === "kromoss-opd-dmd2" || model?.startsWith("custom-gguf-") === true;
 }
 
 export function selectedImageLoras(settings: StudioSettings) {
@@ -21,7 +21,7 @@ export function selectedImageLoras(settings: StudioSettings) {
 }
 
 export function maxReferenceImages(model = "9b"): number {
-  if (model === "4b" || model === "9b" || isKleinLoraModel(model) || model === "flux3-klein") return 4;
+  if (model === "4b" || model === "9b" || isKleinLoraModel(model) || model === "flux3-klein" || model === "moss-hades" || model === "kromoss-opd-dmd2") return 4;
   return model === "qwen21-turbo" || model.startsWith("custom-gguf-") ? 1 : 0;
 }
 

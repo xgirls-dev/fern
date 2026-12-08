@@ -56,6 +56,9 @@ VIDEO_ID = "wan22-turbo"
 LTX_VIDEO_ID = "ltx23-distilled"
 VIDEO_IDS = (VIDEO_ID, LTX_VIDEO_ID)
 Z_IMAGE_ID = "z-image-turbo"
+# Catalog models whose runtime accepts user LoRAs stacked on top of any bundled adapter.
+USER_LORA_MODELS = (Z_IMAGE_ID, "moss-hades", "kromoss-opd-dmd2")
+EDIT_ADDON_NOTE = "Download the image-edit add-on for {label} in Models to edit with reference images."
 SANA_RUNTIME_RESERVE_BYTES = 4 * 1024**3
 # The verified B390 LTX runs reached 22.4 GiB of private process memory at HD.
 LTX_VULKAN_ENCODER_FREE_RAM = 32 * 1024**3
@@ -293,6 +296,7 @@ class IntelMedia:
         self.server_model = None
         self.server_origin = None
         self.server_adapter: dict[str, str | float] | None = None
+        self.server_edit_adapter: dict[str, str | float] | None = None
         self.server_lora_files = ()
         self.server_model_files = ()
         self.server_workspace = ExitStack()
@@ -351,6 +355,25 @@ class IntelMedia:
 
     def folder(self, model):
         return self.models / INTEL_MEDIA_CATALOG[model]["folder"]
+
+    def model_loras(self, model):
+        """Catalog-owned LoRA files available to the image server, bundled adapter first."""
+        if is_gguf_id(model) or model not in INTEL_MEDIA_CATALOG:
+            return ()
+        spec = INTEL_MEDIA_CATALOG[model]
+        folder = self.folder(model)
+        paths = []
+        if adapter := spec["preset"].get("lora"):
+            paths.append(folder / adapter["path"])
+        if edit := spec.get("editLora"):
+            path = folder / edit["path"]
+            if path.is_file():
+                paths.append(path)
+        return tuple(paths)
+
+    def edit_addon_installed(self, model):
+        edit = INTEL_MEDIA_CATALOG.get(model, {}).get("editLora")
+        return bool(edit) and (self.folder(model) / edit["path"]).is_file()
 
     def image_spec(self, model):
         if not is_gguf_id(model):
@@ -498,7 +521,8 @@ class IntelMedia:
             f"{spec['runtimeBackend']} · Intel GPU"
         )
         is_video = spec.get("category") == "video"
-        supports_ref = bool(spec.get("supportsReferenceImage", is_video))
+        edit_ready = not spec.get("editLora") or self.edit_addon_installed(model)
+        supports_ref = bool(spec.get("supportsReferenceImage", is_video)) and edit_ready
         status = {
             "selectedModel": model, "modelId": spec["repo"], "label": spec["label"], "installed": present,
             "modelDir": str(self.folder(model)),
@@ -507,6 +531,7 @@ class IntelMedia:
             "setupUnavailableReason": device_note,
             "selectedDevice": "INTEL_GPU" if ready else None, "modelRevision": spec["revision"],
             "runtimeBackend": spec["runtimeBackend"], "supportsReferenceImage": supports_ref,
+            "editAddonMissing": bool(present and not edit_ready),
             "adapters": [{"id": "INTEL_GPU", "label": "Intel GPU", "available": available,
                           "runtimeReady": ready, "note": note, "supportsReferenceImage": supports_ref}],
         }
@@ -552,9 +577,6 @@ class IntelMedia:
             if role == "audio_vae" and not enable_audio:
                 continue
             args.extend((FLAGS[role], str(folder / asset)))
-        if adapter := preset.get("lora"):
-            directory = (self.folder(model) / adapter["path"]).parent
-            args.extend(("--lora-model-dir", str(directory), "--lora-apply-mode", "at_runtime"))
         if tile := preset.get("vae_tile_size"):
             args.extend(("--vae-tiling", "--vae-tile-size", str(tile)))
         return args
@@ -579,6 +601,7 @@ class IntelMedia:
             self.server = None
         stop_process(proc)
         self.server_model = self.server_origin = self.server_adapter = None
+        self.server_edit_adapter = None
         self.server_lora_files = ()
         self.server_model_files = ()
         self.server_log = None
@@ -599,7 +622,7 @@ class IntelMedia:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=timeout) as response:
             return json.load(response)
 
-    def start_server(self, model, event, log, lora_files):
+    def start_server(self, model, event, log, lora_files, model_loras=()):
         self.close_server()
         args = list(self.arguments(model, event, log))
         with socket.socket() as port:
@@ -614,13 +637,22 @@ class IntelMedia:
             log("Preparing LoRAs for Intel Vulkan…")
             directory = workspace / "loras"
             directory.mkdir()
-            for index, (source, _size, _modified, *_rest) in enumerate(lora_files, start=1):
+            # sd-server reads one LoRA folder, so catalog adapters join the user's.
+            staged = [(source, directory / source.name) for source in model_loras]
+            staged += [
+                (source, directory / f"adapter-{index}.safetensors")
+                for index, (source, _size, _modified, *_rest) in enumerate(lora_files, start=1)
+            ]
+            for source, target in staged:
                 check_cancel(event)
-                target = directory / f"adapter-{index}.safetensors"
                 try:
                     os.link(source, target)
                 except OSError:
                     shutil.copyfile(source, target)
+            args.extend(("--lora-model-dir", str(directory), "--lora-apply-mode", "at_runtime"))
+        elif model_loras:
+            # Catalog adapters share the model's own loras folder; no staging copy needed.
+            directory = model_loras[0].parent
             args.extend(("--lora-model-dir", str(directory), "--lora-apply-mode", "at_runtime"))
         self.server_log = workspace / "server.log"
         with self.server_log.open("wb") as output:
@@ -664,6 +696,15 @@ class IntelMedia:
                         break
                 if self.server_adapter is None:
                     raise RuntimeError("The required LoRA adapter was not discovered by the Vulkan runtime.")
+            edit = spec.get("editLora")
+            if edit and any(path.name == Path(edit["path"]).name for path in model_loras):
+                expected_name = Path(edit["path"]).name
+                for item in self.request("/sdapi/v1/loras"):
+                    if item["path"] == expected_name:
+                        self.server_edit_adapter = {"path": item["path"], "multiplier": edit["strength"]}
+                        break
+                if self.server_edit_adapter is None:
+                    raise RuntimeError("The image-edit LoRA was not discovered by the Vulkan runtime.")
             self.server_model = model
             self.server_lora_files = lora_files
             return
@@ -695,7 +736,14 @@ class IntelMedia:
             custom = is_gguf_id(model)
             active_loras = [
                 item for item in request.get("loras", []) if item["enabled"] and item["strength"]
-            ] if model == Z_IMAGE_ID or custom else []
+            ] if model in USER_LORA_MODELS or custom else []
+            refs = request.get("reference_images") or (
+                [request["reference_image"]] if request.get("reference_image") is not None else []
+            )
+            edit_spec = None if custom else spec.get("editLora")
+            if refs and edit_spec and not self.edit_addon_installed(model):
+                raise RuntimeError(EDIT_ADDON_NOTE.format(label=spec["label"]))
+            model_loras = self.model_loras(model)
             model_files = []
             if custom:
                 for role, filename in spec["assets"].items():
@@ -716,8 +764,9 @@ class IntelMedia:
                     self.server_timer = None
                 try:
                     if (not self.server or self.server.poll() is not None or self.server_model != model
-                            or self.server_lora_files != lora_files or self.server_model_files != model_files):
-                        self.start_server(model, event, log, lora_files)
+                            or self.server_lora_files != lora_files or self.server_model_files != model_files
+                            or (refs and edit_spec and self.server_edit_adapter is None)):
+                        self.start_server(model, event, log, lora_files, model_loras)
                         self.server_model_files = model_files
                     check_cancel(event)
                     log("Preparing image on Intel GPU…")
@@ -729,7 +778,10 @@ class IntelMedia:
                         "scheduler": spec["preset"]["scheduler"],
                     }
                     adapter = self.server_adapter
-                    adapters = [adapter] if adapter else local_adapters
+                    edit_adapter = self.server_edit_adapter if refs and edit_spec else None
+                    if refs and edit_spec and edit_adapter is None:
+                        raise RuntimeError(EDIT_ADDON_NOTE.format(label=spec["label"]))
+                    adapters = [item for item in (adapter, edit_adapter) if item] + local_adapters
                     log_offset = self.server_log.stat().st_size if self.server_log.exists() else 0
                     if adapters:
                         settings["lora"] = adapters
@@ -742,9 +794,6 @@ class IntelMedia:
                                         denoising_strength=0.7)
                         route = "/sdapi/v1/img2img"
                     elif spec.get("supportsReferenceImage"):
-                        refs = request.get("reference_images") or (
-                            [request["reference_image"]] if request.get("reference_image") is not None else []
-                        )
                         if refs:
                             encoded_refs = []
                             for ref in refs:
@@ -826,9 +875,16 @@ class IntelMedia:
                             if (count, count) not in counts:
                                 raise RuntimeError("The required LoRA adapter did not apply completely.")
                             log(f"Applied {count}/{count} LoRA tensors on Intel Vulkan.")
-                        elif len(counts) < len(adapters) or any(applied == "0" or applied != total for applied, total in counts):
+                        extra = len(adapters) - bool(adapter)
+                        if extra and (len(counts) < len(adapters) or any(
+                            applied == "0" or applied != total for applied, total in counts
+                        )):
+                            if edit_adapter and not local_adapters:
+                                raise RuntimeError("The image-edit LoRA did not apply completely.")
                             raise RuntimeError(f"A selected LoRA did not apply completely. Choose adapters trained for {spec.get('familyLabel', spec['label'])}.")
-                        else:
+                        if edit_adapter:
+                            log("Applied the image-edit LoRA on Intel Vulkan.")
+                        if local_adapters:
                             log("Applied the selected LoRAs on Intel Vulkan.")
                     check_cancel(event)
                     log("Saving image…")

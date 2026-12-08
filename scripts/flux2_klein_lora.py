@@ -156,6 +156,8 @@ def _multi_image_pipeline(model_dir: Path, adapters, selections):
     from optimum.intel import OVFlux2KleinPipeline
 
     pipeline = OVFlux2KleinPipeline.from_pretrained(str(model_dir), device="GPU", compile=False, dynamic_shapes=False)
+    import flux2_klein_pipeline
+    flux2_klein_pipeline._wrap_text_encoder_for_prompt_embeds(pipeline)
     config = json.loads((model_dir / "vae_decoder" / "config.json").read_text(encoding="utf-8"))
     pipeline.vae.bn = SimpleNamespace(
         running_mean=torch.tensor(config["bn_running_mean_data"], dtype=torch.float32),

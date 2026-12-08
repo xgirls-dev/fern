@@ -32,6 +32,11 @@ export interface InstalledModel {
   generationDevices?: Exclude<DeviceId, "AUTO">[];
   downloadIncludes?: string[];
   supportsReferenceImage?: boolean;
+  addon?: boolean;
+  editAddon?: {
+    installed: boolean;
+    bytes: number;
+  };
   error?: string;
   family?: string;
   familyLabel?: string;
@@ -530,19 +535,22 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                 The current OpenVINO graph runs without the checkpoint’s KV cache. Fern keeps it warm for about 5 minutes after generation.
               </p>
             ) : null}
-            {["downloading", "verifying", "paused"].includes(model.state) ? (
-              <>
-                <ProgressBar
-                  aria-label={`${model.label} download`}
-                  value={model.downloaded}
-                  max={model.bytes}
-                />
-                <p>
-                  {(model.downloaded / 1e9).toFixed(2)} /{" "}
-                  {(model.bytes / 1e9).toFixed(2)} GB
-                </p>
-              </>
-            ) : null}
+            {["downloading", "verifying", "paused"].includes(model.state) ? (() => {
+              const targetBytes = model.addon && model.editAddon ? model.editAddon.bytes : model.bytes;
+              return (
+                <>
+                  <ProgressBar
+                    aria-label={`${model.label} download`}
+                    value={model.downloaded}
+                    max={targetBytes}
+                  />
+                  <p>
+                    {(model.downloaded / 1e9).toFixed(2)} /{" "}
+                    {(targetBytes / 1e9).toFixed(2)} GB
+                  </p>
+                </>
+              );
+            })() : null}
             {model.error && model.state === "repair-needed" && model.id.startsWith("custom-") ? (
               <Disclosure className="model-library-error-details" label="Technical details">
                 <pre>{model.error}</pre>
@@ -595,6 +603,14 @@ export function ModelLibrary({ active = true, recommendedId, category = "image",
                     : ["paused", "failed"].includes(model.state)
                       ? "Resume download"
                       : "Install"}
+                </Button>
+              ) : model.installed && model.editAddon && !model.editAddon.installed && !model.setupUnavailableReason && model.state === "installed" ? (
+                <Button
+                  variant="secondary"
+                  disabled={actionsUnavailable || downloading}
+                  onClick={() => void action(model.id, "install")}
+                >
+                  {`Add image editing (${Math.round(model.editAddon.bytes / 1e6)} MB)`}
                 </Button>
               ) : null}
               {!model.id.startsWith("custom-") &&
